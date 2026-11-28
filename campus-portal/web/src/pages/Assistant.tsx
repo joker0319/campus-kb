@@ -19,6 +19,8 @@ type Turn = {
   readonly streamText?: string;
   readonly streamSteps?: readonly AgentStep[];
   readonly model?: string;
+  /** 当前正在执行的工具（成稿耗时较久，先给用户看进度） */
+  readonly runningTool?: string;
 };
 
 const TOOL_LABEL: Record<string, string> = {
@@ -27,6 +29,10 @@ const TOOL_LABEL: Record<string, string> = {
   compare_rule_versions: '比版本',
   archive_timeline: '排时间线',
   review_draft: '校稿件',
+  draft_article: '生成文章',
+  revise_draft: '修改草稿',
+  recommend_figures: '匹配配图',
+  export_article: '导出版稿',
 };
 
 const SESSION_KEY = 'campus-agent-session';
@@ -100,7 +106,73 @@ function stepItems(step: AgentResult['steps'][number]): readonly string[] {
       return `${r.date || '无日期'} · ${r.file ?? ''} 第 ${r.line ?? ''} 行：${r.excerpt ?? ''}`;
     });
   }
+  if (step.result.kind === 'draft' || step.result.kind === 'revised') {
+    const mode = step.result.mode === 'grounded' ? '逐段有据' : '含通识段落 · 需核实';
+    return [
+      `《${step.result.title ?? '未命名'}》`,
+      `文体 ${step.result.style?.label ?? '自动'} · ${mode}`,
+      `${step.result.paragraphCount ?? 0} 段 · ${step.result.sourceCount ?? 0} 条素材 · 规范命中 ${step.result.review?.total ?? 0} 项`,
+    ];
+  }
+  if (step.result.kind === 'figures') {
+    return items.slice(0, 6).map((x) => {
+      const f = x as { sectionHeading?: string; caption?: string; weak?: boolean };
+      return `${f.sectionHeading ?? '正文'}：${f.caption ?? ''}${f.weak ? '（需人工确认）' : ''}`;
+    });
+  }
+  if (step.result.kind === 'export') {
+    return [`格式 ${step.result.format ?? 'markdown'} · ${step.result.length ?? 0} 字符`];
+  }
   return [];
+}
+
+/** 成稿卡片：正文默认收起，展开可读、一键复制，直接拿到可发布版本。 */
+function DraftCard({ step }: { step: AgentStep }) {
+  const r = step.result;
+  const isExport = r.kind === 'export';
+  const content = isExport ? (r.content ?? '') : (r.markdown ?? '');
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  if (!content) return null;
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard?.writeText(content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div className={s.draftCard}>
+      <div className={s.draftHead}>
+        <span className={s.draftTag}>
+          {isExport
+            ? `${(r.format ?? 'markdown').toUpperCase()} 全文`
+            : r.kind === 'revised'
+              ? '修订稿'
+              : '成稿'}
+        </span>
+        <span className={s.draftName}>{r.title ?? '未命名草稿'}</span>
+        {r.mode ? (
+          <span className={s.draftMode}>
+            {r.mode === 'grounded' ? '逐段有据' : '含通识段落 · 需核实'}
+          </span>
+        ) : null}
+      </div>
+      <div className={s.draftActions}>
+        <button type="button" className={s.draftBtn} onClick={() => setOpen((v) => !v)}>
+          {open ? '收起正文' : '查看正文'}
+        </button>
+        <button type="button" className={s.draftBtn} onClick={() => void copy()}>
+          {copied ? '已复制' : '复制全文'}
+        </button>
+      </div>
+      {open ? <pre className={s.draftBody}>{content}</pre> : null}
+    </div>
+  );
 }
 
 /** 工具轨迹：流式过程中与成稿后共用一套展示，避免两处结构漂移。 */
@@ -135,6 +207,9 @@ function StepsView({ steps }: { steps: readonly AgentStep[] }) {
                   命中 {step.result.counts.total} 项 · 错误 {step.result.counts.error} / 警告{' '}
                   {step.result.counts.warn}
                 </div>
+              ) : null}
+              {['draft', 'revised', 'export'].includes(step.result.kind) ? (
+                <DraftCard step={step} />
               ) : null}
             </div>
           );
@@ -212,6 +287,7 @@ export default function Assistant() {
         history,
         {
           onMeta: (model) => patch(id, { model }),
+          onToolStart: (tool) => patch(id, { runningTool: TOOL_LABEL[tool] ?? tool }),
           onStep: (step) =>
             setTurns((prev) =>
               prev.map((t) =>
@@ -232,6 +308,7 @@ export default function Assistant() {
         pending: false,
         streamText: undefined,
         streamSteps: undefined,
+        runningTool: undefined,
       });
     } catch (err: unknown) {
       patch(id, {
@@ -239,6 +316,7 @@ export default function Assistant() {
         pending: false,
         streamText: undefined,
         streamSteps: undefined,
+        runningTool: undefined,
       });
     }
   };
@@ -318,7 +396,9 @@ export default function Assistant() {
                         <span className={s.streamCursor} aria-hidden="true" />
                       </p>
                     ) : (
-                      <p className={s.ansSummary}>正在判断该用哪个工具…</p>
+                      <p className={s.ansSummary}>
+                        {t.runningTool ? `正在执行「${t.runningTool}」…` : '正在判断该用哪个工具…'}
+                      </p>
                     )}
                     {t.streamSteps && t.streamSteps.length > 0 ? (
                       <StepsView steps={t.streamSteps} />
@@ -375,7 +455,9 @@ export default function Assistant() {
             发送
           </button>
         </div>
-        <p className={s.hint}>Agent 自动检索知识库 · 回答给出处，不臆测 · 对话自动保存，刷新可续聊</p>
+        <p className={s.hint}>
+          Agent 自动检索知识库 · 回答给出处，不臆测 · 对话自动保存，刷新可续聊
+        </p>
       </div>
     </div>
   );

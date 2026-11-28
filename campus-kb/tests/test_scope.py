@@ -7,6 +7,7 @@ P0 发布底线：`*_DOCUMENT.txt`（行程、采购论证、手机号等内部�
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -94,7 +95,9 @@ class TestAgentScope:
     ) -> None:
         monkeypatch.setenv("CAMPUS_CORPUS_DIR", str(mixed_root))
         rules, _ = checker.load_rules()
-        result = agent.make_executor(rules)("search_archive", {"query": "科研进展"})
+        result = asyncio.run(
+            agent.make_executor(rules)("search_archive", {"query": "科研进展"})
+        )
         items = result["structured"]["items"]
         assert items
         assert all(not item["file"].endswith("_DOCUMENT") for item in items)
@@ -104,7 +107,9 @@ class TestAgentScope:
     ) -> None:
         monkeypatch.setenv("CAMPUS_CORPUS_DIR", str(mixed_root))
         rules, _ = checker.load_rules()
-        result = agent.make_executor(rules)("archive_timeline", {"topic": "科研进展"})
+        result = asyncio.run(
+            agent.make_executor(rules)("archive_timeline", {"topic": "科研进展"})
+        )
         data = result["structured"]
         assert all(not item["file"].endswith("_DOCUMENT") for item in data["items"])
         assert all(not item["file"].endswith("_DOCUMENT") for item in data["undated"])

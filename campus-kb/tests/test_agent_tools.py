@@ -3,6 +3,8 @@
 用临时语料验证时间线的日期解析与排序；版本对比读仓库权威口径文件。
 """
 
+import asyncio
+
 import pytest
 
 import checker
@@ -11,8 +13,14 @@ from api import agent
 
 @pytest.fixture
 def executor():
+    """把 async 分发器包成同步调用，让只读工具的断言保持简洁。"""
     rules, _ = checker.load_rules()
-    return agent.make_executor(rules)
+    execute = agent.make_executor(rules)
+
+    def call(name: str, args: dict | None = None) -> dict:
+        return asyncio.run(execute(name, args or {}))
+
+    return call
 
 
 class TestCompareRuleVersions:

@@ -4,13 +4,20 @@
   这里模型自己决定调用哪个工具、传什么参数；工具在本机执行（规则/档案/校验），
   结果作为 tool 消息回灌，模型基于真实结果组织回答。模型不产出校验结论。
 
-工具全部是确定性只读函数：
+工具分两类：
+  只读查询：
   - search_rules            规则库关键词检索
   - search_archive          档案库全文检索
   - compare_rule_versions   规范版本对比（现行口径 vs 已废止旧版）
   - archive_timeline        跨档案时间线（按文件名日期排序）
   - review_draft            调用 checker.py 规则引擎校验（生成后的质量关卡，结论以此为准）
+  成稿动作（复用 compose/figures/export_html，在一个 Agent 会话内共享最新草稿）：
+  - draft_article           检索素材 → 生成完整公众号草稿
+  - revise_draft            在最新草稿上按指令改稿
+  - recommend_figures       为最新草稿匹配往期推文配图占位
+  - export_article          导出可复制 Markdown / 公众号 HTML
 
+成稿类工具是异步的，因此工具分发走 async；草稿状态只在本次 executor 生命周期内有效。
 循环上限 MAX_STEPS，防止模型反复调用不收敛。
 配置与密钥复用 deepseek.Settings（DEEPSEEK_API_KEY）。
 """
@@ -19,15 +26,16 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 import httpx
 
 import checker
 
-from . import deepseek, search as corpus_search
+from . import compose, deepseek, export_html, search as corpus_search
 
-MAX_STEPS = 4  # 工具调用轮数上限（每轮 = 一次模型请求）
+# 成稿链路比纯查询长：写稿 → 改稿 → 配图 → 导出 → 最终回答，留出足够轮数
+MAX_STEPS = 6  # 工具调用轮数上限（每轮 = 一次模型请求）
 
 SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的内容助手，服务于「RAG 知识库 + Agent → 生成可用微信公众号文章」这一主线。
 你的目标是帮用户基于知识库（规范、档案、往期推文）写出能直接使用的公众号文章内容；当前通过调用工具检索有出处的素材与规范来支撑写作与问答。
@@ -39,7 +47,13 @@ SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的内容�
 - 涉及「帮我检查这段稿件/这段正文有没有问题」→ 必须调用 review_draft；校验结论只能复述工具返回的命中，不得自行增减或改写严重程度。
 - 涉及「规范是哪个版本/旧版和现在有什么区别/某口径是否变了」→ 必须调用 compare_rule_versions，以权威口径文件中的现行版本与废止值为准。
 - 涉及「某件事的时间线/历年变化/按时间排列相关档案」→ 必须调用 archive_timeline，用工具给出的文件日期排序，不要自行推测年份。
+- 涉及「帮我写一篇/生成公众号文章/起草推文/成稿」→ 必须调用 draft_article。工具会完成检索、成稿、引用核对、规范检查与配图，返回可发布草稿。
+- 涉及「改一下/换标题/调整语气/再写一段」（承接刚生成的草稿）→ 调用 revise_draft；若还没有草稿，先调用 draft_article。
+- 涉及「配图/插图建议/找张图」→ 调用 recommend_figures；没有草稿时先成稿。
+- 涉及「导出/给我可复制的稿子/要 HTML」→ 调用 export_article；没有草稿时先成稿。
+- 成稿类工具的结果里含完整文章，前端会展示成稿卡片。回答时只做简短说明（标题、模式、注意事项），**不要复述全文**，也不要凭记忆改写工具给出的统计数字。
 - 只有工具结果里有的事实才能说；工具没查到就明确说知识库中没有依据，不要编造。
+- 需要调用工具时，先调用工具，收到结果后再统一用中文回答；决策轮不要先输出正文，避免用户看到两段回答。
 - 一次可以调用多个工具；信息足够后直接用中文回答，不要重复调用。
 - 回答简洁，引用档案时带上工具结果里的文件名与行号。
 """
@@ -133,6 +147,78 @@ TOOLS: list[dict[str, Any]] = [
                     "content": {"type": "string", "description": "待校验的稿件正文"},
                 },
                 "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "draft_article",
+            "description": (
+                "围绕选题生成一篇完整公众号草稿：自动检索公开语料、按文体成稿、核对引用出处、"
+                "跑规范检查并匹配配图。当用户要求写文章、起草推文、出稿或生成文章时调用。"
+                "「写」类请求不要只检索后自己写，必须调用本工具。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "topic": {"type": "string", "description": "文章选题或写作要求，如「写一篇介绍最新科研进展的推文」"},
+                    "style": {
+                        "type": "string", "enum": ["auto", "news", "celebration", "speech"],
+                        "description": "文体：auto 自动判定、news 新闻动态、celebration 喜讯捷报、speech 致辞讲稿",
+                    },
+                },
+                "required": ["topic"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "revise_draft",
+            "description": (
+                "在本轮执行中刚生成的草稿上按指令改稿，沿用原有素材编号与出处。"
+                "当用户要求写完后继续修改时，可在同一次任务里先 draft_article 再 revise_draft。"
+                "若本轮尚未生成草稿，先调用 draft_article。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "instruction": {"type": "string", "description": "具体修改要求，如「把第二段改得更正式，标题突出合作成果」"},
+                },
+                "required": ["instruction"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recommend_figures",
+            "description": (
+                "为当前草稿的各节匹配往期推文里的配图占位与图注（只给占位与来源，不嵌图片链接）。"
+                "当用户要求配图、插图建议、找张合适的图时调用。"
+            ),
+            "parameters": {"type": "object", "properties": {}},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_article",
+            "description": (
+                "把当前草稿导出为可直接复制的格式。format=markdown 给公众号后台用，"
+                "format=html 给内联样式的 HTML 片段。当用户要求导出、给全文、复制版本时调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "format": {
+                        "type": "string", "enum": ["markdown", "html"],
+                        "description": "导出格式，默认 markdown",
+                    },
+                },
+                "required": [],
             },
         },
     },
@@ -471,10 +557,173 @@ def _exec_review_draft(args: dict[str, Any], rules: list[dict]) -> ToolResult:
     }
 
 
-def make_executor(rules: list[dict]) -> Callable[[str, dict[str, Any]], ToolResult]:
-    """返回一个把工具名与参数映射到本地执行结果的函数（便于测试注入）。"""
+_AUTHORING_STYLES = {"auto", "news", "celebration", "speech"}
 
-    def execute(name: str, args: dict[str, Any]) -> ToolResult:
+
+def _article_outline(article: dict) -> str:
+    """给模型看的正文纲要：知道写了什么即可，完整文章走 structured 给前端。"""
+    lines: list[str] = []
+    for section in (article.get("sections") or [])[:6]:
+        heading = str(section.get("heading") or "").strip()
+        first = ""
+        for para in section.get("paragraphs") or []:
+            text = str(para.get("text") or "").strip()
+            if text:
+                first = text[:60]
+                break
+        lines.append(f"- {heading}：{first}")
+    return "\n".join(lines)
+
+
+def _authoring_result(
+    result: dict, *, kind: str, instruction: str = ""
+) -> ToolResult:
+    """成稿工具统一回传：text 是给模型的短摘要，structured 是给前端的完整草稿。"""
+    article = result.get("article") or {}
+    cites = result.get("citations") or {}
+    review = result.get("review") or {}
+    style_meta = result.get("style") or {}
+    if not isinstance(style_meta, dict):
+        style_meta = {"id": str(style_meta)}
+    structured = {
+        "kind": kind,
+        "title": article.get("title", ""),
+        "lead": article.get("lead", ""),
+        "style": style_meta,
+        "mode": cites.get("mode", ""),
+        "paragraphCount": cites.get("paragraphCount", 0),
+        "generalParagraphs": cites.get("generalParagraphs", 0),
+        "sourceCount": len(result.get("sources") or []),
+        "review": review.get("counts", {}),
+        "article": article,
+        "markdown": result.get("markdown", ""),
+        "instruction": instruction,
+    }
+    mode = cites.get("mode", "")
+    mode_note = "逐段有据" if mode == "grounded" else "含通识段落（前端会标出待核实处）"
+    text = (
+        f"草稿已生成：《{article.get('title', '')}》"
+        f"（文体 {style_meta.get('label') or style_meta.get('id') or 'auto'} / {mode_note}）。"
+        f"共 {cites.get('paragraphCount', 0)} 段，引用 {structured['sourceCount']} 条素材，"
+        f"发前规范命中 {review.get('counts', {}).get('total', 0)} 项。\n"
+        f"正文纲要：\n{_article_outline(article)}\n"
+        "完整文章已附在工具结果里，前端会展示成稿卡片；回答时只做简短说明，不要复述全文。"
+    )
+    if instruction:
+        text = f"已按指令「{instruction}」修订。\n" + text
+    return {"text": text, "structured": structured}
+
+
+def _no_draft(kind: str) -> ToolResult:
+    return {
+        "text": "当前会话还没有草稿，请先调用 draft_article 生成文章，再执行本操作。",
+        "structured": {"kind": kind, "items": [], "error": "no_draft"},
+    }
+
+
+async def _exec_draft_article(
+    args: dict[str, Any], rules: list[dict], state: dict[str, Any],
+    settings: deepseek.Settings | None,
+) -> ToolResult:
+    topic = str(args.get("topic", "")).strip()
+    if not topic:
+        return {
+            "text": "选题为空，无法成稿。请说明要写什么。",
+            "structured": {"kind": "draft", "items": [], "error": "empty_topic"},
+        }
+    style = str(args.get("style", "auto") or "auto").strip().lower()
+    if style not in _AUTHORING_STYLES:
+        style = "auto"
+    result = await compose.compose_article(topic, rules, settings=settings, style=style)
+    state["topic"] = topic
+    state["style"] = style
+    state["result"] = result
+    return _authoring_result(result, kind="draft")
+
+
+async def _exec_revise_draft(
+    args: dict[str, Any], rules: list[dict], state: dict[str, Any],
+    settings: deepseek.Settings | None,
+) -> ToolResult:
+    instruction = str(args.get("instruction", "")).strip()
+    if not instruction:
+        return {
+            "text": "修改指令为空，请说明要改什么。",
+            "structured": {"kind": "revised", "items": [], "error": "empty_instruction"},
+        }
+    previous = state.get("result")
+    if not previous:
+        return _no_draft("revised")
+    result = await compose.revise_article(
+        str(state.get("topic") or previous.get("topic") or ""),
+        previous["article"],
+        instruction,
+        previous["sources"],
+        previous["rules"],
+        rules,
+        settings=settings,
+        style=str(state.get("style") or "auto"),
+    )
+    state["result"] = result
+    return _authoring_result(result, kind="revised", instruction=instruction)
+
+
+async def _exec_recommend_figures(
+    state: dict[str, Any],
+) -> ToolResult:
+    previous = state.get("result")
+    if not previous:
+        return _no_draft("figures")
+    figs = compose.attach_figures(previous["article"])
+    lines = [
+        f"- 第{f['sectionIndex'] + 1}节「{f['sectionHeading']}」：{f['caption']}"
+        + ("（关联度一般，需人工确认）" if f.get("weak") else "")
+        for f in figs
+    ]
+    structured = {"kind": "figures", "items": figs, "total": len(figs)}
+    return {
+        "text": (
+            f"已为草稿匹配 {len(figs)} 处配图占位（仅图注与来源，发布前请换成实拍图）。\n"
+            + ("\n".join(lines) if lines else "未找到关联度足够的往期配图，建议自行配图。")
+        ),
+        "structured": structured,
+    }
+
+
+async def _exec_export_article(
+    args: dict[str, Any], state: dict[str, Any],
+) -> ToolResult:
+    previous = state.get("result")
+    if not previous:
+        return _no_draft("export")
+    fmt = str(args.get("format", "markdown") or "markdown").strip().lower()
+    if fmt not in {"markdown", "html"}:
+        fmt = "markdown"
+    article = previous["article"]
+    if fmt == "html":
+        content = export_html.article_to_html(article, previous.get("figures") or [])
+    else:
+        content = previous.get("markdown") or compose.article_to_markdown(article)
+    return {
+        "text": (
+            f"已导出 {fmt} 版本（{len(content)} 字符）。全文已附在工具结果里，"
+            "前端提供复制按钮；回答时不要复述全文。"
+        ),
+        "structured": {
+            "kind": "export", "format": fmt, "content": content,
+            "title": article.get("title", ""), "length": len(content),
+        },
+    }
+
+
+def make_executor(
+    rules: list[dict], settings: deepseek.Settings | None = None,
+) -> Callable[[str, dict[str, Any]], Awaitable[ToolResult]]:
+    """返回一个 async 工具分发器；成稿类工具共享同一份会话内草稿状态。"""
+
+    state: dict[str, Any] = {}
+
+    async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         if name == "search_rules":
             return _exec_search_rules(args, rules)
         if name == "search_archive":
@@ -485,6 +734,14 @@ def make_executor(rules: list[dict]) -> Callable[[str, dict[str, Any]], ToolResu
             return _exec_archive_timeline(args)
         if name == "review_draft":
             return _exec_review_draft(args, rules)
+        if name == "draft_article":
+            return await _exec_draft_article(args, rules, state, settings)
+        if name == "revise_draft":
+            return await _exec_revise_draft(args, rules, state, settings)
+        if name == "recommend_figures":
+            return await _exec_recommend_figures(state)
+        if name == "export_article":
+            return await _exec_export_article(args, state)
         return {"text": f"未知工具：{name}", "structured": {"kind": "error", "name": name}}
 
     return execute
@@ -529,7 +786,7 @@ async def run_agent(
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
-    execute = make_executor(rules)
+    execute = make_executor(rules, settings=cfg)
     messages = _build_messages(question, history)
 
     url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
@@ -578,7 +835,7 @@ async def run_agent(
                 fn = call.get("function") or {}
                 name = fn.get("name", "")
                 args = _parse_args(fn.get("arguments"))
-                result = execute(name, args)
+                result = await execute(name, args)
                 steps.append({
                     "tool": name, "args": args,
                     "result": result["structured"],
@@ -637,8 +894,8 @@ async def run_agent_stream(
 ) -> AsyncIterator[dict[str, Any]]:
     """Agent 循环的流式版本，产出 SSE 事件字典。
 
-    事件序列：`meta`（模型名）→ 每完成一次工具调用一条 `step` → 最终回答的若干
-    `delta` → `done`（完整结果，字段同 AgentResponse）。工具决策轮仍走流式请求，
+    事件序列：`meta`（模型名）→ 每次工具调用先一条 `toolstart`、完成后一条 `step`
+    → 最终回答的若干 `delta` → `done`（完整结果，字段同 AgentResponse）。工具决策轮仍走流式请求，
     但没有 tool_calls 时才会有 content，因此逐段推给前端不会与工具轨迹串台。
 
     与 run_agent 并存：非流式端点保持原行为，避免改动既有调用方与测试。
@@ -647,7 +904,7 @@ async def run_agent_stream(
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
-    execute = make_executor(rules)
+    execute = make_executor(rules, settings=cfg)
     messages = _build_messages(question, history)
     url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
     steps: list[dict[str, Any]] = []
@@ -721,7 +978,9 @@ async def run_agent_stream(
                 fn = call.get("function") or {}
                 name = str(fn.get("name", ""))
                 args = _parse_args(fn.get("arguments"))
-                result = execute(name, args)
+                # 成稿类工具要跑几十秒，先告诉前端「正在执行什么」，避免空转假死
+                yield {"type": "toolstart", "tool": name, "args": args}
+                result = await execute(name, args)
                 step = {
                     "tool": name, "args": args,
                     "result": result["structured"],

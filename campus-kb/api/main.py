@@ -259,8 +259,8 @@ async def agent_chat(req: AgentRequest, engine: EngineDep) -> AgentResponse:
 async def agent_stream(req: AgentRequest, engine: EngineDep) -> StreamingResponse:
     """助手流式问答（SSE）：工具轨迹与回答增量实时下发。
 
-    事件序列：`meta`（模型名）→ 若干 `step`（工具执行完即推）→ 若干 `delta`
-    （回答文本增量）→ `done`（完整结果，字段同 /api/agent）。
+    事件序列：`meta`（模型名）→ 每次工具调用先 `toolstart`、完成再 `step` →
+    若干 `delta`（回答文本增量）→ `done`（完整结果，字段同 /api/agent）。
     响应开始后无法改状态码，上游失败改发 `error` 事件。
     """
     if not deepseek.get_settings().configured:

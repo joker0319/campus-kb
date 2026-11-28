@@ -2,8 +2,9 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import type { AgentResult } from '../lib/api';
 
-const AGENT_ANSWER = {
+const AGENT_ANSWER: AgentResult = {
   answer: '根据档案，奠基仪式于 2021 年 4 月 22 日举行。',
   steps: [
     {
@@ -36,7 +37,7 @@ const AGENT_ANSWER = {
 const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
 
 /** 一次给齐所有帧的假后端，用于非流式的常规断言。 */
-const agentFrames = (payload = AGENT_ANSWER): string => {
+const agentFrames = (payload: AgentResult = AGENT_ANSWER): string => {
   const cut = Math.floor(payload.answer.length / 2);
   return (
     frame({ type: 'meta', model: payload.model }) +
@@ -265,6 +266,88 @@ describe('助手页 Agent 模式', () => {
     await waitFor(() => {
       expect(screen.getByText(/查询失败：未配置 DEEPSEEK_API_KEY/)).toBeTruthy();
     });
+  });
+
+  it('成稿工具给出可展开、可复制的文章卡片', async () => {
+    // userEvent.setup 会自带 clipboard stub，这里关掉它才能断言真实写入内容
+    const user = userEvent.setup({ writeToClipboard: false });
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const markdown = '# 科研进展新突破\n\n正文第一行。';
+    const payload = {
+      answer: '已写好，请看成稿卡片。',
+      steps: [
+        {
+          tool: 'draft_article',
+          args: { topic: '写推文' },
+          result: {
+            kind: 'draft',
+            title: '科研进展新突破',
+            mode: 'grounded',
+            style: { label: '新闻动态' },
+            paragraphCount: 1,
+            sourceCount: 2,
+            review: { total: 0 },
+            markdown,
+            article: { title: '科研进展新突破' },
+          },
+          callId: 'call_draft',
+        },
+      ],
+      model: 'deepseek-chat',
+      usedTools: ['draft_article'],
+      truncated: false,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(agentFrames(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        ),
+      ),
+    );
+
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+    );
+    await user.type(screen.getByLabelText('助手输入框'), '写一篇科研进展推文');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByText('生成文章')).toBeTruthy());
+    expect(screen.getByText('科研进展新突破')).toBeTruthy();
+    expect(screen.queryByText(/正文第一行/)).toBeNull(); // 默认收起
+
+    await user.click(screen.getByRole('button', { name: '查看正文' }));
+    expect(screen.getByText(/正文第一行/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '复制全文' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(markdown));
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  it('工具开始执行时先显示正在执行什么', async () => {
+    const { push, close } = controlledStream();
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+    );
+
+    await user.type(screen.getByLabelText('助手输入框'), '写一篇科研进展推文');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+
+    await act(async () => {
+      push(frame({ type: 'toolstart', tool: 'draft_article', args: { topic: '科研进展' } }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(screen.getByText(/正在执行「生成文章」/)).toBeTruthy());
+    close();
   });
 
   it('刷新后从本地记忆恢复上一轮对话', async () => {

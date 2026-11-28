@@ -125,8 +125,10 @@ class TestRunAgentStream:
         ))
 
         kinds = [e["type"] for e in events]
-        assert kinds == ["meta", "step", "delta", "delta", "done"]
-        step = events[1]["step"]
+        assert kinds == ["meta", "toolstart", "step", "delta", "delta", "done"]
+        assert events[1]["tool"] == "search_rules"
+        assert events[1]["args"] == {"keyword": "标点"}
+        step = events[2]["step"]
         assert step["tool"] == "search_rules"
         # 跨三片拼起来的 name / arguments 必须完整
         assert step["args"] == {"keyword": "标点"}

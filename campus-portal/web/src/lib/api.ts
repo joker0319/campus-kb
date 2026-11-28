@@ -157,6 +157,23 @@ export interface AgentStep {
     readonly counts?: { total: number; error: number; warn: number; info: number };
     readonly keyword?: string;
     readonly query?: string;
+    readonly scanned?: number;
+    readonly retriedWith?: string;
+    /** 成稿类工具：kind 为 draft / revised / figures / export */
+    readonly title?: string;
+    readonly lead?: string;
+    readonly mode?: string;
+    readonly style?: { readonly label?: string; readonly id?: string };
+    readonly paragraphCount?: number;
+    readonly generalParagraphs?: number;
+    readonly sourceCount?: number;
+    readonly review?: { readonly total?: number; readonly error?: number; readonly warn?: number };
+    readonly article?: Record<string, unknown>;
+    readonly markdown?: string;
+    readonly format?: string;
+    readonly content?: string;
+    readonly length?: number;
+    readonly instruction?: string;
   };
   readonly callId: string;
 }
@@ -191,6 +208,8 @@ export async function postAgent(
 export interface AgentStreamHandlers {
   /** 首帧：本次使用的模型名 */
   onMeta?: (model: string) => void;
+  /** 工具开始执行（成稿可能耗时较久，先给用户一个进行中提示） */
+  onToolStart?: (tool: string, args: Record<string, string>) => void;
   /** 一次工具执行完成，index 为本轮轨迹序号（从 0 开始） */
   onStep?: (step: AgentStep, index: number) => void;
   /** 最终回答的文本增量 */
@@ -200,6 +219,8 @@ export interface AgentStreamHandlers {
 type AgentStreamEvent = {
   type?: string;
   model?: string;
+  tool?: string;
+  args?: Record<string, string>;
   step?: AgentStep;
   text?: string;
   result?: AgentResult;
@@ -251,6 +272,8 @@ export async function streamAgent(
     }
     if (event.type === 'meta' && event.model) {
       handlers.onMeta?.(event.model);
+    } else if (event.type === 'toolstart' && event.tool) {
+      handlers.onToolStart?.(event.tool, event.args ?? {});
     } else if (event.type === 'step' && event.step) {
       handlers.onStep?.(event.step, stepIndex++);
     } else if (event.type === 'delta' && event.text) {
