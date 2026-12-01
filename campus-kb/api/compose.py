@@ -361,6 +361,31 @@ def parse_article(raw: str) -> dict:
     }
 
 
+# 硬事实：数字（含中文数字量词）与规范职务。含这些的段落必须能溯源到素材。
+_HARD_FACT_RE = re.compile(
+    r"\d|[一二三四五六七八九十百千万亿两]+"
+    r"(?:万|千|百|亿|个|位|名|人|年|月|日|次|场|项|所|家|篇|张|门|届|岁)"
+    r"|教授|校长|院长|主任|博士|先生|女士|总监|副总裁"
+)
+
+# 互动/情绪引导句的特征词。这类句子本来就不承载事实，不该被当成「通识撰写」。
+_INTERACTION_RE = re.compile(r"评论区|留言|你会|你最|你呢|一起|告诉|想先|期待|欢迎|不妨")
+
+
+def is_expressive_paragraph(text: str) -> bool:
+    """不含事实的互动/情绪句：评论引导这类句子不需要出处。
+
+    只豁免「短 + 无硬事实 + 有互动特征」三者同时成立的段落。任一不满足就仍按
+    无据段落处理——宁可多标一段让编辑核对，也不要把真正的无据叙述放过去。
+    """
+    stripped = text.strip()
+    if not stripped or len(stripped) > 60:
+        return False
+    if _HARD_FACT_RE.search(stripped):
+        return False
+    return bool(_INTERACTION_RE.search(stripped))
+
+
 def check_citations(
     article: dict, blocks: list[dict], mode: str = MODE_GROUNDED
 ) -> dict:
@@ -382,7 +407,9 @@ def check_citations(
                 continue
             total += 1
             cites = p.get("cites", [])
-            if not cites:
+            if not cites and not is_expressive_paragraph(text):
+                # 互动句计入总段数但不计入通识段，否则结尾一句「评论区聊聊」
+                # 会把整篇判成通识成稿，「全部段落有据」跟着失真
                 uncited += 1
             for c in cites:
                 if c in valid:

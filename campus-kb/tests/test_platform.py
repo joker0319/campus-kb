@@ -379,3 +379,91 @@ class TestCapParagraphs:
         paras = article["sections"][0]["paragraphs"]
         assert len(paras) == 2
         assert "短。" in paras[0]["text"] or "短。" in paras[1]["text"]
+
+
+class TestExpressiveParagraph:
+    """结尾互动句不需要出处，不能因此把整篇判成通识成稿。"""
+
+    def _article(self, *texts_cites: tuple[str, list[str]]) -> dict:
+        return {
+            "title": "标题", "lead": "",
+            "sections": [{"heading": "", "paragraphs": [
+                {"text": t, "cites": c} for t, c in texts_cites
+            ]}],
+            "tags": [],
+        }
+
+    def test_interaction_sentence_does_not_trigger_general(self) -> None:
+        article = self._article(
+            ("逾五万人次参与开放日。", ["A1"]),
+            ("你最想先冲哪个环节？评论区告诉我。", []),
+        )
+        cites = compose.check_citations(article, [{"ref": "A1", "text": "素材"}])
+        assert cites["mode"] == "grounded"
+        assert cites["generalParagraphs"] == 0
+        assert cites["paragraphCount"] == 2  # 仍计入总段数
+
+    def test_factual_uncited_paragraph_still_flagged(self) -> None:
+        """含数字的无据段落不能被豁免。"""
+        article = self._article(
+            ("逾五万人次参与开放日。", ["A1"]),
+            ("现场还来了 300 位家长，一起逛了图书馆。", []),
+        )
+        cites = compose.check_citations(article, [{"ref": "A1", "text": "素材"}])
+        assert cites["mode"] == "general"
+        assert cites["generalParagraphs"] == 1
+
+    def test_long_unverified_paragraph_still_flagged(self) -> None:
+        """超过 60 字的长段即使有互动词，也不能当表达性段落放过。"""
+        body = "校园生活是每个人成长路上很特别的一段经历，你最该做的是" * 3
+        article = self._article(("正文有据。", ["A1"]), (body, []))
+        cites = compose.check_citations(article, [{"ref": "A1", "text": "素材"}])
+        assert cites["mode"] == "general"
+
+    def test_detects_chinese_numbers_as_hard_facts(self) -> None:
+        assert compose.is_expressive_paragraph("来了五万位同学，你也去看看？") is False
+        assert compose.is_expressive_paragraph("你也想来看看吗？评论区聊聊") is True
+
+
+class TestExpressiveParagraph:
+    """结尾互动句不需要出处，不能因此把整篇判成通识成稿。"""
+
+    def _article(self, *texts_cites: tuple[str, list[str]]) -> dict:
+        return {
+            "title": "标题", "lead": "",
+            "sections": [{"heading": "", "paragraphs": [
+                {"text": t, "cites": c} for t, c in texts_cites
+            ]}],
+            "tags": [],
+        }
+
+    def test_interaction_sentence_does_not_trigger_general(self) -> None:
+        article = self._article(
+            ("逾五万人次参与开放日。", ["A1"]),
+            ("你最想先冲哪个环节？评论区告诉我。", []),
+        )
+        cites = compose.check_citations(article, [{"ref": "A1", "text": "素材"}])
+        assert cites["mode"] == "grounded"
+        assert cites["generalParagraphs"] == 0
+        assert cites["paragraphCount"] == 2  # 仍计入总段数
+
+    def test_factual_uncited_paragraph_still_flagged(self) -> None:
+        """含数字的无据段落不能被豁免。"""
+        article = self._article(
+            ("逾五万人次参与开放日。", ["A1"]),
+            ("现场还来了 300 位家长，一起逛了图书馆。", []),
+        )
+        cites = compose.check_citations(article, [{"ref": "A1", "text": "素材"}])
+        assert cites["mode"] == "general"
+        assert cites["generalParagraphs"] == 1
+
+    def test_long_unverified_paragraph_still_flagged(self) -> None:
+        """超过 60 字的长段即使有互动词，也不能当表达性段落放过。"""
+        body = "校园生活是每个人成长路上很特别的一段经历，你最该做的是" * 3
+        article = self._article(("正文有据。", ["A1"]), (body, []))
+        cites = compose.check_citations(article, [{"ref": "A1", "text": "素材"}])
+        assert cites["mode"] == "general"
+
+    def test_detects_chinese_numbers_as_hard_facts(self) -> None:
+        assert compose.is_expressive_paragraph("来了五万位同学，你也去看看？") is False
+        assert compose.is_expressive_paragraph("你也想来看看吗？评论区聊聊") is True
