@@ -130,7 +130,13 @@ function stepItems(step: AgentResult['steps'][number]): readonly string[] {
 function DraftCard({ step }: { step: AgentStep }) {
   const r = step.result;
   const isExport = r.kind === 'export';
-  const content = isExport ? (r.content ?? '') : (r.markdown ?? '');
+  const isXhs = r.platform?.id === 'xhs';
+  // 小红书给纯文本（无 [#] 引用标记、带话题标签），公众号给带引用编号的 Markdown
+  const content = isExport
+    ? (r.content ?? '')
+    : isXhs
+      ? (r.plain ?? r.markdown ?? '')
+      : (r.markdown ?? '');
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   if (!content) return null;
@@ -156,6 +162,7 @@ function DraftCard({ step }: { step: AgentStep }) {
               : '成稿'}
         </span>
         <span className={s.draftName}>{r.title ?? '未命名草稿'}</span>
+        {isXhs ? <span className={s.draftMode}>小红书</span> : null}
         {r.mode ? (
           <span className={s.draftMode}>
             {r.mode === 'grounded' ? '逐段有据' : '含通识段落 · 需核实'}
@@ -170,6 +177,15 @@ function DraftCard({ step }: { step: AgentStep }) {
           {copied ? '已复制' : '复制全文'}
         </button>
       </div>
+      {!isExport && r.tags && r.tags.length > 0 ? (
+        <div className={s.draftTags}>
+          {r.tags.map((tag) => (
+            <span className={s.draftTagItem} key={tag}>
+              {tag}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {open ? <pre className={s.draftBody}>{content}</pre> : null}
     </div>
   );

@@ -219,7 +219,11 @@ describe('写文章页', () => {
     expect(screen.getByText(/全部段落有出处/)).toBeTruthy();
 
     const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/api/compose'));
-    expect(bodyOf(call?.[1])).toEqual({ topic: '写一篇科研进展推文', style: 'auto' });
+    expect(bodyOf(call?.[1])).toEqual({
+      topic: '写一篇科研进展推文',
+      style: 'auto',
+      platform: 'wechat',
+    });
   });
 
   it('接口失败时显示错误，不伪造草稿', async () => {
@@ -610,6 +614,7 @@ describe('写文章页 — 一键流水线', () => {
       topic: '写一篇科研进展推文',
       style: 'auto',
       autoRevise: true,
+      platform: 'wechat',
     });
   });
 
@@ -627,5 +632,96 @@ describe('写文章页 — 一键流水线', () => {
     render(<Compose />);
     expect(screen.getByText(/输入一句话，助手自动检索、成稿/)).toBeTruthy();
     expect(screen.getByText(/有问题自动修订一轮/)).toBeTruthy();
+  });
+});
+
+const XHS_RESULT: ComposeResult = {
+  ...RESULT,
+  article: {
+    title: '开放日来啦🎉',
+    lead: '今天带你看校园。',
+    sections: [{ heading: '', paragraphs: [{ text: '逾千名高中生到访。', cites: ['A1'] }] }],
+    imageSuggestions: [{ after: '第1段', description: '校门合影（竖版 3:4）' }],
+    tags: ['#校园开放日', '#港城莞'],
+  },
+  markdown: '开放日来啦🎉\n\n今天带你看校园。\n\n逾千名高中生到访。 [A1]\n\n#校园开放日 #港城莞',
+  html: '',
+  plain: '开放日来啦🎉\n\n今天带你看校园。\n\n逾千名高中生到访。\n\n#校园开放日 #港城莞',
+  platform: { id: 'xhs', name: '小红书' },
+  style: { id: 'note', name: '校园笔记', auto: true, platform: 'xhs' },
+};
+
+/** 小红书走同一套 SSE，只是 done 里带 plain / tags / platform。 */
+function mockXhs() {
+  const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+    const url = urlOf(input);
+    if (url.includes('/compose/stream')) {
+      const articleJson = JSON.stringify(XHS_RESULT.article);
+      const frames =
+        `data: ${JSON.stringify({ type: 'meta', style: XHS_RESULT.style, platform: XHS_RESULT.platform })}\n\n` +
+        `data: ${JSON.stringify({ type: 'delta', text: articleJson })}\n\n` +
+        `data: ${JSON.stringify({ type: 'done', result: XHS_RESULT })}\n\n`;
+      return Promise.resolve(
+        new Response(frames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+      );
+    }
+    return Promise.resolve(jsonResponse(XHS_RESULT));
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+describe('写文章页 — 小红书平台', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('切到小红书后只给笔记体/速报，公众号文体不再出现', async () => {
+    mockXhs();
+    const user = userEvent.setup();
+    render(<Compose />);
+
+    expect(screen.getByRole('button', { name: '新闻动态' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '小红书' }));
+
+    expect(screen.getByRole('button', { name: '校园笔记' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '成果速报' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '新闻动态' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '致辞讲稿' })).toBeNull();
+  });
+
+  it('生成请求带上 platform=xhs，结果按小红书呈现并可复制正文', async () => {
+    const fetchMock = mockXhs();
+    const user = userEvent.setup();
+    // userEvent.setup() 会装自己的 clipboard stub，所以要在它之后覆盖
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    render(<Compose />);
+
+    await user.click(screen.getByRole('button', { name: '小红书' }));
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇校园开放日笔记');
+    await user.click(screen.getByRole('button', { name: '生成文章' }));
+
+    await waitFor(() => expect(screen.getByText('开放日来啦🎉')).toBeTruthy());
+
+    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/compose/stream'));
+    expect(bodyOf(call?.[1])).toMatchObject({ platform: 'xhs', style: 'auto' });
+
+    // 平台徽标 + 话题标签
+    expect(screen.getByText('小红书笔记')).toBeTruthy();
+    expect(screen.getByText('#校园开放日')).toBeTruthy();
+    expect(screen.getByText('#港城莞')).toBeTruthy();
+
+    // 小红书不提供公众号排版复制，只复制纯文本
+    expect(screen.queryByRole('button', { name: '复制排版' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: '复制正文' }));
+    expect(writeText).toHaveBeenCalledWith(XHS_RESULT.plain);
   });
 });

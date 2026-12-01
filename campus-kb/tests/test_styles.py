@@ -89,7 +89,12 @@ class TestComposeWithStyle:
         system = calls[0]["json"]["messages"][0]["content"]
         assert "致辞讲稿" in system
         assert "第一人称" in system
-        assert result["style"] == {"id": "speech", "name": "致辞讲稿", "auto": False}
+        assert result["style"] == {
+            "id": "speech",
+            "name": "致辞讲稿",
+            "auto": False,
+            "platform": "wechat",
+        }
         assert result["meta"]["style"] == "speech"
 
     def test_auto_celebration(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

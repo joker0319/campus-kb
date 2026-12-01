@@ -170,6 +170,11 @@ export interface AgentStep {
     readonly review?: { readonly total?: number; readonly error?: number; readonly warn?: number };
     readonly article?: Record<string, unknown>;
     readonly markdown?: string;
+    /** 小红书纯文本（标题 + 正文 + 标签），公众号为空 */
+    readonly plain?: string;
+    /** 成稿平台：wechat / xhs */
+    readonly platform?: { readonly id: string; readonly name: string };
+    readonly tags?: readonly string[];
     readonly format?: string;
     readonly content?: string;
     readonly length?: number;
@@ -330,15 +335,27 @@ export interface ComposeArticle {
   readonly lead: string;
   readonly sections: readonly ComposeSection[];
   readonly imageSuggestions: readonly { readonly after: string; readonly description: string }[];
+  /** 小红书话题标签，公众号为空 */
+  readonly tags?: readonly string[];
 }
 
-/** 可选文体：auto 按选题判定，其余显式指定 */
-export type ComposeStyleId = 'auto' | 'news' | 'celebration' | 'speech';
+/** 发布平台：共用同一检索库，只改输出格式 */
+export type ComposePlatformId = 'wechat' | 'xhs';
+
+export interface ComposePlatform {
+  readonly id: ComposePlatformId;
+  readonly name: string;
+}
+
+/** 可选文体：auto 按选题判定，其余显式指定（公众号 news/celebration/speech，小红书 note/flash） */
+export type ComposeStyleId = 'auto' | 'news' | 'celebration' | 'speech' | 'note' | 'flash';
 
 export interface ComposeStyle {
   readonly id: string;
   readonly name: string;
   readonly auto: boolean;
+  /** 后端回显的平台；首帧 meta 里用于纠正本地切换 */
+  readonly platform?: ComposePlatformId;
 }
 
 /** 往期推文里的真实配图（后端从图库挑的，不是模型编的配图建议） */
@@ -363,8 +380,11 @@ export interface ComposeResult {
   readonly topic: string;
   readonly article: ComposeArticle;
   readonly markdown: string;
-  /** 内联样式的 HTML 片段，粘进公众号编辑器即带版式 */
+  /** 内联样式的 HTML 片段，粘进公众号编辑器即带版式；小红书为空 */
   readonly html: string;
+  /** 小红书纯文本（标题 + 正文 + 标签），可直接粘贴发布 */
+  readonly plain?: string;
+  readonly platform?: ComposePlatform;
   readonly sources: readonly ComposeSource[];
   readonly rules: readonly Record<string, unknown>[];
   readonly meta: { readonly terms: readonly string[]; readonly scanned: number };
@@ -430,12 +450,13 @@ export interface PipelineStepEvent extends PipelineStepDef {
 export async function postCompose(
   topic: string,
   style: ComposeStyleId = 'auto',
+  platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
   const r = await fetch('/api/compose', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ topic, style }),
+    body: JSON.stringify({ topic, style, platform }),
     signal,
   });
   if (!r.ok) {
@@ -468,12 +489,13 @@ export async function streamCompose(
   topic: string,
   style: ComposeStyleId = 'auto',
   handlers: StreamHandlers = {},
+  platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
   const r = await fetch('/api/compose/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ topic, style }),
+    body: JSON.stringify({ topic, style, platform }),
     signal,
   });
   if (!r.ok) {
@@ -558,12 +580,13 @@ export async function streamPipeline(
   style: ComposeStyleId = 'auto',
   handlers: PipelineStreamHandlers = {},
   autoRevise = true,
+  platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
   const r = await fetch('/api/pipeline/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ topic, style, autoRevise }),
+    body: JSON.stringify({ topic, style, autoRevise, platform }),
     signal,
   });
   if (!r.ok) {
@@ -628,6 +651,8 @@ export interface RevisePayload {
   readonly rules: readonly Record<string, unknown>[];
   /** 沿用成稿时的文体，避免改稿把致辞写成新闻腔 */
   readonly style: string;
+  /** 沿用成稿时的平台，避免小红书稿被改成公众号长文 */
+  readonly platform?: ComposePlatformId;
 }
 
 /**

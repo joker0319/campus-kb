@@ -80,7 +80,8 @@ class _FakeCtx(dict):
 def _fake_ctx(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = {
         "cfg": Settings(deepseek_api_key="test-key"),
-        "spec": {"id": "news", "name": "新闻动态"},
+        "spec": {"id": "news", "name": "新闻动态", "platform": "wechat"},
+        "platform": {"id": "wechat", "name": "微信公众号"},
         "blocks": [],
         "rule_items": [],
         "meta": {"terms": [], "scanned": 0, "style": "news"},

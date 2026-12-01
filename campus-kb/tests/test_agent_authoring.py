@@ -33,6 +33,8 @@ def _fake_result(title: str = "科研进展新突破") -> dict[str, Any]:
         "sources": [{"ref": "A1", "file": "科研_WX.txt", "line": 3, "text": "素材"}],
         "rules": [],
         "style": {"id": "news", "label": "新闻动态"},
+        "platform": {"id": "wechat", "name": "微信公众号"},
+        "plain": "",
         "citations": {
             "mode": "grounded", "paragraphCount": 1, "generalParagraphs": 0,
             "cited": [], "invalidCites": [],
@@ -101,7 +103,9 @@ class TestDraftArticle:
         execute = agent.make_executor([])
         result = asyncio.run(execute("draft_article", {"topic": "写一篇科研进展推文", "style": "news"}))
 
-        assert seen == [{"topic": "写一篇科研进展推文", "settings": None, "style": "news"}]
+        assert seen == [
+            {"topic": "写一篇科研进展推文", "settings": None, "style": "news", "platform": "wechat"}
+        ]
         data = result["structured"]
         assert data["kind"] == "draft"
         assert data["title"] == "科研进展新突破"
@@ -317,3 +321,142 @@ class TestAsyncDispatchInAgentLoop:
 
 async def _collect(gen: Any) -> list[dict]:
     return [event async for event in gen]
+
+
+def _fake_xhs_result(title: str = "开放日来啦🎉") -> dict[str, Any]:
+    """小红书成稿返回：短段、无小标题、带话题标签与纯文本。"""
+    base = _fake_result(title)
+    base["article"] = {
+        "title": title,
+        "lead": "今天带你看校园。",
+        "sections": [{
+            "heading": "",
+            "paragraphs": [{"text": "逾千名高中生到访。", "cites": ["A1"]}],
+        }],
+        "imageSuggestions": [],
+        "tags": ["#校园开放日", "#港城莞"],
+    }
+    base["markdown"] = f"{title}\n\n逾千名高中生到访。 [A1]\n\n#校园开放日 #港城莞"
+    base["html"] = ""
+    base["plain"] = f"{title}\n\n今天带你看校园。\n\n逾千名高中生到访。\n\n#校园开放日 #港城莞"
+    base["platform"] = {"id": "xhs", "name": "小红书"}
+    base["style"] = {"id": "note", "name": "校园笔记", "auto": True, "platform": "xhs"}
+    return base
+
+
+class TestDraftArticlePlatform:
+    def test_xhs_platform_passed_and_plain_exposed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[dict] = []
+
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            seen.append({"topic": topic, **kwargs})
+            return _fake_xhs_result()
+
+        monkeypatch.setattr(agent.compose, "compose_article", fake_compose)
+        execute = agent.make_executor([])
+        result = asyncio.run(
+            execute("draft_article", {"topic": "写一篇开放日笔记", "platform": "xhs"})
+        )
+
+        assert seen == [
+            {"topic": "写一篇开放日笔记", "settings": None, "style": "auto", "platform": "xhs"}
+        ]
+        data = result["structured"]
+        assert data["platform"] == {"id": "xhs", "name": "小红书"}
+        assert data["tags"] == ["#校园开放日", "#港城莞"]
+        assert data["plain"].startswith("开放日来啦")
+        # 小红书提示里要带平台名，模型据此说明
+        assert "小红书" in result["text"]
+
+    def test_cross_platform_style_falls_back_to_auto(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """小红书请求带公众号文体 speech，不能把致辞骨架带过去。"""
+        seen: list[dict] = []
+
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            seen.append({"topic": topic, **kwargs})
+            return _fake_xhs_result()
+
+        monkeypatch.setattr(agent.compose, "compose_article", fake_compose)
+        execute = agent.make_executor([])
+        asyncio.run(execute("draft_article", {"topic": "开放日", "platform": "xhs", "style": "speech"}))
+
+        assert seen[0]["style"] == "auto"
+        assert seen[0]["platform"] == "xhs"
+
+    def test_unknown_platform_falls_back_to_wechat(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen: list[dict] = []
+
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            seen.append({"topic": topic, **kwargs})
+            return _fake_result()
+
+        monkeypatch.setattr(agent.compose, "compose_article", fake_compose)
+        execute = agent.make_executor([])
+        asyncio.run(execute("draft_article", {"topic": "科研进展", "platform": "weibo"}))
+
+        assert seen[0]["platform"] == "wechat"
+
+    def test_default_platform_is_wechat(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[dict] = []
+
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            seen.append({"topic": topic, **kwargs})
+            return _fake_result()
+
+        monkeypatch.setattr(agent.compose, "compose_article", fake_compose)
+        execute = agent.make_executor([])
+        asyncio.run(execute("draft_article", {"topic": "科研进展"}))
+
+        assert seen[0]["platform"] == "wechat"
+
+
+class TestExportPlatform:
+    def _prepare(self, monkeypatch: pytest.MonkeyPatch, payload: dict) -> Any:
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            return payload
+
+        monkeypatch.setattr(agent.compose, "compose_article", fake_compose)
+        execute = agent.make_executor([])
+        asyncio.run(execute("draft_article", {"topic": "选题", "platform": payload["platform"]["id"]}))
+        return execute
+
+    def test_xhs_export_defaults_to_plain(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        execute = self._prepare(monkeypatch, _fake_xhs_result())
+        result = asyncio.run(execute("export_article", {}))
+        assert result["structured"]["format"] == "plain"
+        assert "#校园开放日" in result["structured"]["content"]
+
+    def test_xhs_html_request_degrades_to_plain(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """小红书没有公众号版式，要 html 也不该返回空字符串。"""
+        execute = self._prepare(monkeypatch, _fake_xhs_result())
+        result = asyncio.run(execute("export_article", {"format": "html"}))
+        assert result["structured"]["format"] == "plain"
+        assert result["structured"]["content"]
+
+    def test_wechat_export_still_markdown_by_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        execute = self._prepare(monkeypatch, _fake_result())
+        result = asyncio.run(execute("export_article", {}))
+        assert result["structured"]["format"] == "markdown"
+        assert "# 科研进展新突破" in result["structured"]["content"]
+
+    def test_revise_keeps_platform(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[dict] = []
+
+        async def fake_revise(*args: Any, **kwargs: Any) -> dict:
+            seen.append(kwargs)
+            return _fake_xhs_result("改后的标题")
+
+        execute = self._prepare(monkeypatch, _fake_xhs_result())
+        monkeypatch.setattr(agent.compose, "revise_article", fake_revise)
+        asyncio.run(execute("revise_draft", {"instruction": "标题再短一点"}))
+
+        assert seen[0]["platform"] == "xhs"
+        assert seen[0]["style"] == "auto"

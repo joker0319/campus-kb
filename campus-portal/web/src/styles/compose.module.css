@@ -402,6 +402,23 @@
   cursor: help;
 }
 
+/* 小红书话题标签：发布时整段复制，视觉上做成可扫读的胶囊 */
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 18px 0 4px;
+}
+.tag {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: var(--brand);
+  background: var(--brand-soft, rgba(214, 69, 91, 0.08));
+  border: 1px solid var(--line-2);
+}
+
 .images {
   border-top: 1px solid var(--line-2);
   padding-top: 16px;

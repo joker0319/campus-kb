@@ -316,7 +316,7 @@ async def compose(req: ComposeRequest, engine: EngineDep) -> ComposeResponse:
     未配置密钥 503；上游失败 502。
     """
     try:
-        result = await compose_article(req.topic, engine[0], style=req.style)
+        result = await compose_article(req.topic, engine[0], style=req.style, platform=req.platform)
     except deepseek.DeepSeekNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except deepseek.DeepSeekUnavailable as exc:
@@ -340,7 +340,9 @@ async def compose_stream(req: ComposeRequest, engine: EngineDep) -> StreamingRes
 
     async def frames():
         try:
-            async for event in compose_article_stream(req.topic, engine[0], style=req.style):
+            async for event in compose_article_stream(
+                req.topic, engine[0], style=req.style, platform=req.platform
+            ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except deepseek.DeepSeekUnavailable as exc:
             payload = {"type": "error", "message": str(exc)}
@@ -376,7 +378,8 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep) -> StreamingR
     async def frames():
         try:
             async for event in pipeline.run_pipeline_stream(
-                req.topic, engine[0], style=req.style, auto_revise=req.autoRevise
+                req.topic, engine[0], style=req.style, auto_revise=req.autoRevise,
+                platform=req.platform,
             ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except (
@@ -417,6 +420,7 @@ async def revise(req: ReviseRequest, engine: EngineDep) -> ReviseResponse:
             req.rules,
             engine[0],
             style=req.style,
+            platform=req.platform,
         )
     except deepseek.DeepSeekNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

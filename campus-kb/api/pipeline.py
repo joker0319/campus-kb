@@ -65,14 +65,16 @@ async def run_pipeline_stream(
     client: httpx.AsyncClient | None = None,
     style: str = "auto",
     auto_revise: bool = True,
+    platform: str = styles.DEFAULT_PLATFORM,
 ) -> AsyncIterator[dict]:
     """端到端成稿，逐步发步骤事件；最终 done 的 result 可直接下发前端。"""
-    # 1. 检索（确定性）：定文体 + 混合检索素材 + 拼提示
-    ctx = compose._prepare(topic, rules, style, settings)
+    # 1. 检索（确定性）：定平台与文体 + 混合检索素材 + 拼提示
+    ctx = compose._prepare(topic, rules, style, settings, platform)
     mode = ctx.get("mode", compose.MODE_GROUNDED)
     yield {
         "type": "meta",
         "style": styles.style_meta(ctx["spec"], style),
+        "platform": ctx["platform"],
         "steps": PLANNED_STEPS,
         "sourceCount": len(ctx["blocks"]),
         "mode": mode,
@@ -150,6 +152,7 @@ async def run_pipeline_stream(
                     settings=ctx["cfg"],
                     client=client,
                     style=style,
+                    platform=ctx["platform"]["id"],
                 )
                 result = revised
                 trace.append({
@@ -158,13 +161,16 @@ async def run_pipeline_stream(
                     "after": dict(revised["review"]["counts"]),
                 })
 
-    # 5. 排版导出：_assemble / revise_article 已生成 markdown 与内联样式 HTML
-    html = result.get("html", "")
+    # 5. 导出：公众号出内联样式 HTML，小红书出可直接粘贴的纯文本
+    if result.get("plain"):
+        detail = f"小红书纯文本已就绪 · {len(result['plain'])} 字符"
+    else:
+        detail = f"内联样式 HTML 已就绪 · {len(result.get('html', ''))} 字符"
     yield {
         "type": "step",
         "id": "export",
         "label": "排版导出",
-        "detail": f"内联样式 HTML 已就绪 · {len(html)} 字符",
+        "detail": detail,
     }
 
     final = _strip_internal_fields(result)

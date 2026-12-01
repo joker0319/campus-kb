@@ -49,7 +49,8 @@ def _patch_pipeline(
     """替掉编排依赖的 compose 函数，返回修订调用记录里的指令列表。"""
     ctx = {
         "cfg": Settings(deepseek_api_key="test-key"),
-        "spec": {"id": "news", "name": "新闻动态"},
+        "spec": {"id": "news", "name": "新闻动态", "platform": "wechat"},
+        "platform": {"id": "wechat", "name": "微信公众号"},
         "blocks": [{"ref": "A1", "text": "素材", "file": "x.txt", "line": 1}],
         "rule_items": [],
         "meta": {"terms": ["报到"], "scanned": 1, "style": "news"},

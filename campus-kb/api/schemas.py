@@ -125,9 +125,16 @@ class AgentResponse(BaseModel):
 
 class ComposeRequest(BaseModel):
     topic: str = Field(min_length=2, max_length=400, description="文章选题或写作要求")
+    platform: str = Field(
+        default="wechat",
+        description="发布平台：wechat 微信公众号 / xhs 小红书（共用同一检索库，仅输出格式不同）",
+    )
     style: str = Field(
         default="auto",
-        description="文体：auto（按选题判定）/ news 新闻动态 / celebration 喜讯捷报 / speech 致辞讲稿",
+        description=(
+            "文体：auto（按选题判定）/ 公众号 news 新闻动态、celebration 喜讯捷报、speech 致辞讲稿"
+            " / 小红书 note 校园笔记、flash 成果速报"
+        ),
     )
 
 
@@ -136,6 +143,7 @@ class ComposeArticle(BaseModel):
     lead: str
     sections: list[dict]
     imageSuggestions: list[dict]
+    tags: list[str] = Field(default_factory=list, description="小红书话题标签，公众号为空")
 
 
 class ComposeSource(BaseModel):
@@ -185,6 +193,8 @@ class ComposeResponse(BaseModel):
     article: ComposeArticle
     markdown: str
     html: str = Field(default="", description="可直接粘进公众号编辑器的内联样式 HTML 片段")
+    plain: str = Field(default="", description="小红书纯文本（标题 + 正文 + 话题标签），可直接粘贴")
+    platform: dict = Field(default_factory=dict, description="{id, name}：本次成稿面向的平台")
     sources: list[ComposeSource]
     rules: list[dict]
     meta: dict
@@ -203,12 +213,16 @@ class ReviseRequest(BaseModel):
 
     topic: str = Field(default="", max_length=400, description="原选题，用于回显")
     instruction: str = Field(min_length=1, max_length=300, description="这次的修改要求")
-    article: dict = Field(description="当前草稿结构（title/lead/sections/imageSuggestions）")
+    article: dict = Field(description="当前草稿结构（title/lead/sections/imageSuggestions/tags）")
     sources: list[ComposeSource] = Field(default_factory=list)
     rules: list[dict] = Field(default_factory=list)
+    platform: str = Field(
+        default="wechat",
+        description="沿用成稿时的平台（wechat / xhs），避免改稿跑平台",
+    )
     style: str = Field(
         default="auto",
-        description="沿用成稿时的文体 id（news / celebration / speech），避免改稿跑文体",
+        description="沿用成稿时的文体 id（公众号 news/celebration/speech，小红书 note/flash），避免改稿跑文体",
     )
 
 

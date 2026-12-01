@@ -4,6 +4,7 @@ import {
   streamCompose,
   streamPipeline,
   type ComposeFigure,
+  type ComposePlatformId,
   type ComposeResult,
   type ComposeSource,
   type ComposeStyle,
@@ -21,12 +22,35 @@ const SUGGESTIONS = [
   '根据往期推文，写一篇校园心理健康关怀的文章',
 ];
 
-const STYLE_OPTIONS: readonly { id: ComposeStyleId; name: string; hint: string }[] = [
-  { id: 'auto', name: '自动判断', hint: '按选题里的关键词选文体' },
-  { id: 'news', name: '新闻动态', hint: '会议、活动、来访、签约' },
-  { id: 'celebration', name: '喜讯捷报', hint: '获奖、入选、获批、排名' },
-  { id: 'speech', name: '致辞讲稿', hint: '奠基、典礼、论坛发言' },
+interface StyleOption {
+  readonly id: ComposeStyleId;
+  readonly name: string;
+  readonly hint: string;
+}
+
+/** 平台决定输出形态与可选文体；检索库是同一个，不因平台换库。 */
+const PLATFORM_OPTIONS: readonly {
+  id: ComposePlatformId;
+  name: string;
+  hint: string;
+}[] = [
+  { id: 'wechat', name: '公众号', hint: '长文分节，内联样式排版，直接进公众号编辑器' },
+  { id: 'xhs', name: '小红书', hint: '短段笔记，带 emoji 与话题标签，复制纯文本即可发布' },
 ];
+
+const STYLE_OPTIONS: Record<ComposePlatformId, readonly StyleOption[]> = {
+  wechat: [
+    { id: 'auto', name: '自动判断', hint: '按选题里的关键词选文体' },
+    { id: 'news', name: '新闻动态', hint: '会议、活动、来访、签约' },
+    { id: 'celebration', name: '喜讯捷报', hint: '获奖、入选、获批、排名' },
+    { id: 'speech', name: '致辞讲稿', hint: '奠基、典礼、论坛发言' },
+  ],
+  xhs: [
+    { id: 'auto', name: '自动判断', hint: '按选题里的关键词选文体' },
+    { id: 'note', name: '校园笔记', hint: '活动体验、校园日常、成果分享' },
+    { id: 'flash', name: '成果速报', hint: '获奖、入选、排名、获批' },
+  ],
+};
 
 const QUICK_EDITS = [
   '标题再短一点',
@@ -184,9 +208,10 @@ function PipelineTrack({
 /** 写文章页：选题 → 检索成稿 → 继续改 → 版本回看 → 导出。 */
 export default function Compose() {
   const [topic, setTopic] = useState('');
+  const [platform, setPlatform] = useState<ComposePlatformId>('wechat');
   const [style, setStyle] = useState<ComposeStyleId>('auto');
   const [state, setState] = useState<State>({ kind: 'idle' });
-  const [copied, setCopied] = useState<'md' | 'html' | null>(null);
+  const [copied, setCopied] = useState<'md' | 'html' | 'plain' | null>(null);
   const [instruction, setInstruction] = useState('');
   const [revising, setRevising] = useState(false);
   const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
@@ -195,6 +220,14 @@ export default function Compose() {
 
   const current = state.kind === 'done' ? state.versions[state.index] : null;
   const busy = state.kind === 'loading' || state.kind === 'streaming';
+  const styleOptions = STYLE_OPTIONS[platform];
+  const isXhs = platform === 'xhs';
+
+  /** 切换平台：文体集合不同，旧选项在新平台不存在时回落到自动，避免把公众号文体带去小红书。 */
+  const choosePlatform = (next: ComposePlatformId) => {
+    setPlatform(next);
+    setStyle('auto');
+  };
   // 流式预览每帧现解一次原文：几 KB 的字符串，开销可以忽略
   const partial = state.kind === 'streaming' ? readPartial(state.raw) : null;
   // 初始右栏完全收起；提交后（含出错）才展开
@@ -230,21 +263,26 @@ export default function Compose() {
     };
 
     try {
-      const result = await streamCompose(clean, style, {
-        onMeta: (meta) => {
-          metaStyle = meta;
-          setState({ kind: 'streaming', raw, style: meta });
+      const result = await streamCompose(
+        clean,
+        style,
+        {
+          onMeta: (meta) => {
+            metaStyle = meta;
+            setState({ kind: 'streaming', raw, style: meta });
+          },
+          onDelta: (text) => {
+            raw += text;
+            if (finished || flushTimer !== null) return;
+            flushTimer = window.setTimeout(() => {
+              flushTimer = null;
+              if (finished) return;
+              setState({ kind: 'streaming', raw, style: metaStyle });
+            }, 60);
+          },
         },
-        onDelta: (text) => {
-          raw += text;
-          if (finished || flushTimer !== null) return;
-          flushTimer = window.setTimeout(() => {
-            flushTimer = null;
-            if (finished) return;
-            setState({ kind: 'streaming', raw, style: metaStyle });
-          }, 60);
-        },
-      });
+        platform,
+      );
       stopFlush();
       const draftId = newDraftId();
       setState({ kind: 'done', versions: [result], index: 0, draftId });
@@ -281,40 +319,46 @@ export default function Compose() {
     };
 
     try {
-      const result = await streamPipeline(clean, style, {
-        onMeta: (meta, planned, sourceCount) => {
-          metaStyle = meta;
-          setState({
-            kind: 'streaming',
-            raw,
-            style: meta,
-            mode: 'pipeline',
-            planned,
-            steps: [],
-            sourceCount,
-          });
-        },
-        onStep: (step) => {
-          setState((prev) =>
-            prev.kind === 'streaming' && prev.mode === 'pipeline'
-              ? { ...prev, steps: [...(prev.steps ?? []), step] }
-              : prev,
-          );
-        },
-        onDelta: (text) => {
-          raw += text;
-          if (finished || flushTimer !== null) return;
-          flushTimer = window.setTimeout(() => {
-            flushTimer = null;
-            if (finished) return;
+      const result = await streamPipeline(
+        clean,
+        style,
+        {
+          onMeta: (meta, planned, sourceCount) => {
+            metaStyle = meta;
+            setState({
+              kind: 'streaming',
+              raw,
+              style: meta,
+              mode: 'pipeline',
+              planned,
+              steps: [],
+              sourceCount,
+            });
+          },
+          onStep: (step) => {
             setState((prev) =>
               prev.kind === 'streaming' && prev.mode === 'pipeline'
-                ? { ...prev, raw, style: metaStyle }
+                ? { ...prev, steps: [...(prev.steps ?? []), step] }
                 : prev,
             );
-          }, 60);
+          },
+          onDelta: (text) => {
+            raw += text;
+            if (finished || flushTimer !== null) return;
+            flushTimer = window.setTimeout(() => {
+              flushTimer = null;
+              if (finished) return;
+              setState((prev) =>
+                prev.kind === 'streaming' && prev.mode === 'pipeline'
+                  ? { ...prev, raw, style: metaStyle }
+                  : prev,
+              );
+            }, 60);
+          },
         },
-      });
+        true,
+        platform,
+      );
       stopFlush();
       const draftId = newDraftId();
       setState({ kind: 'done', versions: [result], index: 0, draftId });
@@ -347,6 +391,7 @@ export default function Compose() {
         sources: base.sources,
         rules: base.rules,
         style: base.style.id,
+        platform,
       });
       const versions = [...state.versions.slice(0, state.index + 1), next].slice(-MAX_VERSIONS);
       const index = versions.length - 1;
@@ -375,6 +420,30 @@ export default function Compose() {
 
   const removeDraft = (id: string) => {
     setDrafts((prev) => persistDrafts(prev.filter((d) => d.id !== id)));
+  };
+
+  /** 复制小红书纯文本：标题 + 短段正文 + 话题标签，粘过去就是发布态。 */
+  const copyPlain = async () => {
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(current.plain || current.markdown);
+      setCopied('plain');
+      window.setTimeout(() => setCopied(null), 2000);
+    } catch {
+      setCopied(null);
+    }
+  };
+
+  const downloadPlain = () => {
+    if (!current) return;
+    const text = current.plain || current.markdown;
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${current.article.title || '小红书笔记'}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const copyMarkdown = async () => {
@@ -483,8 +552,23 @@ export default function Compose() {
                 文章选题 / 写作要求
               </label>
               <div className={s.styleRow}>
+                <span className={s.styleLabel}>发布到</span>
+                {PLATFORM_OPTIONS.map((o) => (
+                  <button
+                    type="button"
+                    key={o.id}
+                    className={`${s.styleChip} ${platform === o.id ? s.styleOn : ''}`}
+                    onClick={() => choosePlatform(o.id)}
+                    title={o.hint}
+                    aria-pressed={platform === o.id}
+                  >
+                    {o.name}
+                  </button>
+                ))}
+              </div>
+              <div className={s.styleRow}>
                 <span className={s.styleLabel}>文体</span>
-                {STYLE_OPTIONS.map((o) => (
+                {styleOptions.map((o) => (
                   <button
                     type="button"
                     key={o.id}
@@ -505,7 +589,11 @@ export default function Compose() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void generatePipeline(topic);
                 }}
-                placeholder="例如：写一篇介绍学校最新科研进展的推文，突出产学研融合"
+                placeholder={
+                  isXhs
+                    ? '例如：写一篇校园开放日的小红书笔记，语气轻松一点，多写现场感'
+                    : '例如：写一篇介绍学校最新科研进展的推文，突出产学研融合'
+                }
                 aria-label="文章选题输入框"
               />
               <div className={s.row}>
@@ -619,7 +707,10 @@ export default function Compose() {
 
             {state.kind === 'done' && current && (
               <div className={s.stageBar}>
-                <span className={s.resultTitle}>草稿预览</span>
+                <span className={s.resultTitle}>
+                  {current.platform?.id === 'xhs' ? '小红书笔记' : '草稿预览'}
+                </span>
+                {current.platform && <span className={s.badge}>{current.platform.name}</span>}
                 <span className={s.badge}>
                   {current.style.auto ? `自动 · ${current.style.name}` : current.style.name}
                 </span>
@@ -651,15 +742,28 @@ export default function Compose() {
                   </span>
                 )}
                 <span className={s.spacer} />
-                <button type="button" className={s.copyBtn} onClick={() => void copyRichHtml()}>
-                  {copied === 'html' ? '已复制排版' : '复制排版'}
-                </button>
-                <button type="button" className={s.copyBtn} onClick={() => void copyMarkdown()}>
-                  {copied === 'md' ? '已复制' : '复制 Markdown'}
-                </button>
-                <button type="button" className={s.downloadBtn} onClick={downloadMarkdown}>
-                  下载 .md
-                </button>
+                {current.platform?.id === 'xhs' ? (
+                  <>
+                    <button type="button" className={s.copyBtn} onClick={() => void copyPlain()}>
+                      {copied === 'plain' ? '已复制正文' : '复制正文'}
+                    </button>
+                    <button type="button" className={s.downloadBtn} onClick={downloadPlain}>
+                      下载 .txt
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className={s.copyBtn} onClick={() => void copyRichHtml()}>
+                      {copied === 'html' ? '已复制排版' : '复制排版'}
+                    </button>
+                    <button type="button" className={s.copyBtn} onClick={() => void copyMarkdown()}>
+                      {copied === 'md' ? '已复制' : '复制 Markdown'}
+                    </button>
+                    <button type="button" className={s.downloadBtn} onClick={downloadMarkdown}>
+                      下载 .md
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
@@ -755,13 +859,18 @@ export default function Compose() {
                                   key={pi}
                                 >
                                   {p.text}
-                                  {p.cites.map((c) => (
-                                    <span className={s.cite} key={c}>
-                                      [{c}]
-                                    </span>
-                                  ))}
+                                  {/* 小红书是发布态：内部素材编号只给编辑看，不显示在笔记里 */}
+                                  {current.platform?.id !== 'xhs' &&
+                                    p.cites.map((c) => (
+                                      <span className={s.cite} key={c}>
+                                        [{c}]
+                                      </span>
+                                    ))}
                                   {isGeneral && !isPlaceholder && (
-                                    <span className={s.generalNote} title="语料未覆盖，通识撰写，请核对事实">
+                                    <span
+                                      className={s.generalNote}
+                                      title="语料未覆盖，通识撰写，请核对事实"
+                                    >
                                       通识
                                     </span>
                                   )}
@@ -772,6 +881,16 @@ export default function Compose() {
                           </section>
                         );
                       })}
+
+                      {(current.article.tags?.length ?? 0) > 0 && (
+                        <div className={s.tags}>
+                          {(current.article.tags ?? []).map((tag) => (
+                            <span className={s.tag} key={tag}>
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       {current.article.imageSuggestions.length > 0 && (
                         <div className={s.images}>

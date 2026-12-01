@@ -32,7 +32,7 @@ import httpx
 
 import checker
 
-from . import compose, deepseek, export_html, search as corpus_search
+from . import compose, deepseek, export_html, styles, search as corpus_search
 
 # 成稿链路比纯查询长：写稿 → 改稿 → 配图 → 导出 → 最终回答，留出足够轮数
 MAX_STEPS = 6  # 工具调用轮数上限（每轮 = 一次模型请求）
@@ -155,17 +155,28 @@ TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "draft_article",
             "description": (
-                "围绕选题生成一篇完整公众号草稿：自动检索公开语料、按文体成稿、核对引用出处、"
+                "围绕选题生成一篇完整草稿：自动检索公开语料、按文体成稿、核对引用出处、"
                 "跑规范检查并匹配配图。当用户要求写文章、起草推文、出稿或生成文章时调用。"
                 "「写」类请求不要只检索后自己写，必须调用本工具。"
+                "用户提到小红书、笔记、发小红书时把 platform 设为 xhs；没说就默认公众号。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "topic": {"type": "string", "description": "文章选题或写作要求，如「写一篇介绍最新科研进展的推文」"},
+                    "platform": {
+                        "type": "string", "enum": ["wechat", "xhs"],
+                        "description": (
+                            "发布平台，默认 wechat。wechat=微信公众号（长文分节）；"
+                            "xhs=小红书（短段笔记、emoji、话题标签）"
+                        ),
+                    },
                     "style": {
-                        "type": "string", "enum": ["auto", "news", "celebration", "speech"],
-                        "description": "文体：auto 自动判定、news 新闻动态、celebration 喜讯捷报、speech 致辞讲稿",
+                        "type": "string", "enum": ["auto", "news", "celebration", "speech", "note", "flash"],
+                        "description": (
+                            "文体，默认 auto 自动判定。公众号：news 新闻动态、celebration 喜讯捷报、speech 致辞讲稿；"
+                            "小红书：note 校园笔记、flash 成果速报。与 platform 不匹配的文体按 auto 重判"
+                        ),
                     },
                 },
                 "required": ["topic"],
@@ -207,15 +218,16 @@ TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "export_article",
             "description": (
-                "把当前草稿导出为可直接复制的格式。format=markdown 给公众号后台用，"
-                "format=html 给内联样式的 HTML 片段。当用户要求导出、给全文、复制版本时调用。"
+                "把当前草稿导出为可直接复制的格式。公众号：format=markdown（后台用）或 html（内联样式片段）；"
+                "小红书：format=plain（标题 + 正文 + 话题标签，可直接粘贴发布）。"
+                "不传 format 时按草稿平台自动选默认格式。当用户要求导出、给全文、复制版本时调用。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "format": {
-                        "type": "string", "enum": ["markdown", "html"],
-                        "description": "导出格式，默认 markdown",
+                        "type": "string", "enum": ["markdown", "html", "plain"],
+                        "description": "导出格式，默认按平台（公众号 markdown / 小红书 plain）",
                     },
                 },
                 "required": [],
@@ -557,7 +569,19 @@ def _exec_review_draft(args: dict[str, Any], rules: list[dict]) -> ToolResult:
     }
 
 
-_AUTHORING_STYLES = {"auto", "news", "celebration", "speech"}
+_AUTHORING_DEFAULT_PLATFORM = "wechat"
+
+
+def _normalize_platform(value: Any) -> str:
+    """未知平台落公众号；模型偶尔会自作主张填别的值，不因此拒绝成稿。"""
+    return styles.resolve_platform(str(value or _AUTHORING_DEFAULT_PLATFORM))["id"]
+
+
+def _normalize_style(platform: str, value: Any) -> str:
+    """只接受该平台支持的文体；跨平台文体（如小红书给 speech）按 auto 重判。"""
+    style = str(value or "auto").strip().lower()
+    allowed = set(styles.style_ids(platform)) | {"auto"}
+    return style if style in allowed else "auto"
 
 
 def _article_outline(article: dict) -> str:
@@ -585,11 +609,17 @@ def _authoring_result(
     style_meta = result.get("style") or {}
     if not isinstance(style_meta, dict):
         style_meta = {"id": str(style_meta)}
+    platform = result.get("platform") or {"id": style_meta.get("platform", "wechat")}
+    tags = article.get("tags") or []
+    # 小红书给可直接发布的纯文本；公众号给带引用编号的 Markdown
+    plain = result.get("plain") or (compose.article_to_plain(article) if platform.get("id") == "xhs" else "")
     structured = {
         "kind": kind,
         "title": article.get("title", ""),
         "lead": article.get("lead", ""),
+        "platform": platform,
         "style": style_meta,
+        "tags": tags,
         "mode": cites.get("mode", ""),
         "paragraphCount": cites.get("paragraphCount", 0),
         "generalParagraphs": cites.get("generalParagraphs", 0),
@@ -597,13 +627,15 @@ def _authoring_result(
         "review": review.get("counts", {}),
         "article": article,
         "markdown": result.get("markdown", ""),
+        "plain": plain,
         "instruction": instruction,
     }
     mode = cites.get("mode", "")
     mode_note = "逐段有据" if mode == "grounded" else "含通识段落（前端会标出待核实处）"
+    platform_name = platform.get("name") or "微信公众号"
     text = (
         f"草稿已生成：《{article.get('title', '')}》"
-        f"（文体 {style_meta.get('label') or style_meta.get('id') or 'auto'} / {mode_note}）。"
+        f"（{platform_name} · 文体 {style_meta.get('label') or style_meta.get('id') or 'auto'} / {mode_note}）。"
         f"共 {cites.get('paragraphCount', 0)} 段，引用 {structured['sourceCount']} 条素材，"
         f"发前规范命中 {review.get('counts', {}).get('total', 0)} 项。\n"
         f"正文纲要：\n{_article_outline(article)}\n"
@@ -631,12 +663,14 @@ async def _exec_draft_article(
             "text": "选题为空，无法成稿。请说明要写什么。",
             "structured": {"kind": "draft", "items": [], "error": "empty_topic"},
         }
-    style = str(args.get("style", "auto") or "auto").strip().lower()
-    if style not in _AUTHORING_STYLES:
-        style = "auto"
-    result = await compose.compose_article(topic, rules, settings=settings, style=style)
+    platform = _normalize_platform(args.get("platform"))
+    style = _normalize_style(platform, args.get("style"))
+    result = await compose.compose_article(
+        topic, rules, settings=settings, style=style, platform=platform
+    )
     state["topic"] = topic
     state["style"] = style
+    state["platform"] = platform
     state["result"] = result
     return _authoring_result(result, kind="draft")
 
@@ -663,6 +697,7 @@ async def _exec_revise_draft(
         rules,
         settings=settings,
         style=str(state.get("style") or "auto"),
+        platform=str(state.get("platform") or _AUTHORING_DEFAULT_PLATFORM),
     )
     state["result"] = result
     return _authoring_result(result, kind="revised", instruction=instruction)
@@ -696,12 +731,24 @@ async def _exec_export_article(
     previous = state.get("result")
     if not previous:
         return _no_draft("export")
-    fmt = str(args.get("format", "markdown") or "markdown").strip().lower()
-    if fmt not in {"markdown", "html"}:
-        fmt = "markdown"
+    is_xhs = (previous.get("platform") or {}).get("id") == "xhs"
+    default_fmt = "plain" if is_xhs else "markdown"
+    fmt = str(args.get("format") or default_fmt).strip().lower()
+    if fmt not in {"markdown", "html", "plain"}:
+        fmt = default_fmt
     article = previous["article"]
-    if fmt == "html":
-        content = export_html.article_to_html(article, previous.get("figures") or [])
+    if fmt == "plain":
+        content = previous.get("plain") or compose.article_to_plain(article)
+    elif fmt == "html":
+        # 小红书没有公众号版式，退回纯文本而不是给一段空 HTML
+        content = (
+            previous.get("plain")
+            or compose.article_to_plain(article)
+            if is_xhs
+            else export_html.article_to_html(article, previous.get("figures") or [])
+        )
+        if is_xhs:
+            fmt = "plain"
     else:
         content = previous.get("markdown") or compose.article_to_markdown(article)
     return {
@@ -712,6 +759,7 @@ async def _exec_export_article(
         "structured": {
             "kind": "export", "format": fmt, "content": content,
             "title": article.get("title", ""), "length": len(content),
+            "platform": previous.get("platform") or {"id": "wechat", "name": "微信公众号"},
         },
     }
 

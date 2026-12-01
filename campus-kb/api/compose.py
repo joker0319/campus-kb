@@ -24,7 +24,7 @@ import httpx
 
 import checker
 
-from . import deepseek, export_html, figures, styles, search as corpus_search
+from . import deepseek, export_html, figures, styles, xhs_account, search as corpus_search
 
 MAX_CONTEXT_BLOCKS = 24   # 交给模型的素材块上限（控制 token）
 MAX_PER_QUERY = 6         # 每个检索词取多少行
@@ -39,8 +39,8 @@ MODE_GROUNDED = "grounded"
 MODE_GENERAL = "general"
 MIN_GROUNDED_BLOCKS = 2   # 命中少于此数视为素材不足，转通识兜底
 
-COMPOSE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的公众号编辑。
-你的任务：依据下面【素材库】与通用写作知识，写一篇可直接使用的微信公众号文章草稿。
+COMPOSE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的编辑。
+你的任务：依据下面【素材库】与通用写作知识，写一篇可直接使用的稿件草稿。
 
 硬性要求：
 1. 【素材库】中的事实优先使用：用到某条素材的段落末尾标它的编号，如 [A1][A3]，并把编号填进该段 cites。
@@ -51,13 +51,19 @@ COMPOSE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处�
 3. 通识段落要写得像正常正文，不要输出「（素材不足，待补充）」这类占位符，也不要留「待补充」字样。
 4. 严禁把截断片段当正文：不要输出「…」「……」或「素材原文截断」等编辑批注。
    某句话在素材里不完整就整句不用，宁可少写一段，也不要照抄半句或补出解释。
-5. 语言符合公众号文风：标题抓人但不夸张，导语短，正文分小标题，段落简洁。
-6. 遵守给出的【写作规范】：标题与正文中校名首次出现写全称「香港城市大学（东莞）」，不要用「港城大」这类简称；
+5. 遵守给出的【写作规范】：标题与正文中校名首次出现写全称「香港城市大学（东莞）」，不要用「港城大」这类简称；
    集体提法「港澳台」必须写成「港澳台地区」或「港澳台同胞」，不能光写「港澳台」
    （但「港澳台侨联招」「港澳台办」这类专有名词照原样，不要改写成「港澳台地区侨联招」）；
    校领导姓名旁边要带职务全称（如「执行校长鲁春教授」「副校长（学术）李娟教授」），不要只写「副校长」；
    中文用全角标点。
-7. 输出严格的 JSON（不要 markdown 代码块），结构如下：
+6. cites 数组里只能填【素材库】中真实存在的编号；通识段落 cites 留空、text 写完整正文，由前端标记「通识」。
+7. 不要输出 markdown 代码块，只输出 JSON。
+"""
+
+# 平台决定「写成什么形态」：公众号分小节长文，小红书短段笔记 + 话题标签。
+# 两段只描述输出格式，不碰素材与出处规则，避免与上面的硬性要求冲突。
+_JSON_BLOCK: dict[str, str] = {
+    "wechat": """【输出结构】公众号文章
 {
   "title": "文章标题",
   "lead": "导语，100 字以内",
@@ -68,10 +74,31 @@ COMPOSE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处�
   ],
   "imageSuggestions": [{"after": "小标题或段落序号", "description": "建议配图内容"}]
 }
-8. cites 数组里只能填【素材库】中真实存在的编号；通识段落 cites 留空、text 写完整正文，由前端标记「通识」。
-"""
+文风：标题抓人但不夸张，导语短，正文分小标题，段落简洁完整。""",
+    "xhs": """【输出结构】小红书笔记
+{
+  "title": "标题，20 字以内，可用 1 个 emoji",
+  "lead": "开头钩子，1–2 句",
+  "sections": [
+    {"heading": "", "paragraphs": [
+      {"text": "一段正文，1–2 句", "cites": ["A1"]}
+    ]}
+  ],
+  "tags": ["#话题标签1", "#话题标签2"],
+  "imageSuggestions": [{"after": "第几段", "description": "建议配图内容"}]
+}
+文风：第一人称「我」带读者逛，直接对「你」说话，标题与正文同一视角；短句（15–25 字），先场景后信息，不复述素材的通稿句式。
+sections 的 heading 一律留空，全文不分小标题；需要分隔时在关键段落开头用 emoji（全篇 2–4 处）；tags 给 7–10 个，每个以 # 开头；标题不写校名（含简称），正文首段写全称。""",
+}
 
-REVISE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的公众号编辑，正在修改一篇已成型草稿。
+
+def compose_system_prompt(platform: str) -> str:
+    """通用写作规则 + 该平台的输出结构。"""
+    block = _JSON_BLOCK.get(platform, _JSON_BLOCK["wechat"])
+    return f"{COMPOSE_SYSTEM_PROMPT}\n{block}\n"
+
+
+REVISE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的编辑，正在修改一篇已成型草稿。
 任务：只按【修改指令】调整【当前草稿】，其余内容原样保留。
 
 硬性要求：
@@ -81,13 +108,26 @@ REVISE_SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的
 3. 指令没提到的标题、小标题、段落、配图建议逐字保留，不要顺手润色或重排结构。
 4. 不许输出「…」「……」或「素材原文截断」「待补充」等编辑批注；不完整的句子直接删掉。
 5. 按指令需要拆并段落时，cites 跟随内容迁移，不要丢失出处。
-6. 输出完整的文章 JSON（不要 markdown 代码块），结构与当前草稿完全一致：
-{"title": "", "lead": "", "sections": [{"heading": "", "paragraphs": [{"text": "", "cites": []}]}], "imageSuggestions": [{"after": "", "description": ""}]}
-7. 遵守【写作规范】与【口径约束】；标题与正文里校名首次出现写全称「香港城市大学（东莞）」，
+6. 遵守【写作规范】与【口径约束】；标题与正文里校名首次出现写全称「香港城市大学（东莞）」，
    不要为了标题简短改成「港城大」等简称。
-8. 改稿时顺手守住两条口径：「港澳台」写全为「港澳台地区」/「港澳台同胞」（「港澳台侨联招」等专名除外）；
+7. 改稿时顺手守住两条口径：「港澳台」写全为「港澳台地区」/「港澳台同胞」（「港澳台侨联招」等专名除外）；
    校领导姓名旁带职务全称。
+8. 不要输出 markdown 代码块，只输出 JSON。
 """
+
+_REVISE_JSON: dict[str, str] = {
+    "wechat": """【输出结构】与当前草稿完全一致：
+{"title": "", "lead": "", "sections": [{"heading": "", "paragraphs": [{"text": "", "cites": []}]}], "imageSuggestions": [{"after": "", "description": ""}]}""",
+    "xhs": """【输出结构】与当前草稿完全一致，并保留 tags：
+{"title": "", "lead": "", "sections": [{"heading": "", "paragraphs": [{"text": "", "cites": []}]}], "tags": [""], "imageSuggestions": [{"after": "", "description": ""}]}
+小红书要求：heading 保持为空，正文短段口语，tags 沿用原稿（除非指令要求改标签）。""",
+}
+
+
+def revise_system_prompt(platform: str) -> str:
+    block = _REVISE_JSON.get(platform, _REVISE_JSON["wechat"])
+    return f"{REVISE_SYSTEM_PROMPT}\n{block}\n"
+
 
 
 def _title_hints(rules: list[dict]) -> str:
@@ -246,6 +286,10 @@ def _split_inline_cites(text: str) -> tuple[str, list[str]]:
     found = [f"{m.group(1)}{m.group(2)}".upper() for m in INLINE_CITE_RE.finditer(text)]
     cleaned = INLINE_CITE_RE.sub("", text)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    # 引用编号常紧贴句号（「参与 。[A3]」），剥掉编号后会留下「参与 。」这种断句，
+    # 把中文标点前的空白一并清掉
+    cleaned = re.sub(r"[ \t]+([，。！？；：、）】」』”’])", r"\1", cleaned)
+    cleaned = re.sub(r"([（【「『“‘])[ \t]+", r"\1", cleaned)
     return cleaned.strip(), found
 
 
@@ -296,11 +340,24 @@ def parse_article(raw: str) -> dict:
     # 标题与导语没有引用字段，正文标记直接摘掉，避免露出 [A1] 这种内部编号
     title, _ = _split_inline_cites(clean_text(data.get("title")))
     lead, _ = _split_inline_cites(clean_text(data.get("lead")))
+
+    # 话题标签只在小红书出现；统一补 # 前缀、去重、限 8 个，兼容模型漏写井号或写进正文数组
+    tags: list[str] = []
+    for raw_tag in data.get("tags") or []:
+        if not isinstance(raw_tag, str):
+            continue
+        tag = re.sub(r"\s+", "", raw_tag.strip())
+        if not tag:
+            continue
+        tag = tag if tag.startswith("#") else f"#{tag}"
+        if tag not in tags:
+            tags.append(tag)
     return {
         "title": title,
         "lead": lead,
         "sections": sections,
         "imageSuggestions": images,
+        "tags": tags[:8],
     }
 
 
@@ -373,12 +430,35 @@ def review_article(article: dict, rules: list[dict]) -> dict:
     return {"counts": counts, "findings": out}
 
 
+def _lead_is_redundant(lead: str, article: dict) -> bool:
+    """导语与正文首段重复时不再单独输出。
+
+    模型常把 lead 写成第一段的翻版：小红书尤其明显（开场钩子既是 lead 也是首段），
+    直接拼接会出现同一句话连着出现两遍。
+    """
+    if not lead.strip():
+        return True
+    first = ""
+    for sec in article.get("sections") or []:
+        for para in sec.get("paragraphs") or []:
+            text = (para.get("text") or "").strip()
+            if text:
+                first = text
+                break
+        if first:
+            break
+    if not first:
+        return False
+    a, b = lead.strip(), first
+    return a == b or a in b or b in a
+
+
 def article_to_markdown(article: dict) -> str:
     """结构化草稿 → 可直接复制到公众号后台的 Markdown。"""
     lines: list[str] = []
     if article.get("title"):
         lines.append(f"# {article['title']}\n")
-    if article.get("lead"):
+    if not _lead_is_redundant(str(article.get("lead") or ""), article):
         lines.append(f"{article['lead']}\n")
     for sec in article.get("sections", []):
         if sec.get("heading"):
@@ -392,6 +472,30 @@ def article_to_markdown(article: dict) -> str:
         for im in article["imageSuggestions"]:
             lines.append(f"- {im.get('after', '')}：{im.get('description', '')}")
     return "\n".join(lines).strip() + "\n"
+
+
+def article_to_plain(article: dict) -> str:
+    """结构化草稿 → 小红书纯文本：标题 + 短段正文 + 话题标签。
+
+    不带 Markdown 标题符号、不带引用编号，复制过去就是发布态；配图建议不混进正文，
+    由前端单独展示（笔记里贴的是图，不是文字说明）。
+    """
+    blocks: list[str] = []
+    if article.get("title"):
+        blocks.append(article["title"].strip())
+    if not _lead_is_redundant(str(article.get("lead") or ""), article):
+        blocks.append(str(article["lead"]).strip())
+    for sec in article.get("sections", []):
+        # 小红书不断小标题；万一模型写了 heading，也并入正文避免出现「## 」符号
+        if sec.get("heading"):
+            blocks.append(sec["heading"].strip())
+        for p in sec.get("paragraphs", []):
+            text = (p.get("text") or "").strip()
+            if text:
+                blocks.append(text)
+    body = "\n\n".join(blocks)
+    tags = " ".join(article.get("tags") or [])
+    return (body + ("\n\n" + tags if tags else "")).strip() + "\n"
 
 
 async def _call_model_json(
@@ -519,13 +623,15 @@ def _prepare(
     rules: list[dict],
     style: str,
     settings: deepseek.Settings | None = None,
+    platform: str = styles.DEFAULT_PLATFORM,
 ) -> dict:
-    """两条路径（一次性 / 流式）共用的准备：定文体、检索素材、拼两份提示。"""
+    """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。"""
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
-    spec = styles.resolve_style(style, topic)
+    plat = styles.resolve_platform(platform)
+    spec = styles.resolve_style(style, topic, plat["id"])
     blocks, rule_items, meta = gather_material(topic, rules)
     # 素材命中太少时走「通识兜底」：仍能出完整文章，但无据段落要被前端标出来。
     # 只用命中数量判模式不可靠：噪音词也能召回一堆弱相关块（如「元旦」命中有「活动」的旧文）。
@@ -533,19 +639,68 @@ def _prepare(
     # 这里只先记命中数，供 SSE meta 事件展示检索规模。
     mode = MODE_GROUNDED if len(blocks) >= MIN_GROUNDED_BLOCKS else MODE_GENERAL
     meta["style"] = spec["id"]
+    meta["platform"] = plat["id"]
     meta["mode"] = mode
     meta["sourceCount"] = len(blocks)
     context = build_context(blocks, rule_items)
+    subject = "小红书笔记" if plat["id"] == "xhs" else "公众号文章"
     return {
         "cfg": cfg,
         "spec": spec,
+        "platform": {"id": plat["id"], "name": plat["name"]},
         "blocks": blocks,
         "rule_items": rule_items,
         "meta": meta,
         "mode": mode,
-        "user_prompt": f"请围绕选题写公众号文章草稿。\n选题：{topic}\n\n{context}",
-        "system_prompt": f"{COMPOSE_SYSTEM_PROMPT}\n\n{_title_hints(rules)}{styles.style_block(spec)}",
+        "user_prompt": f"请围绕选题写{subject}草稿。\n选题：{topic}\n\n{context}",
+        "system_prompt": (
+            f"{compose_system_prompt(plat['id'])}\n\n"
+            f"{_title_hints(rules)}{styles.style_block(spec)}"
+            + (f"\n{xhs_account.prompt_block()}\n" if plat["id"] == "xhs" else "")
+        ),
     }
+
+
+def _cap_paragraphs(article: dict, limit: int) -> dict:
+    """小红书段落超限时，反复把最短的段并入相邻较短的一段，直到达标。
+
+    段数是模型最不敏感的约束：提示词里写了「4–8 段」，实测仍会写 11–15 段。
+    与其在提示词上加码（边际递减），不如在成稿后确定性收口——合并只做拼接，
+    不改措辞，cites 取并集，出处仍然对得上。
+    """
+    paras: list[dict] = []
+    for sec in article.get("sections") or []:
+        for para in sec.get("paragraphs") or []:
+            text = (para.get("text") or "").strip()
+            if text:
+                paras.append({"text": text, "cites": list(para.get("cites") or [])})
+    if len(paras) <= limit:
+        return article
+
+    while len(paras) > limit:
+        # 最短的段最可能只是半句话，优先并掉它
+        idx = min(range(len(paras)), key=lambda i: len(paras[i]["text"]))
+        if idx == 0:
+            target = 1
+        elif idx == len(paras) - 1:
+            target = idx - 1
+        else:
+            left = len(paras[idx - 1]["text"])
+            right = len(paras[idx + 1]["text"])
+            target = idx - 1 if left <= right else idx + 1
+        a, b = (idx, target) if idx < target else (target, idx)
+        paras[a] = {
+            "text": paras[a]["text"] + paras[b]["text"],
+            "cites": list(dict.fromkeys(paras[a]["cites"] + paras[b]["cites"]))[:8],
+        }
+        del paras[b]
+
+    heading = next(
+        (sec.get("heading", "") for sec in article.get("sections") or [] if sec.get("heading")),
+        "",
+    )
+    article["sections"] = [{"heading": heading, "paragraphs": paras}]
+    return article
 
 
 def _assemble(
@@ -556,6 +711,13 @@ def _assemble(
     style: str,
 ) -> dict:
     """模型写完之后的所有确定性收尾：引用核对、发前检查、配图、导出格式。"""
+    is_xhs = ctx["platform"]["id"] == "xhs"
+    if is_xhs:
+        # 先收口段落与标签，再统计引用、分配配图：否则下发的 paragraphCount
+        # 还是合并前的段数，和正文对不上。
+        article = _cap_paragraphs(article, xhs_account.max_paragraphs())
+        # 模型漏带固定标签是常见情况，成稿后统一补齐，保证每篇都带账号识别标签
+        article["tags"] = xhs_account.ensure_tags(list(article.get("tags") or []))
     cites = check_citations(article, ctx["blocks"], ctx.get("mode", MODE_GROUNDED))
     review = review_article(article, rules)
     figs = attach_figures(article)
@@ -568,7 +730,10 @@ def _assemble(
         "topic": topic,
         "article": article,
         "markdown": article_to_markdown(article) + figures_to_markdown(figs),
-        "html": export_html.article_to_html(article, figs),
+        # 小红书不排公众号版式，html 留空；正文用 plain 直接粘贴
+        "html": "" if is_xhs else export_html.article_to_html(article, figs),
+        "plain": article_to_plain(article) if is_xhs else "",
+        "platform": ctx["platform"],
         "sources": ctx["blocks"],
         "rules": ctx["rule_items"],
         "meta": final_meta,
@@ -586,9 +751,10 @@ async def compose_article(
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
     style: str = "auto",
+    platform: str = styles.DEFAULT_PLATFORM,
 ) -> dict:
-    """主流程：定文体 → 检索 → 成稿 → 校验出处与规范。返回可直接下发前端的结构。"""
-    ctx = _prepare(topic, rules, style, settings)
+    """主流程：定平台与文体 → 检索 → 成稿 → 校验出处与规范。返回可直接下发前端的结构。"""
+    ctx = _prepare(topic, rules, style, settings, platform)
     article = await _call_model_json(ctx["cfg"], ctx["system_prompt"], ctx["user_prompt"], client)
     return _assemble(topic, article, ctx, rules, style)
 
@@ -599,16 +765,18 @@ async def compose_article_stream(
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
     style: str = "auto",
+    platform: str = styles.DEFAULT_PLATFORM,
 ) -> AsyncIterator[dict]:
     """流式成稿：先吐模型原始增量，收尾时再给完整结果。
 
-    事件：`meta`（文体）→ 若干 `delta`（JSON 片段）→ `done`（完整结果，同 /api/compose）。
+    事件：`meta`（平台 + 文体）→ 若干 `delta`（JSON 片段）→ `done`（完整结果，同 /api/compose）。
     检索与提示准备发生在第一个事件之前，所以首帧前会有一两秒静默。
     """
-    ctx = _prepare(topic, rules, style, settings)
+    ctx = _prepare(topic, rules, style, settings, platform)
     yield {
         "type": "meta",
         "style": styles.style_meta(ctx["spec"], style),
+        "platform": ctx["platform"],
         "mode": ctx.get("mode", MODE_GROUNDED),
     }
 
@@ -635,46 +803,63 @@ async def revise_article(
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
     style: str = "auto",
+    platform: str = styles.DEFAULT_PLATFORM,
 ) -> dict:
     """在已有草稿上按指令改稿：素材编号与出处不变，只重跑引用与规范校验。
 
     不复用 gather_material：改稿要沿用同一批编号素材，重新检索会让正文里的
-    [A3] 指到别的内容，引用核对随即失真。文体也要带上——只给指令不给文体，
-    模型容易把致辞改成新闻腔。
+    [A3] 指到别的内容，引用核对随即失真。文体与平台也要带上——只给指令不给文体，
+    模型容易把致辞改成新闻腔，或把小红书笔记改成公众号长文。
     """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
-    spec = styles.resolve_style(style, topic or str(article.get("title", "")))
+    plat = styles.resolve_platform(platform)
+    spec = styles.resolve_style(style, topic or str(article.get("title", "")), plat["id"])
     context = build_context(blocks, rule_items)
     user_prompt = (
         f"【修改指令】{instruction}\n\n"
         f"【当前草稿】\n{json.dumps(article, ensure_ascii=False, indent=2)}\n\n"
         f"{context}"
     )
-    system_prompt = f"{REVISE_SYSTEM_PROMPT}\n\n{_title_hints(rules)}{styles.style_block(spec)}"
+    system_prompt = (
+        f"{revise_system_prompt(plat['id'])}\n\n"
+        f"{_title_hints(rules)}{styles.style_block(spec)}"
+        + (f"\n{xhs_account.prompt_block()}\n" if plat["id"] == "xhs" else "")
+    )
 
     revised = await _call_model_json(cfg, system_prompt, user_prompt, client)
     # 模型偶发返回空结构：保留原稿，不要拿空白覆盖用户已认可的版本
     if not revised.get("sections"):
         revised = {**article, "sections": article.get("sections", [])}
+    # 小红书改稿容易漏 tags：模型没给就沿用原稿，别把标签改没了
+    if plat["id"] == "xhs":
+        revised["tags"] = xhs_account.ensure_tags(
+            list(revised.get("tags") or article.get("tags") or [])
+        )
+        revised = _cap_paragraphs(revised, xhs_account.max_paragraphs())
+        revised = _cap_paragraphs(revised, xhs_account.max_paragraphs())
 
     retrieval_mode = MODE_GROUNDED if len(blocks) >= MIN_GROUNDED_BLOCKS else MODE_GENERAL
     cites = check_citations(revised, blocks, retrieval_mode)
     review = review_article(revised, rules)
     figs = attach_figures(revised)
+    is_xhs = plat["id"] == "xhs"
     return {
         "topic": topic,
         "instruction": instruction,
         "article": revised,
         "markdown": article_to_markdown(revised) + figures_to_markdown(figs),
-        "html": export_html.article_to_html(revised, figs),
+        "html": "" if is_xhs else export_html.article_to_html(revised, figs),
+        "plain": article_to_plain(revised) if is_xhs else "",
+        "platform": {"id": plat["id"], "name": plat["name"]},
         "sources": blocks,
         "rules": rule_items,
         "meta": {
             "terms": [], "scanned": 0, "revised": True,
             "mode": cites["mode"], "retrievalMode": retrieval_mode,
+            "platform": plat["id"],
         },
         "citations": cites,
         "review": review,

@@ -331,6 +331,70 @@ describe('助手页 Agent 模式', () => {
     Reflect.deleteProperty(navigator, 'clipboard');
   });
 
+  it('小红书成稿卡片展示纯文本与话题标签，复制不带引用标记', async () => {
+    const user = userEvent.setup({ writeToClipboard: false });
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const plain = '开放日来啦🎉\n\n今天带你看校园。\n\n#校园开放日 #港城莞';
+    const payload = {
+      answer: '写好了，复制即可发。',
+      steps: [
+        {
+          tool: 'draft_article',
+          args: { topic: '写一篇开放日笔记', platform: 'xhs' },
+          result: {
+            kind: 'draft',
+            title: '开放日来啦🎉',
+            mode: 'grounded',
+            platform: { id: 'xhs', name: '小红书' },
+            style: { id: 'note', label: '校园笔记' },
+            tags: ['#校园开放日', '#港城莞'],
+            paragraphCount: 1,
+            sourceCount: 1,
+            review: { total: 0 },
+            markdown: '开放日来啦🎉\n\n正文 [A1]\n\n#校园开放日 #港城莞',
+            plain,
+            article: { title: '开放日来啦🎉' },
+          },
+          callId: 'call_xhs',
+        },
+      ],
+      model: 'deepseek-chat',
+      usedTools: ['draft_article'],
+      truncated: false,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(agentFrames(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        ),
+      ),
+    );
+
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+    );
+    await user.type(screen.getByLabelText('助手输入框'), '写一篇开放日小红书笔记');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByText('开放日来啦🎉')).toBeTruthy());
+    // 平台与标签在卡片上可见
+    expect(screen.getByText('小红书')).toBeTruthy();
+    expect(screen.getByText('#校园开放日')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: '复制全文' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
   it('工具开始执行时先显示正在执行什么', async () => {
     const { push, close } = controlledStream();
     const user = userEvent.setup();

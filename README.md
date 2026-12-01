@@ -31,10 +31,10 @@
 | 规则引擎 `campus-kb` | ✅ 可用 | 19 条规则 / 8 个规则文件；坏样例命中 17 项，合规样例 0 误报 |
 | RAG 语义检索 `api/rag.py` | ✅ 可用 | 119 份公开推文切成带起止行号的段落块；BM25（字符 2-gram）+ 本地 ONNX `bge-small-zh-v1.5` 向量，RRF 融合；模型缺失自动降级纯 BM25。向量索引按语料版本戳落盘，入库新文章自动重建 |
 | 语料可见范围 `api/search.py` | ✅ 可用 | `scope=public`（默认）排除 26 份 `*_DOCUMENT.txt` 内部档案，成稿 / Agent / 公开检索都走这一档，避免把行程、采购论证、手机号写进公众号文章；`scope=all` 仅在人工显式调用时包含内部档案（`/api/search?scope=all`、评测 `--scope all`）。两档版本戳奇偶隔离、向量索引各建一份不互相覆盖；全量重建分批编码并限制 ONNX 线程，内存峰值从约 7GB 降到 1.2GB |
-| 文章生成 `#/compose` | ✅ 可用 | 选文体（自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
+| 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/pipeline/stream`（一键成稿 SSE），282 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/pipeline/stream`（一键成稿 SSE），328 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别）。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -154,7 +154,7 @@ curl -u "$CAMPUS_BASIC_USER:$CAMPUS_BASIC_PASSWORD" http://127.0.0.1:8080/api/he
 
 | 路径 | 挂载方式 | 原因 |
 | --- | --- | --- |
-| `campus-kb/corpus/text` | 只读 | 119 份公开推文 + 26 份内部档案（默认不进检索池），检索输入 |
+| `campus-kb/corpus/text` | 只读 | 119 份公开推文 + 21 份小红书笔记（`_XHS`）+ 26 份内部档案（默认不进检索池），检索输入 |
 | `campus-kb/corpus/.index` | 可写 | 向量索引是语料派生物，更新语料后需在容器内重建 |
 | `campus-kb/corpus/images/INDEX.json`、`captions.json` | 只读 | 只挂图注/来源元数据；691MB 原图不进容器，界面按既定方案显示占位 |
 | `rules/`、`authority.json`、`checker.py` | 进镜像 | 规则与权威口径随代码版本走 |
@@ -214,16 +214,16 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 
 - 单输入框对话，用户不必选工具。DeepSeek Function Calling 自己判断调用哪一个：
   - 只读查询：`search_rules`（规则库）、`search_archive`（档案混合检索）、`compare_rule_versions`（现行口径 vs 废止值）、`archive_timeline`（跨档案时间线）、`review_draft`（规则引擎校验，结论以此为准）
-  - 成稿动作：`draft_article`（检索素材 → 成稿 → 出处与规范检查 → 配图，复用 `compose.py`）、`revise_draft`（同轮接着改稿）、`recommend_figures`（配图占位）、`export_article`（导出 Markdown / 公众号 HTML）
+  - 成稿动作：`draft_article`（检索素材 → 成稿 → 出处与规范检查 → 配图，复用 `compose.py`；`platform` 可选 `wechat`/`xhs`，用户说「小红书/笔记」时模型会自己选 `xhs`）、`revise_draft`（同轮接着改稿，沿用同一平台）、`recommend_figures`（配图占位）、`export_article`（公众号导出 Markdown / HTML，小红书导出纯文本 `plain`）
 - 工具在后端**确定性执行**，结果作为 tool 消息回灌模型；模型只做意图判断与语言组织，不产出校验结论。成稿工具是异步分发，草稿仅在同一轮执行内共享（跨轮续稿属后续能力）。循环上限 6 步，防止不收敛。
-- 前端展示模型回答 + 执行轨迹（每步调用了什么、传了什么参数、返回哪些依据条目）；成稿步骤额外给可展开、可复制的成稿卡片；查不到直说没依据，不臆测。
+- 前端展示模型回答 + 执行轨迹（每步调用了什么、传了什么参数、返回哪些依据条目）；成稿步骤额外给可展开、可复制的成稿卡片（小红书卡片带话题标签，复制的是无引用编号的纯文本）；查不到直说没依据，不臆测。
 - 密钥配置：复制 `campus-kb/.env.example` 为 `campus-kb/.env`，填入 `DEEPSEEK_API_KEY`；`.env` 已 gitignore。未配置时 `/api/agent` 返回 503 并提示，上游失败返回 502。
 - 旧的单轮问答 `/api/chat` 保留兼容，前端已不再使用；通用 UI 设计提示词见根目录 `UI-DESIGN-PROMPT.md`。
 
 **写文章 `#/compose`（主线功能）**
 
-- 首页主 CTA「开始写文章」进入；先选文体（默认「自动判断」），再输入选题（或点示例），一次请求拿到结构化草稿；
-- 文体模板（`api/styles.py`）只约束**结构骨架 + 语气 + 篇幅**，不碰素材与出处规则：
+- 首页主 CTA「开始写文章」进入；先选**发布平台**与文体（默认均「自动判断」），再输入选题（或点示例），一次请求拿到结构化草稿；
+- 模板分两层（`api/styles.py`）：**平台**决定输出形态（篇幅、段落形态、emoji、话题标签、配图规格、导出格式），**文体**决定结构骨架与语气。模板只约束结构与语气，不碰素材与出处规则；
 
 | 文体 | 结构骨架 | 语气 | 篇幅 |
 |---|---|---|---|
@@ -231,13 +231,26 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 | 喜讯捷报 `celebration` | 来源背景 → 本校成果（带数字） → 名单明细 → 意义与表态 → 榜单说明 | 克制，用数字说话 | 600–900 字 |
 | 致辞讲稿 `speech` | 称呼问候 → 开场 → 回顾与基础 → 规划与愿景 → 致谢 | 第一人称，庄重 | 800–1200 字 |
 
+小红书平台（`platform=xhs`）另有两套：
+
+| 文体 | 结构骨架 | 语气 | 篇幅 |
+|---|---|---|---|
+| 校园笔记 `note` | 钩子开头 → 3–5 个 emoji 要点 → 现场细节 → 结尾互动 | 第一/第二人称，口语短句，不打官腔 | 300–600 字，不分小节 |
+| 成果速报 `flash` | 结果一句话 → 关键数字/名单 → 一句轻解释 → 克制收尾 | 轻快有情绪但不夸张 | 200–400 字 |
+
+小红书约束：标题 ≤20 字、最多 1 个 emoji、不用「丨」式公文标题；正文每段 1–2 句、`heading` 一律留空；结尾 5–8 个 `#话题标签`；配图首图竖版 3:4、共 6–9 张。校名首现仍须写全称，但标题尽量不写校名（避免全称撑爆字数）。
+
+往期小红书笔记按 `标题_YYYYMMDD_XHS.txt` 入库（与 `_WX` 同目录、同一检索池，默认 public 档可见）。账号公开约定放在 `campus-kb/xhs_account.json`：固定标签（`#香港城市大学东莞 #港城大东莞 #港城莞`）、标签数量 7–10、标题 8–20 字、emoji 2–4 处、正文段数上限 8 段（`maxParagraphs`）。段数靠提示词守不住，成稿后由 `compose._cap_paragraphs()` 把最短的相邻段合并到上限内——只拼接不改写，cites 取并集，出处仍对得上。成稿时档案注入提示词，成稿后 `xhs_account.ensure_tags()` 再把模型漏掉的固定标签补齐并去重——模型偶尔忘带，不靠提示词赌概率。档案缺失或 JSON 损坏时降级为兜底固定标签，不影响成稿。
+
+**为什么不给小红书单独建一个 RAG 库**：检索库存的是事实（规范、档案、往期推文），事实与发布平台无关——同一篇开放日素材既写公众号也写小红书。分库会让索引构建时间与内存翻倍，还要双写保证一致（漏一个就出现「公众号查得到、小红书查不到」）。平台差异只在输出格式、篇幅与语气，属于提示词层；将来若有小红书专属语料，也只在同一库里加 `_XHS` 后缀做检索加权，不新建索引。
+
 - 「自动判断」按选题关键词路由：致辞/讲话/发言 → `speech`；喜讯/获奖/入选/获批/榜单/排名 → `celebration`；其余 → `news`。判错可手动切换，显式选择永远优先；
 - 结构取自本项目语料的真实成稿（合作大学联盟会议报道 / 41 位学者入选榜单喜讯 / 奠基仪式致辞），模板里不放任何具体事实，避免与语料冲突；
 - 后端三段流水线（`api/compose.py`）：① 确定性检索——**整句选题走混合检索**（BM25 + 语义向量），从档案/往期推文取带文件名 + 起止行号的段落块编号 `A1..`，从规范取 `R1..`；整句结果充足时不再补逐词检索，避免「写一」「一篇」这类常见 2-gram 引入无关素材；② DeepSeek 以 JSON 模式成稿，每段必须带 `[A#]` 引用，素材不足写「（素材不足，待补充）」不许编造；③ 后端核对引用编号（无效引用/无出处段落都暴露），并跑规则引擎做发前检查；
 - 发前检查用 `archive` 模式——公众号文章不是投稿件，跳过 SUB-* 投稿格式规则（标题格式/英文标注/内容分类），只保留 NAME/PUNCT 等内容规范；
 - 成稿走 **SSE 流式**（`POST /api/compose/stream`）：`meta`（文体）→ 若干 `delta`（模型原文）→ `done`（完整结果）。JSON 模式保留，前端 `readPartial()` 只认已闭合的字符串字段，标题、导语、段落依次铺开，模型一句没写完不会先吐半句再改；状态更新按 60ms 节流，避免一秒上百次重渲染。真实链路 0.75s 出 `meta`、1.22s 出第一个字、4.4s 完成；
 - 前端展示草稿 + 每段引用标记 + 配图建议；「事实依据」列出被引用素材的文件与行号，可回溯；「发前检查」列规范命中；顶部三个出口：**复制排版**（富文本 HTML，粘进公众号编辑器直接带版式）、复制 Markdown、下载 `.md`；
-- `POST /api/compose`：`{ topic, style? }`，`style` 缺省 `auto`；未知值按 `auto` 处理不报 422。未配置密钥 503、上游失败 502。真实密钥端到端验证：产出标题/导语/3 节正文/3 条配图建议，`grounded=True`（所有段落有出处），发前检查 0 误报。
+- `POST /api/compose`：`{ topic, style?, platform? }`，`style` 缺省 `auto`、`platform` 缺省 `wechat`；未知值按默认处理不报 422。跨平台文体（如小红书请求带 `speech`）按该平台 `auto` 重判，不会输出公众号骨架。未配置密钥 503、上游失败 502。真实密钥端到端验证：产出标题/导语/3 节正文/3 条配图建议，`grounded=True`（所有段落有出处），发前检查 0 误报。
 
 **一键成稿 `POST /api/pipeline/stream`（SSE，主线入口）**
 
@@ -291,7 +304,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 
 - TypeScript `strict`；ESLint 10 flat config 开 `recommendedTypeChecked`；
 - Prettier 管格式，`eslint-config-prettier` 关掉 ESLint 冲突项；
-- 测试：前端 111 个（Vitest + Testing Library，含写文章页 21 项 + 增量解析 6 项 + 助手成稿卡片 2 项），后端 282 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 10 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
+- 测试：前端 114 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项），后端 328 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
 - 运行时依赖只有 React 本体 + FastAPI（docx 解析用 `python-docx`，文件上传用 `python-multipart`，AI 问答用 `httpx` + `pydantic-settings`）。
 
 ## 7. 开发日志
