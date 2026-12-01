@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/pipeline/stream`（一键成稿 SSE），340 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/pipeline/stream`（一键成稿 SSE），348 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别）。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -100,9 +100,10 @@ uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 | 通稿动词 | 「举行/召开/举办/隆重/圆满/出席/致辞」出现次数，小红书要求 0 |
 | 引用覆盖率 | 有 `cites` 的段落占比，低于阈值判失败 |
 | 无据硬事实 | 含数字但无引用的段落——中文数字量词（五万人次、四十一位）也识别，这类最容易在发布时出事 |
+| 信息点覆盖 | 每条用例标注 2–3 个关键事实（`41`、`2%`、`五万|5万`），检查正文是否写到；只测字数会放过「字数够但信息不全」的薄稿 |
 | 规范错误 / 禁用词 | checker 的 error 数与账号 blacklist 命中数 |
 
-6 条用例覆盖开放日 / 招生 / 学术成果，每类公众号与小红书各一条。跑真实模型，约 3 分钟：
+12 条用例覆盖开放日、招生、学术成果、致辞、会议、校园生活、新生，公众号与小红书各 6 条。跑真实模型，约 6 分钟：
 
 ```bash
 cd campus-kb
@@ -111,7 +112,7 @@ python -m evals.compose_eval --case openday-xhs
 python -m evals.compose_eval --fail-under 0.7   # 通过率不达标时退出码 1
 ```
 
-当前基线：**6/6 通过（100%）**，平均句长 50（公众号 62–81、小红书 26–33），无据硬事实 0 段。
+当前基线：**12/12 通过（100%）**，平均句长 45（公众号 46–83、小红书 24–35），小红书正文 274–473 字，无据硬事实 0 段，规范错误 0。模型输出有随机性，单次 100% 不等于稳定，回归对比应看趋势而非一次结果。
 
 需要说清楚它的边界：这是**可计算指标的基线**，不是「内容好看」的证明。文风、信息密度、可读性仍需人工判断；改提示词时用它挡回归，不拿它当质量结论。
 
@@ -329,7 +330,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 
 - TypeScript `strict`；ESLint 10 flat config 开 `recommendedTypeChecked`；
 - Prettier 管格式，`eslint-config-prettier` 关掉 ESLint 冲突项；
-- 测试：前端 114 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项），后端 340 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 成稿评测 12 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
+- 测试：前端 114 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项），后端 348 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 成稿评测 16 项 + 通识段豁免 4 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
 - 运行时依赖只有 React 本体 + FastAPI（docx 解析用 `python-docx`，文件上传用 `python-multipart`，AI 问答用 `httpx` + `pydantic-settings`）。
 
 ## 7. 开发日志

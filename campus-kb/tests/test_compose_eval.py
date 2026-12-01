@@ -135,3 +135,103 @@ class TestSummarize:
         assert summary["passRate"] == 0.5
         assert summary["avgSentence"] == 30.0
         assert summary["totalUnsupportedFacts"] == 2
+
+
+class TestKeyFacts:
+    """字数够不代表信息全，信息点覆盖专治「薄稿」。"""
+
+    def _case(self, key_facts: list[str], min_rate: float = 0.6) -> dict:
+        return {
+            "id": "t", "topic": "选题", "platform": "xhs", "keyFacts": key_facts,
+            "expect": {
+                "paragraphs": [1, 8], "chars": [1, 1000], "maxPressVerbs": 0,
+                "maxErrors": 0, "maxBanned": 0, "minCitationCoverage": 0.5,
+                "minKeyFacts": min_rate,
+            },
+        }
+
+    def test_all_present(self) -> None:
+        row = compose_eval.evaluate(
+            self._case(["41", "2%"]),
+            _result([("41 位学者入选全球前 2% 榜单。", ["A1"])]),
+        )
+        assert row["keyRate"] == 1.0
+        assert row["checks"]["信息点"] is True
+
+    def test_missing_fact_fails(self) -> None:
+        row = compose_eval.evaluate(
+            self._case(["41", "2%", "榜单"], 1.0),
+            _result([("41 位学者入选。", ["A1"])]),
+        )
+        assert row["keyRate"] == 0.33
+        assert row["keyMissed"] == ["2%", "榜单"]
+        assert row["checks"]["信息点"] is False
+
+    def test_alternative_writing_counts(self) -> None:
+        """「五万」和「5万」是同一条信息的两种写法，任一命中即算。"""
+        row = compose_eval.evaluate(
+            self._case(["五万|5万"]),
+            _result([("共有 5万 人次参与。", ["A1"])]),
+        )
+        assert row["keyRate"] == 1.0
+
+    def test_no_key_facts_passes_by_default(self) -> None:
+        row = compose_eval.evaluate(
+            {"id": "t", "topic": "x", "platform": "xhs", "expect": {
+                "paragraphs": [1, 8], "chars": [1, 1000], "maxPressVerbs": 0,
+                "maxErrors": 0, "maxBanned": 0, "minCitationCoverage": 0.5,
+            }},
+            _result([("有据。", ["A1"])]),
+        )
+        assert row["keyRate"] == 1.0
+        assert row["checks"]["信息点"] is True
+
+
+class TestKeyFacts:
+    """字数够不代表信息全，信息点覆盖专治「薄稿」。"""
+
+    def _case(self, key_facts: list[str], min_rate: float = 0.6) -> dict:
+        return {
+            "id": "t", "topic": "选题", "platform": "xhs", "keyFacts": key_facts,
+            "expect": {
+                "paragraphs": [1, 8], "chars": [1, 1000], "maxPressVerbs": 0,
+                "maxErrors": 0, "maxBanned": 0, "minCitationCoverage": 0.5,
+                "minKeyFacts": min_rate,
+            },
+        }
+
+    def test_all_present(self) -> None:
+        row = compose_eval.evaluate(
+            self._case(["41", "2%"]),
+            _result([("41 位学者入选全球前 2% 榜单。", ["A1"])]),
+        )
+        assert row["keyRate"] == 1.0
+        assert row["checks"]["信息点"] is True
+
+    def test_missing_fact_fails(self) -> None:
+        row = compose_eval.evaluate(
+            self._case(["41", "2%", "榜单"], 1.0),
+            _result([("41 位学者入选。", ["A1"])]),
+        )
+        assert row["keyRate"] == 0.33
+        assert row["keyMissed"] == ["2%", "榜单"]
+        assert row["checks"]["信息点"] is False
+
+    def test_alternative_writing_counts(self) -> None:
+        """「五万」和「5万」是同一条信息的两种写法，任一命中即算。"""
+        row = compose_eval.evaluate(
+            self._case(["五万|5万"]),
+            _result([("共有 5万 人次参与。", ["A1"])]),
+        )
+        assert row["keyRate"] == 1.0
+
+    def test_no_key_facts_passes_by_default(self) -> None:
+        row = compose_eval.evaluate(
+            {"id": "t", "topic": "x", "platform": "xhs", "expect": {
+                "paragraphs": [1, 8], "chars": [1, 1000], "maxPressVerbs": 0,
+                "maxErrors": 0, "maxBanned": 0, "minCitationCoverage": 0.5,
+            }},
+            _result([("有据。", ["A1"])]),
+        )
+        assert row["keyRate"] == 1.0
+        assert row["checks"]["信息点"] is True

@@ -1,5 +1,5 @@
 {
-  "note": "成稿质量评测集：三类选题 × 公众号/小红书各一条。期望只写可自动判定的项，不写主观文风要求。改提示词或模板后重跑本集，对比通过率与各项指标。",
+  "note": "成稿质量评测集：6 类选题 × 公众号/小红书。期望只写可自动判定的项。keyFacts 用 | 分隔同一事实的不同写法（五万|5万），任一命中即算；minKeyFacts 是命中比例下限，用来治「字数够但信息不全」的薄稿。",
   "cases": [
     {
       "id": "openday-wechat",
@@ -7,14 +7,25 @@
       "topic": "写一篇 5 月 1 日校园开放日的报道",
       "platform": "wechat",
       "style": "auto",
-      "mustMention": ["开放日"],
+      "keyFacts": [
+        "开放日",
+        "五万|5万",
+        "从这里走向世界"
+      ],
       "expect": {
-        "paragraphs": [3, 22],
-        "chars": [500, 1600],
+        "paragraphs": [
+          3,
+          22
+        ],
+        "chars": [
+          500,
+          1600
+        ],
         "maxPressVerbs": 4,
         "maxErrors": 0,
         "maxBanned": 0,
-        "minCitationCoverage": 0.6
+        "minCitationCoverage": 0.6,
+        "minKeyFacts": 0.66
       }
     },
     {
@@ -23,14 +34,25 @@
       "topic": "写一篇校园开放日的小红书笔记，写出现场感",
       "platform": "xhs",
       "style": "auto",
-      "mustMention": ["开放日"],
+      "keyFacts": [
+        "开放日",
+        "五万|5万"
+      ],
       "expect": {
-        "paragraphs": [4, 8],
-        "chars": [250, 700],
+        "paragraphs": [
+          4,
+          8
+        ],
+        "chars": [
+          250,
+          700
+        ],
         "maxPressVerbs": 0,
         "maxErrors": 0,
         "maxBanned": 0,
-        "minCitationCoverage": 0.5
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 1
       }
     },
     {
@@ -39,14 +61,24 @@
       "topic": "写一篇解读 2026 年本科招生政策与亮点的文章",
       "platform": "wechat",
       "style": "auto",
-      "mustMention": ["招生"],
+      "keyFacts": [
+        "招生",
+        "2026"
+      ],
       "expect": {
-        "paragraphs": [3, 22],
-        "chars": [500, 1600],
+        "paragraphs": [
+          3,
+          22
+        ],
+        "chars": [
+          500,
+          1600
+        ],
         "maxPressVerbs": 4,
         "maxErrors": 0,
         "maxBanned": 0,
-        "minCitationCoverage": 0.6
+        "minCitationCoverage": 0.6,
+        "minKeyFacts": 0.5
       }
     },
     {
@@ -55,14 +87,24 @@
       "topic": "写给高考生的招生咨询小红书笔记，讲清怎么报考和咨询",
       "platform": "xhs",
       "style": "auto",
-      "mustMention": ["招生"],
+      "keyFacts": [
+        "招生",
+        "预约|咨询"
+      ],
       "expect": {
-        "paragraphs": [4, 8],
-        "chars": [250, 700],
+        "paragraphs": [
+          4,
+          8
+        ],
+        "chars": [
+          250,
+          700
+        ],
         "maxPressVerbs": 0,
         "maxErrors": 0,
         "maxBanned": 0,
-        "minCitationCoverage": 0.5
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5
       }
     },
     {
@@ -71,14 +113,25 @@
       "topic": "写一篇我校 41 位学者入选全球前 2% 顶尖科学家榜单的喜讯",
       "platform": "wechat",
       "style": "auto",
-      "mustMention": ["学者"],
+      "keyFacts": [
+        "41",
+        "2%|百分之二",
+        "学者"
+      ],
       "expect": {
-        "paragraphs": [3, 22],
-        "chars": [500, 1600],
+        "paragraphs": [
+          3,
+          22
+        ],
+        "chars": [
+          500,
+          1600
+        ],
         "maxPressVerbs": 4,
         "maxErrors": 0,
         "maxBanned": 0,
-        "minCitationCoverage": 0.6
+        "minCitationCoverage": 0.6,
+        "minKeyFacts": 0.66
       }
     },
     {
@@ -87,14 +140,180 @@
       "topic": "写一篇学者入选全球前 2% 榜单的小红书成果速报",
       "platform": "xhs",
       "style": "auto",
-      "mustMention": ["榜单"],
+      "keyFacts": [
+        "41",
+        "2%|百分之二"
+      ],
       "expect": {
-        "paragraphs": [4, 8],
-        "chars": [200, 700],
+        "paragraphs": [
+          4,
+          8
+        ],
+        "chars": [
+          200,
+          700
+        ],
         "maxPressVerbs": 0,
         "maxErrors": 0,
         "maxBanned": 0,
-        "minCitationCoverage": 0.5
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5
+      }
+    },
+    {
+      "id": "speech-wechat",
+      "category": "致辞",
+      "topic": "写一篇 2026 届毕业典礼上的致辞",
+      "platform": "wechat",
+      "style": "auto",
+      "keyFacts": [
+        "毕业",
+        "2026"
+      ],
+      "expect": {
+        "paragraphs": [
+          3,
+          22
+        ],
+        "chars": [
+          500,
+          1600
+        ],
+        "maxPressVerbs": 4,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 1
+      }
+    },
+    {
+      "id": "meeting-wechat",
+      "category": "会议",
+      "topic": "写一篇合作大学联盟理事会会议的报道",
+      "platform": "wechat",
+      "style": "auto",
+      "keyFacts": [
+        "合作大学联盟",
+        "宁波诺丁汉"
+      ],
+      "expect": {
+        "paragraphs": [
+          3,
+          22
+        ],
+        "chars": [
+          400,
+          1600
+        ],
+        "maxPressVerbs": 4,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5
+      }
+    },
+    {
+      "id": "meeting-xhs",
+      "category": "会议",
+      "topic": "写一篇双城人文连线活动的小红书笔记，嘉宾是黎紫书",
+      "platform": "xhs",
+      "style": "auto",
+      "keyFacts": [
+        "黎紫书",
+        "双城"
+      ],
+      "expect": {
+        "paragraphs": [
+          4,
+          8
+        ],
+        "chars": [
+          200,
+          700
+        ],
+        "maxPressVerbs": 0,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5
+      }
+    },
+    {
+      "id": "campus-xhs",
+      "category": "校园生活",
+      "topic": "写一篇宠物进校园的小红书笔记",
+      "platform": "xhs",
+      "style": "auto",
+      "keyFacts": [
+        "宠物|萌宠|小动物|羊驼|卡皮巴拉|动物"
+      ],
+      "expect": {
+        "paragraphs": [
+          4,
+          8
+        ],
+        "chars": [
+          200,
+          700
+        ],
+        "maxPressVerbs": 0,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5
+      }
+    },
+    {
+      "id": "freshman-wechat",
+      "category": "新生",
+      "topic": "写一篇 2026 级本科生入学指南",
+      "platform": "wechat",
+      "style": "auto",
+      "keyFacts": [
+        "入学",
+        "2026"
+      ],
+      "expect": {
+        "paragraphs": [
+          3,
+          22
+        ],
+        "chars": [
+          400,
+          1600
+        ],
+        "maxPressVerbs": 4,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5
+      }
+    },
+    {
+      "id": "freshman-xhs",
+      "category": "新生",
+      "topic": "写一篇新生报到攻略的小红书笔记",
+      "platform": "xhs",
+      "style": "auto",
+      "keyFacts": [
+        "报到|入学"
+      ],
+      "expect": {
+        "paragraphs": [
+          4,
+          8
+        ],
+        "chars": [
+          200,
+          700
+        ],
+        "maxPressVerbs": 0,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5,
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 1
       }
     }
   ]

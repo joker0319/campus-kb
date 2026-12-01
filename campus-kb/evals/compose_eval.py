@@ -36,10 +36,12 @@ PRESS_VERBS = ("举行", "召开", "举办", "隆重", "圆满", "出席", "致�
 _SENT_SPLIT = re.compile(r"[。！？!?\n]")
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 # 硬事实不只有阿拉伯数字：中文稿里「五万人次」「四十一位学者」极常见，
-# 只认 \d 会漏掉一半需要核实的数字
-_CN_NUM = "一二三四五六七八九十百千万亿两"
+# 只认 \d 会漏掉一半需要核实的数字。但「第一次」「首届」这类序数/虚指不是
+# 具体数量，必须排除，否则开场白会被误判成无据硬事实。
+_CN_QUANTITY = "二三四五六七八九十百千万亿两"
 _HAS_DIGIT = re.compile(
-    rf"\d|[{_CN_NUM}]+(?:万|千|百|亿|个|位|名|人|年|月|日|次|场|项|所|家|篇|张|门|届|岁)"
+    rf"\d|[{_CN_QUANTITY}]+(?:万|千|百|亿|个|位|名|人|年|月|日|次|场|项|所|家|篇|张|门|届|岁)"
+    rf"|一(?:十|百|千|万)[{_CN_QUANTITY}]*"
 )
 
 
@@ -82,7 +84,20 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     ]
 
     banned_hits = [w for w in xhs_account.load()["banned"] if w and w in plain]
-    errors = (result.get("review") or {}).get("counts", {}).get("error", 0)
+
+    # 信息点：每条 keyFacts 允许用 | 给多个写法，任一命中即算。
+    # 只测字数不测信息，会放过「字数够但关键事实没写」的薄稿。
+    key_facts = [k for k in case.get("keyFacts") or [] if k]
+    key_hit = [k for k in key_facts if any(alt and alt in body for alt in k.split("|"))]
+    key_rate = round(len(key_hit) / len(key_facts), 2) if key_facts else 1.0
+    key_missed = [k for k in key_facts if k not in key_hit]
+    review = result.get("review") or {}
+    errors = review.get("counts", {}).get("error", 0)
+    findings = [
+        f"[{f.get('ruleId')}] {f.get('message')}"
+        for f in review.get("findings") or []
+        if f.get("severity") == "error"
+    ][:3]
     missing = [w for w in case.get("mustMention") or [] if w not in body]
 
     expect = case["expect"]
@@ -95,6 +110,8 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         "规范错误": errors <= expect["maxErrors"],
         "禁用词": len(banned_hits) <= expect["maxBanned"],
         "引用覆盖": coverage >= expect["minCitationCoverage"],
+        "信息点": key_rate >= expect.get("minKeyFacts", 1.0),
+        "无据硬事实": len(unsupported) <= expect.get("maxUnsupportedFacts", 0),
         "必要信息": not missing,
     }
 
@@ -107,9 +124,12 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         "pressVerbs": press,
         "avgSentence": avg_sentence,
         "coverage": coverage,
+        "keyRate": key_rate,
+        "keyMissed": key_missed,
         "unsupportedFacts": unsupported,
         "bannedHits": banned_hits,
         "errors": errors,
+        "errorsDetail": findings,
         "missing": missing,
         "checks": checks,
         "passed": all(checks.values()),
@@ -127,7 +147,7 @@ async def run_case(case: dict[str, Any], rules: list[dict], settings: Any) -> di
 
 
 def _print_table(rows: list[dict[str, Any]]) -> None:
-    head = f"{'用例':<18}{'平台':<7}{'段':>3}{'字':>5}{'通稿':>4}{'句长':>5}{'覆盖':>6}{'错':>3}  结果"
+    head = f"{'用例':<18}{'平台':<7}{'段':>3}{'字':>5}{'通稿':>4}{'句长':>5}{'覆盖':>6}{'信息':>6}{'错':>3}  结果"
     print(head)
     print("-" * len(head))
     for r in rows:
@@ -135,11 +155,16 @@ def _print_table(rows: list[dict[str, Any]]) -> None:
         failed = "、".join(k for k, ok in r["checks"].items() if not ok)
         print(
             f"{r['id']:<18}{r['platform']:<7}{r['paragraphs']:>3}{r['chars']:>5}"
-            f"{r['pressVerbs']:>4}{r['avgSentence']:>5}{r['coverage']:>6}{r['errors']:>3}  {mark}"
+            f"{r['pressVerbs']:>4}{r['avgSentence']:>5}{r['coverage']:>6}"
+            f"{r.get('keyRate', 1):>6}{r['errors']:>3}  {mark}"
             + (f"  ({failed})" if failed else "")
         )
         if r["unsupportedFacts"]:
             print(f"    无据硬事实 {len(r['unsupportedFacts'])} 段：{r['unsupportedFacts'][0]}…")
+        if r.get("errorsDetail"):
+            print(f"    规范错误：{r['errorsDetail'][0]}")
+        if r.get("keyMissed"):
+            print(f"    信息点缺失：{'、'.join(r['keyMissed'])}")
         if r["bannedHits"]:
             print(f"    禁用词命中：{'、'.join(r['bannedHits'])}")
 
