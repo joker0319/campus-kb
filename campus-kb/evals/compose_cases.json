@@ -1,0 +1,101 @@
+{
+  "note": "成稿质量评测集：三类选题 × 公众号/小红书各一条。期望只写可自动判定的项，不写主观文风要求。改提示词或模板后重跑本集，对比通过率与各项指标。",
+  "cases": [
+    {
+      "id": "openday-wechat",
+      "category": "开放日",
+      "topic": "写一篇 5 月 1 日校园开放日的报道",
+      "platform": "wechat",
+      "style": "auto",
+      "mustMention": ["开放日"],
+      "expect": {
+        "paragraphs": [3, 22],
+        "chars": [500, 1600],
+        "maxPressVerbs": 4,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.6
+      }
+    },
+    {
+      "id": "openday-xhs",
+      "category": "开放日",
+      "topic": "写一篇校园开放日的小红书笔记，写出现场感",
+      "platform": "xhs",
+      "style": "auto",
+      "mustMention": ["开放日"],
+      "expect": {
+        "paragraphs": [4, 8],
+        "chars": [250, 700],
+        "maxPressVerbs": 0,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5
+      }
+    },
+    {
+      "id": "admission-wechat",
+      "category": "招生",
+      "topic": "写一篇解读 2026 年本科招生政策与亮点的文章",
+      "platform": "wechat",
+      "style": "auto",
+      "mustMention": ["招生"],
+      "expect": {
+        "paragraphs": [3, 22],
+        "chars": [500, 1600],
+        "maxPressVerbs": 4,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.6
+      }
+    },
+    {
+      "id": "admission-xhs",
+      "category": "招生",
+      "topic": "写给高考生的招生咨询小红书笔记，讲清怎么报考和咨询",
+      "platform": "xhs",
+      "style": "auto",
+      "mustMention": ["招生"],
+      "expect": {
+        "paragraphs": [4, 8],
+        "chars": [250, 700],
+        "maxPressVerbs": 0,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5
+      }
+    },
+    {
+      "id": "research-wechat",
+      "category": "学术成果",
+      "topic": "写一篇我校 41 位学者入选全球前 2% 顶尖科学家榜单的喜讯",
+      "platform": "wechat",
+      "style": "auto",
+      "mustMention": ["学者"],
+      "expect": {
+        "paragraphs": [3, 22],
+        "chars": [500, 1600],
+        "maxPressVerbs": 4,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.6
+      }
+    },
+    {
+      "id": "research-xhs",
+      "category": "学术成果",
+      "topic": "写一篇学者入选全球前 2% 榜单的小红书成果速报",
+      "platform": "xhs",
+      "style": "auto",
+      "mustMention": ["榜单"],
+      "expect": {
+        "paragraphs": [4, 8],
+        "chars": [200, 700],
+        "maxPressVerbs": 0,
+        "maxErrors": 0,
+        "maxBanned": 0,
+        "minCitationCoverage": 0.5
+      }
+    }
+  ]
+}
