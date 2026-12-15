@@ -13,6 +13,15 @@ import pytest
 from api import rag
 from evals.rag_eval import evaluate, load_cases, validate_cases
 
+from conftest import corpus_available
+
+pytestmark = pytest.mark.skipif(
+    not corpus_available(),
+    reason="语料目录不在（corpus/ 被 gitignore，CI 干净检出无语料）",
+)
+
+
+
 
 @pytest.fixture(autouse=True)
 def offline_rag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

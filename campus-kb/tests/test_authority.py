@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import corpus_available
+
 import checker
 from api import agent, compose
 
@@ -38,6 +40,10 @@ class TestAuthorityFile:
         assert 63 in fact["rejected_values"]
         assert "52nd" in fact["note"]
 
+    @pytest.mark.skipif(
+        not corpus_available(),
+        reason="语料目录不在（corpus/ 被 gitignore，CI 干净检出无语料）",
+    )
     def test_evidence_files_exist(self, authority):
         """裁决不是凭空拍板：引用的两篇官方推文必须真实在语料里。"""
         paths = authority["facts"]["QS_2027"]["evidence"]

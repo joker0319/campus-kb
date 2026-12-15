@@ -12,6 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
+from conftest import corpus_available
 from fastapi.testclient import TestClient
 
 from api import agent, deepseek
@@ -293,6 +295,10 @@ class TestChat:
     def test_empty_message_rejected(self, client: TestClient) -> None:
         assert client.post("/api/chat", json={"message": ""}).status_code == 422
 
+    @pytest.mark.skipif(
+        not corpus_available(),
+        reason="语料目录不在（corpus/ 被 gitignore，CI 干净检出无语料）",
+    )
     def test_build_context_picks_rules_and_archives(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import checker
 
