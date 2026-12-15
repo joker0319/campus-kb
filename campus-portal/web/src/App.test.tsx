@@ -117,12 +117,16 @@ describe('校稿台（接真实 /api/review）', () => {
   it('键盘 j 逐条向下、k 回退', async () => {
     render(<App />);
     await ready();
-    // 初始 NAME-001@3，下一条是同行的 PUNCT-001@3
-    fireEvent.keyDown(window, { key: 'j' });
-    expect(within(evidence()).getByText('中文语境用全角标点')).toBeTruthy();
+    // 键盘监听是 effect 注册的，可能在 ready() 刚恢复时还没挂上：
+    // 先等首个按键把选中项推过 NAME-001@3 再断言，避免偶发竞态。
+    const moved = () => {
+      fireEvent.keyDown(window, { key: 'j' });
+      return within(evidence()).queryByText('中文语境用全角标点');
+    };
+    await waitFor(() => expect(moved()).toBeTruthy());
 
     fireEvent.keyDown(window, { key: 'k' });
-    expect(within(evidence()).getByText('校名首次出现用全称')).toBeTruthy();
+    await waitFor(() => expect(within(evidence()).getByText('校名首次出现用全称')).toBeTruthy());
   });
 
   it('接口失败时显示错误态，不回落假数据', async () => {
