@@ -143,3 +143,93 @@ class TestMemoryEndpoint:
         assert response.status_code == 200
         assert response.json() == {"ok": True}
         assert memory.load("s5") == []
+
+
+class TestDraftStore:
+    """跨轮续稿：草稿单独落盘，与对话历史分开存。"""
+
+    def _result(self) -> dict:
+        return {
+            "article": {"title": "标题", "lead": "", "sections": [], "tags": []},
+            "markdown": "# 标题",
+            "html": "",
+            "sources": [],
+            "rules": [],
+        }
+
+    def test_save_then_load(self, session_dir) -> None:
+        memory.save_draft("s1", "写一篇推文", "news", "wechat", self._result())
+        draft = memory.load_draft("s1")
+        assert draft is not None
+        assert draft["topic"] == "写一篇推文"
+        assert draft["style"] == "news"
+        assert draft["platform"] == "wechat"
+        assert draft["result"]["article"]["title"] == "标题"
+
+    def test_missing_returns_none(self, session_dir) -> None:
+        assert memory.load_draft("nope") is None
+
+    def test_clear_removes_draft(self, session_dir) -> None:
+        memory.save_draft("s2", "选题", "auto", "wechat", self._result())
+        memory.clear("s2")
+        assert memory.load_draft("s2") is None
+
+    def test_corrupt_draft_returns_none(self, session_dir) -> None:
+        drafts = session_dir.parent / "drafts"
+        drafts.mkdir(parents=True, exist_ok=True)
+        (drafts / "broken.json").write_text("{not json", encoding="utf-8")
+        assert memory.load_draft("broken") is None
+
+    def test_draft_without_article_is_ignored(self, session_dir) -> None:
+        memory.save_draft("s3", "选题", "auto", "wechat", {"sources": []})
+        assert memory.load_draft("s3") is None
+
+    def test_illegal_session_id_rejected(self, session_dir) -> None:
+        with pytest.raises(ValueError):
+            memory.save_draft("../x", "选题", "auto", "wechat", self._result())
+        assert memory.load_draft("a/b") is None
+
+
+class TestDraftStore:
+    """跨轮续稿：草稿单独落盘，与对话历史分开存。"""
+
+    def _result(self) -> dict:
+        return {
+            "article": {"title": "标题", "lead": "", "sections": [], "tags": []},
+            "markdown": "# 标题",
+            "html": "",
+            "sources": [],
+            "rules": [],
+        }
+
+    def test_save_then_load(self, session_dir) -> None:
+        memory.save_draft("s1", "写一篇推文", "news", "wechat", self._result())
+        draft = memory.load_draft("s1")
+        assert draft is not None
+        assert draft["topic"] == "写一篇推文"
+        assert draft["style"] == "news"
+        assert draft["platform"] == "wechat"
+        assert draft["result"]["article"]["title"] == "标题"
+
+    def test_missing_returns_none(self, session_dir) -> None:
+        assert memory.load_draft("nope") is None
+
+    def test_clear_removes_draft(self, session_dir) -> None:
+        memory.save_draft("s2", "选题", "auto", "wechat", self._result())
+        memory.clear("s2")
+        assert memory.load_draft("s2") is None
+
+    def test_corrupt_draft_returns_none(self, session_dir) -> None:
+        drafts = session_dir.parent / "drafts"
+        drafts.mkdir(parents=True, exist_ok=True)
+        (drafts / "broken.json").write_text("{not json", encoding="utf-8")
+        assert memory.load_draft("broken") is None
+
+    def test_draft_without_article_is_ignored(self, session_dir) -> None:
+        memory.save_draft("s3", "选题", "auto", "wechat", {"sources": []})
+        assert memory.load_draft("s3") is None
+
+    def test_illegal_session_id_rejected(self, session_dir) -> None:
+        with pytest.raises(ValueError):
+            memory.save_draft("../x", "选题", "auto", "wechat", self._result())
+        assert memory.load_draft("a/b") is None

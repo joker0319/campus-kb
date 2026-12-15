@@ -30,6 +30,7 @@ const TOOL_LABEL: Record<string, string> = {
   compare_rule_versions: '比版本',
   archive_timeline: '排时间线',
   review_draft: '校稿件',
+  topic_ideas: '选题参谋',
   draft_article: '生成文章',
   revise_draft: '修改草稿',
   recommend_figures: '匹配配图',
@@ -127,6 +128,12 @@ function stepItems(step: AgentResult['steps'][number]): readonly string[] {
   }
   if (step.result.kind === 'export') {
     return [`格式 ${step.result.format ?? 'markdown'} · ${step.result.length ?? 0} 字符`];
+  }
+  if (step.result.kind === 'ideas') {
+    return items.slice(0, 8).map((x) => {
+      const r = x as { title?: string; published?: string; file?: string };
+      return `${r.title ?? ''}${r.published ? ` · ${r.published}` : ''}${r.file ? ` · ${r.file}` : ''}`;
+    });
   }
   return [];
 }

@@ -245,7 +245,9 @@ async def agent_chat(req: AgentRequest, engine: EngineDep) -> AgentResponse:
     未配置密钥 503；上游失败 502。
     """
     try:
-        result = await agent.run_agent(req.message, engine[0], _agent_history(req))
+        result = await agent.run_agent(
+            req.message, engine[0], _agent_history(req), session_id=req.sessionId or None
+        )
     except deepseek.DeepSeekNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except deepseek.DeepSeekUnavailable as exc:
@@ -273,7 +275,9 @@ async def agent_stream(req: AgentRequest, engine: EngineDep) -> StreamingRespons
 
     async def frames():
         try:
-            async for event in agent.run_agent_stream(req.message, engine[0], history):
+            async for event in agent.run_agent_stream(
+                req.message, engine[0], history, session_id=req.sessionId or None
+            ):
                 if event.get("type") == "done" and req.sessionId:
                     answer = (event.get("result") or {}).get("answer", "")
                     memory.append(req.sessionId, req.message, answer)

@@ -32,7 +32,7 @@ import httpx
 
 import checker
 
-from . import compose, deepseek, export_html, styles, search as corpus_search
+from . import compose, deepseek, export_html, memory, styles, search as corpus_search
 
 # 成稿链路比纯查询长：写稿 → 改稿 → 配图 → 导出 → 最终回答，留出足够轮数
 MAX_STEPS = 6  # 工具调用轮数上限（每轮 = 一次模型请求）
@@ -48,9 +48,11 @@ SYSTEM_PROMPT = """你是香港城市大学（东莞）媒体传讯处的内容�
 - 涉及「规范是哪个版本/旧版和现在有什么区别/某口径是否变了」→ 必须调用 compare_rule_versions，以权威口径文件中的现行版本与废止值为准。
 - 涉及「某件事的时间线/历年变化/按时间排列相关档案」→ 必须调用 archive_timeline，用工具给出的文件日期排序，不要自行推测年份。
 - 涉及「帮我写一篇/生成公众号文章/起草推文/成稿」→ 必须调用 draft_article。工具会完成检索、成稿、引用核对、规范检查与配图，返回可发布草稿。
-- 涉及「改一下/换标题/调整语气/再写一段」（承接刚生成的草稿）→ 调用 revise_draft；若还没有草稿，先调用 draft_article。
+- 涉及「改一下/换标题/调整语气/再写一段」（承接草稿，含会话上一轮的草稿）→ 调用 revise_draft；若还没有草稿，先调用 draft_article。
+- 涉及「往年这个月发过什么/今年能写什么角度/有什么选题可写」→ 调用 topic_ideas，按它给出的往期推文清单给选题建议，不要凭空编。
 - 涉及「配图/插图建议/找张图」→ 调用 recommend_figures；没有草稿时先成稿。
 - 涉及「导出/给我可复制的稿子/要 HTML」→ 调用 export_article；没有草稿时先成稿。
+- 跨轮续稿：本会话上一轮生成过的草稿会被保留，可以直接对上一轮的草稿改稿/配图/导出，不必重新成稿。
 - 成稿类工具的结果里含完整文章，前端会展示成稿卡片。回答时只做简短说明（标题、模式、注意事项），**不要复述全文**，也不要凭记忆改写工具给出的统计数字。
 - 只有工具结果里有的事实才能说；工具没查到就明确说知识库中没有依据，不要编造。
 - 需要调用工具时，先调用工具，收到结果后再统一用中文回答；决策轮不要先输出正文，避免用户看到两段回答。
@@ -139,6 +141,25 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "topic_ideas",
+            "description": (
+                "选题参谋：按月份或主题列出往期推文，给出可续写的选题清单（每条带出处）。"
+                "当用户问「往年这个月发了什么」「今年还能写什么角度」「有什么选题可写」时调用。"
+                "month 支持「9月」「2026-09」；topic 为主题关键词。两者至少给一个。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "month": {"type": "string", "description": "月份，如「9月」「2026-09」；可留空"},
+                    "topic": {"type": "string", "description": "主题关键词，如「招生」「科研」；可留空"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "review_draft",
             "description": "校验一段稿件正文是否符合写作规范。当用户粘贴文本要求检查、校对、指出问题时调用。返回确定性规则引擎的命中结果与改法。",
             "parameters": {
@@ -188,9 +209,10 @@ TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "revise_draft",
             "description": (
-                "在本轮执行中刚生成的草稿上按指令改稿，沿用原有素材编号与出处。"
-                "当用户要求写完后继续修改时，可在同一次任务里先 draft_article 再 revise_draft。"
-                "若本轮尚未生成草稿，先调用 draft_article。"
+                "在当前草稿上按指令改稿，沿用原有素材编号与出处。"
+                "用户说「改一下第二段」「换个标题」「语气正式一点」时调用；"
+                "草稿可以是本会话上一轮生成的（跨轮续稿），也可以是同一次任务里刚 draft_article 出来的。"
+                "若会话里还没有草稿，先调用 draft_article。"
             ),
             "parameters": {
                 "type": "object",
@@ -453,6 +475,118 @@ def _exec_compare_rule_versions(args: dict[str, Any], rules: list[dict]) -> Tool
             "kind": "versionDiff", "topic": topic, "canonical": canonical,
             "superseded": superseded, "ignoredCopies": ignored, "rule": version_rule,
             "ruleVersions": by_version, "changes": changes,
+        },
+    }
+
+
+def _month_from_text(text: str) -> str:
+    """从「9月」「2026-09」「2026年9月」里解析出 YYYY-MM；解析不出返回空串。"""
+    s = (text or "").strip()
+    m = re.search(r"(20\d{2})[-/年](\d{1,2})", s)
+    if m:
+        year, month = int(m.group(1)), int(m.group(2))
+        if 1 <= month <= 12:
+            return f"{year}-{month:02d}"
+    m = re.search(r"(\d{1,2})\s*月", s)
+    if m:
+        month = int(m.group(1))
+        if 1 <= month <= 12:
+            return f"*-{month:02d}"
+    return ""
+
+
+def _exec_topic_ideas(args: dict[str, Any]) -> ToolResult:
+    """选题参谋：按月份/主题列出往期推文，给出可续写的选题方向。
+
+    数据全部来自语料元数据（corpus/wechat-sources.json）+ 档案检索，
+    每个选题都带出处文件，不凭空编「往年写过什么」。
+    """
+    from . import archive as archive_mod
+
+    month_raw = str(args.get("month", "")).strip()
+    topic = str(args.get("topic", "")).strip()
+    month = _month_from_text(month_raw) if month_raw else ""
+
+    if not month_raw and not topic:
+        return {
+            "text": "请提供月份（如「9月」或「2026-09」）或主题关键词，才能给出选题建议。",
+            "structured": {"kind": "ideas", "items": [], "error": "empty_query"},
+        }
+
+    # 按月筛选：month 形如 2026-09（精确）或 *-09（任意年份的 9 月）
+    rows: list[dict[str, Any]] = []
+    try:
+        listed = archive_mod.list_articles()
+    except OSError:
+        listed = {"articles": []}
+    for row in listed.get("articles", []):
+        published = str(row.get("published", ""))
+        if month:
+            if month.startswith("*"):
+                if published[5:7] != month[-2:]:
+                    continue
+            elif not published.startswith(month):
+                continue
+        if topic and topic.lower() not in (str(row.get("title", "")) + str(row.get("excerpt", ""))).lower():
+            continue
+        rows.append(row)
+
+    # 没按 month 筛到时，用主题检索兜底（避免用户只给主题时一片空白）
+    retried_with = ""
+    if not rows and topic:
+        try:
+            res = corpus_search.search(topic, limit=12)
+        except OSError:
+            res = {"results": []}
+        rows = [
+            {
+                "title": str(r["file"]),
+                "published": "",
+                "file": r["file"] + ".txt",
+                "excerpt": r["excerpt"],
+            }
+            for r in res.get("results", [])
+        ]
+        retried_with = "检索"
+
+    if not rows:
+        scope = month or topic
+        return {
+            "text": f"没有找到与「{scope}」相关的往期推文，暂时给不出选题建议。",
+            "structured": {"kind": "ideas", "items": [], "scope": scope},
+        }
+
+    rows.sort(key=lambda r: str(r.get("published", "")), reverse=True)
+    # 每篇取一个角度提示：从标题/摘要里提炼不出就留空，不硬编
+    items: list[dict[str, Any]] = []
+    for row in rows[:10]:
+        title = str(row.get("title", ""))
+        items.append({
+            "title": title,
+            "published": str(row.get("published", "")),
+            "file": str(row.get("file", "")),
+            "url": str(row.get("url", "")),
+            "excerpt": str(row.get("excerpt", ""))[:100],
+            "angle": f"沿用「{title}」的选题角度，结合今年新进展更新数据后重写",
+        })
+
+    lines = [f"「{month or topic}」相关往期推文 {len(rows)} 篇，可作为续写选题参考："]
+    for i, item in enumerate(items, 1):
+        date = item["published"] or "无日期"
+        lines.append(f"- {i}. {item['title']}（{date} · {item['file'] or '未入库'}）")
+        if item["excerpt"]:
+            lines.append(f"   摘要：{item['excerpt']}")
+    if retried_with:
+        lines.append("（按月份未命中，已改用主题检索。）")
+    lines.append("以上为往期选题，可直接基于它们写今年的新稿；引用时带上文件名。")
+
+    return {
+        "text": "\n".join(lines),
+        "structured": {
+            "kind": "ideas",
+            "scope": month or topic,
+            "items": items,
+            "total": len(rows),
         },
     }
 
@@ -765,11 +899,39 @@ async def _exec_export_article(
 
 
 def make_executor(
-    rules: list[dict], settings: deepseek.Settings | None = None,
+    rules: list[dict],
+    settings: deepseek.Settings | None = None,
+    session_id: str | None = None,
 ) -> Callable[[str, dict[str, Any]], Awaitable[ToolResult]]:
-    """返回一个 async 工具分发器；成稿类工具共享同一份会话内草稿状态。"""
+    """返回一个 async 工具分发器；成稿类工具共享同一份会话内草稿状态。
+
+    跨轮续稿：带 session_id 时，本轮草稿状态从磁盘上上一轮的草稿恢复；
+    每次成稿/改稿后写回磁盘。没有 session_id（或无草稿）时保持原行为——
+    只在本次执行内共享。
+    """
 
     state: dict[str, Any] = {}
+
+    def _restore() -> None:
+        """本轮第一次需要草稿时，从会话磁盘草稿恢复。"""
+        if state.get("result") or not session_id:
+            return
+        saved = memory.load_draft(session_id)
+        if saved:
+            state.update({
+                "topic": saved["topic"], "style": saved["style"],
+                "platform": saved["platform"], "result": saved["result"],
+            })
+
+    def _persist() -> None:
+        if session_id and state.get("result"):
+            memory.save_draft(
+                session_id,
+                str(state.get("topic") or ""),
+                str(state.get("style") or "auto"),
+                str(state.get("platform") or _AUTHORING_DEFAULT_PLATFORM),
+                state["result"],
+            )
 
     async def execute(name: str, args: dict[str, Any]) -> ToolResult:
         if name == "search_rules":
@@ -780,15 +942,26 @@ def make_executor(
             return _exec_compare_rule_versions(args, rules)
         if name == "archive_timeline":
             return _exec_archive_timeline(args)
+        if name == "topic_ideas":
+            return _exec_topic_ideas(args)
         if name == "review_draft":
             return _exec_review_draft(args, rules)
         if name == "draft_article":
-            return await _exec_draft_article(args, rules, state, settings)
+            result = await _exec_draft_article(args, rules, state, settings)
+            if state.get("result"):
+                _persist()
+            return result
         if name == "revise_draft":
-            return await _exec_revise_draft(args, rules, state, settings)
+            _restore()
+            result = await _exec_revise_draft(args, rules, state, settings)
+            if state.get("result"):
+                _persist()
+            return result
         if name == "recommend_figures":
+            _restore()
             return await _exec_recommend_figures(state)
         if name == "export_article":
+            _restore()
             return await _exec_export_article(args, state)
         return {"text": f"未知工具：{name}", "structured": {"kind": "error", "name": name}}
 
@@ -825,6 +998,7 @@ async def run_agent(
     history: list[dict] | None = None,
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
+    session_id: str | None = None,
 ) -> dict:
     """执行 Agent 循环：模型选工具 → 本地执行 → 回灌 → 最终回答。
 
@@ -834,7 +1008,7 @@ async def run_agent(
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
-    execute = make_executor(rules, settings=cfg)
+    execute = make_executor(rules, settings=cfg, session_id=session_id)
     messages = _build_messages(question, history)
 
     url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
@@ -939,6 +1113,7 @@ async def run_agent_stream(
     history: list[dict] | None = None,
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
+    session_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Agent 循环的流式版本，产出 SSE 事件字典。
 
@@ -952,7 +1127,7 @@ async def run_agent_stream(
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
-    execute = make_executor(rules, settings=cfg)
+    execute = make_executor(rules, settings=cfg, session_id=session_id)
     messages = _build_messages(question, history)
     url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
     steps: list[dict[str, Any]] = []

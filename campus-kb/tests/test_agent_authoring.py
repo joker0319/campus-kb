@@ -460,3 +460,68 @@ class TestExportPlatform:
 
         assert seen[0]["platform"] == "xhs"
         assert seen[0]["style"] == "auto"
+
+
+class TestCrossTurnDraft:
+    """跨轮续稿：上一轮成稿落盘，下一轮新 executor 能直接改稿/导出，不用重新成稿。"""
+
+    def _run(self, monkeypatch: pytest.MonkeyPatch, session: str = "s1") -> tuple:
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            return _fake_result()
+
+        async def fake_revise(*args: Any, **kwargs: Any) -> dict:
+            return _fake_result("改后的标题")
+
+        monkeypatch.setattr(agent.compose, "compose_article", fake_compose)
+        monkeypatch.setattr(agent.compose, "revise_article", fake_revise)
+        return agent
+
+    def test_draft_then_new_executor_can_revise(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        monkeypatch.setenv("CAMPUS_SESSION_DIR", str(tmp_path / "sessions"))
+        self._run(monkeypatch)
+
+        # 第一轮：成稿
+        first = agent.make_executor([], session_id="s1")
+        drafted = asyncio.run(first("draft_article", {"topic": "写一篇科研进展推文"}))
+        assert drafted["structured"]["kind"] == "draft"
+
+        # 第二轮：全新 executor（模拟下一次请求），直接改稿
+        second = agent.make_executor([], session_id="s1")
+        revised = asyncio.run(second("revise_draft", {"instruction": "标题再短一点"}))
+        assert revised["structured"]["kind"] == "revised"
+        assert revised["structured"]["title"] == "改后的标题"
+
+    def test_new_executor_can_export_without_redrafting(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        monkeypatch.setenv("CAMPUS_SESSION_DIR", str(tmp_path / "sessions"))
+        self._run(monkeypatch)
+
+        asyncio.run(
+            agent.make_executor([], session_id="s2")("draft_article", {"topic": "写一篇推文"})
+        )
+        exported = asyncio.run(agent.make_executor([], session_id="s2")("export_article", {}))
+        assert exported["structured"]["kind"] == "export"
+        assert exported["structured"]["format"] == "markdown"
+
+    def test_no_session_keeps_single_turn_behavior(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """不带 session_id 时不会跨轮恢复草稿，仍然需要先成稿。"""
+        self._run(monkeypatch)
+        result = asyncio.run(agent.make_executor([])("revise_draft", {"instruction": "改标题"}))
+        assert result["structured"]["error"] == "no_draft"
+
+    def test_other_session_cannot_see_draft(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        monkeypatch.setenv("CAMPUS_SESSION_DIR", str(tmp_path / "sessions"))
+        self._run(monkeypatch)
+
+        asyncio.run(
+            agent.make_executor([], session_id="s3")("draft_article", {"topic": "写一篇推文"})
+        )
+        other = asyncio.run(
+            agent.make_executor([], session_id="other")("export_article", {})
+        )
+        assert other["structured"]["error"] == "no_draft"

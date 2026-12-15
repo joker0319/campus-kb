@@ -6,7 +6,15 @@
 - 存储位置：CAMPUS_SESSION_DIR，默认 <KB>/data/sessions（Docker 里挂卷持久化）
 - 安全：sessionId 只允许 [A-Za-z0-9_-]{1,64}，杜绝路径穿越
 - 限长：最多 MAX_TURNS 轮，超出丢弃最早的轮次，控制 token 与磁盘占用
-- 只存问答文本，不存工具轨迹与草稿状态；前端 UI 状态由浏览器自行恢复
+- 只存问答文本，不存工具轨迹；前端 UI 状态由浏览器自行恢复
+- 草稿状态单独存 `drafts/<sessionId>.json`，供「跨轮续稿」：
+
+  上一轮 draft_article 生成的草稿（article / sources / rules / 元信息）落盘后，
+  下一轮说「接着改第二段」时，Agent 的 revise_draft / recommend_figures /
+  export_article 能把它读回来。只存最近一份草稿，session 被清理时一并删除。
+
+  草稿不进对话历史（turns），只在工具执行时读取——否则整篇文章会被塞进
+  每轮 prompt，token 爆炸。
 """
 
 from __future__ import annotations
@@ -75,8 +83,73 @@ def append(session_id: str, question: str, answer: str) -> None:
 
 
 def clear(session_id: str) -> None:
-    """清空会话；非法 id 直接忽略，不让清理操作把接口打挂。"""
+    """清空会话（含草稿）；非法 id 直接忽略，不让清理操作把接口打挂。"""
     try:
         _path(session_id).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        return
+    clear_draft(session_id)
+
+
+# ---------- 草稿持久化（跨轮续稿） ----------
+# 与对话历史分开存：历史只承担上下文，草稿承担「可继续编辑的成稿」。
+# 大小上限：一篇文章 + 24 条素材通常 20-60KB，留足余量。
+_DRAFT_MAX_BYTES = 512 * 1024
+
+
+def _draft_path(session_id: str) -> Path:
+    if not _SESSION_ID.fullmatch(session_id or ""):
+        raise ValueError("sessionId 只能包含字母、数字、下划线和连字符（1-64 位）")
+    return session_dir().parent / "drafts" / f"{session_id}.json"
+
+
+def load_draft(session_id: str) -> dict[str, Any] | None:
+    """读取会话最近一份草稿；文件缺失、损坏或非法 id 时返回 None。"""
+    try:
+        raw = json.loads(_draft_path(session_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("result"), dict):
+        return None
+    result = raw["result"]
+    # 至少要有一篇成型的 article 才算草稿，避免半截数据被当草稿用
+    if not isinstance(result.get("article"), dict) or not result["article"].get("title"):
+        return None
+    return {
+        "topic": str(raw.get("topic") or ""),
+        "style": str(raw.get("style") or "auto"),
+        "platform": str(raw.get("platform") or "wechat"),
+        "result": result,
+        "savedAt": str(raw.get("savedAt") or ""),
+    }
+
+
+def save_draft(session_id: str, topic: str, style: str, platform: str, result: dict[str, Any]) -> None:
+    """保存会话最近一份草稿（原子写）。非法 session id 直接抛 ValueError，
+    与 append 保持一致——杜绝路径穿越落盘；磁盘写入失败才降级忽略。"""
+    target = _draft_path(session_id)  # id 校验在写盘之前
+    blob = json.dumps(
+        {"topic": topic, "style": style, "platform": platform,
+         "result": result, "savedAt": datetime.now(timezone.utc).isoformat()},
+        ensure_ascii=False,
+    )
+    if len(blob.encode("utf-8")) > _DRAFT_MAX_BYTES:
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        tmp.write_text(blob, encoding="utf-8")
+        tmp.replace(target)
+    except OSError:
+        return
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def clear_draft(session_id: str) -> None:
+    """清理会话草稿；非法 id 忽略。"""
+    try:
+        _draft_path(session_id).unlink(missing_ok=True)
     except (OSError, ValueError):
         return

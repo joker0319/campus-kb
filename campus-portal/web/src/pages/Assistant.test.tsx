@@ -458,4 +458,53 @@ describe('助手页 Agent 模式', () => {
       );
     expect(deleted).toBe(true);
   });
+
+  it('选题参谋步骤展示往期推文清单', async () => {
+    const payload: AgentResult = {
+      answer: '九月有 1 篇往期推文可作参考。',
+      steps: [
+        {
+          tool: 'topic_ideas',
+          args: { month: '9月' },
+          result: {
+            kind: 'ideas',
+            scope: '*-09',
+            total: 1,
+            items: [
+              {
+                title: '九月科研进展',
+                published: '2026-09-30',
+                file: '九月科研_20260930_WX.txt',
+              },
+            ],
+          },
+          callId: 'call_ideas',
+        },
+      ],
+      model: 'deepseek-chat',
+      usedTools: ['topic_ideas'],
+      truncated: false,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response(agentFrames(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+    );
+    await user.type(screen.getByLabelText('助手输入框'), '9月往年发了什么');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByText(/九月科研进展/)).toBeTruthy());
+    expect(screen.getByText(/选题参谋/)).toBeTruthy();
+  });
 });

@@ -27,6 +27,8 @@ campus-kb/corpus/
 
 # 对话记忆（含真实提问内容，仅存本地）
 campus-kb/data/sessions/
+# 会话草稿（含完整文章正文，仅存本地）
+campus-kb/data/drafts/
 
 # 个人工作记录（保留设计语言 skill，不上传日志）
 .workbuddy/memory/

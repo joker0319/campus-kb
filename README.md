@@ -265,9 +265,10 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 **Agent 助手 `#/assistant`**
 
 - 单输入框对话，用户不必选工具。DeepSeek Function Calling 自己判断调用哪一个：
-  - 只读查询：`search_rules`（规则库）、`search_archive`（档案混合检索）、`compare_rule_versions`（现行口径 vs 废止值）、`archive_timeline`（跨档案时间线）、`review_draft`（规则引擎校验，结论以此为准）
-  - 成稿动作：`draft_article`（检索素材 → 成稿 → 出处与规范检查 → 配图，复用 `compose.py`；`platform` 可选 `wechat`/`xhs`，用户说「小红书/笔记」时模型会自己选 `xhs`）、`revise_draft`（同轮接着改稿，沿用同一平台）、`recommend_figures`（配图占位）、`export_article`（公众号导出 Markdown / HTML，小红书导出纯文本 `plain`）
-- 工具在后端**确定性执行**，结果作为 tool 消息回灌模型；模型只做意图判断与语言组织，不产出校验结论。成稿工具是异步分发，草稿仅在同一轮执行内共享（跨轮续稿属后续能力）。循环上限 6 步，防止不收敛。
+  - 只读查询：`search_rules`（规则库）、`search_archive`（档案混合检索）、`compare_rule_versions`（现行口径 vs 废止值）、`archive_timeline`（跨档案时间线）、`topic_ideas`（选题参谋：按月份/主题列往期推文，给可续写选题清单）、`review_draft`（规则引擎校验，结论以此为准）
+  - 成稿动作：`draft_article`（检索素材 → 成稿 → 出处与规范检查 → 配图，复用 `compose.py`；`platform` 可选 `wechat`/`xhs`，用户说「小红书/笔记」时模型会自己选 `xhs`）、`revise_draft`（按指令改稿，沿用同一平台）、`recommend_figures`（配图占位）、`export_article`（公众号导出 Markdown / HTML，小红书导出纯文本 `plain`）
+- 工具在后端**确定性执行**，结果作为 tool 消息回灌模型；模型只做意图判断与语言组织，不产出校验结论。成稿工具是异步分发。循环上限 6 步，防止不收敛。
+- **跨轮续稿**：成稿/改稿后草稿落盘（`data/drafts/<sessionId>.json`，已 gitignore）。下一轮说「接着改第二段」时 `revise_draft` / `recommend_figures` / `export_article` 会从会话草稿恢复，无需重新成稿。草稿不进对话历史（避免整篇文章塞进每轮 prompt）；无 `sessionId` 时保持原行为（仅单轮内共享）。
 - 前端展示模型回答 + 执行轨迹（每步调用了什么、传了什么参数、返回哪些依据条目）；成稿步骤额外给可展开、可复制的成稿卡片（小红书卡片带话题标签，复制的是无引用编号的纯文本）；查不到直说没依据，不臆测。
 - 密钥配置：复制 `campus-kb/.env.example` 为 `campus-kb/.env`，填入 `DEEPSEEK_API_KEY`；`.env` 已 gitignore。未配置时 `/api/agent` 返回 503 并提示，上游失败返回 502。
 - 旧的单轮问答 `/api/chat` 保留兼容，前端已不再使用；通用 UI 设计提示词见根目录 `UI-DESIGN-PROMPT.md`。
@@ -356,7 +357,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 
 - TypeScript `strict`；ESLint 10 flat config 开 `recommendedTypeChecked`；
 - Prettier 管格式，`eslint-config-prettier` 关掉 ESLint 冲突项；
-- 测试：前端 114 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项），后端 348 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 成稿评测 16 项 + 通识段豁免 4 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
+- 测试：前端 120 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项 + 选题参谋卡片 1 项），后端 375 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 成稿评测 16 项 + 通识段豁免 4 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项 + 跨轮续稿 4 项 + 选题参谋 4 项 + 草稿存储 6 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
 - 运行时依赖只有 React 本体 + FastAPI（docx 解析用 `python-docx`，文件上传用 `python-multipart`，AI 问答用 `httpx` + `pydantic-settings`）。
 
 ## 7. 开发日志

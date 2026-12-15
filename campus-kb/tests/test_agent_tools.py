@@ -96,3 +96,90 @@ def test_readonly_tools_are_declared_alongside_review_gate() -> None:
     assert "archive_timeline" in names
     # 稿件规范校验仍作为生成后的质量关卡留在工具集里
     assert "review_draft" in names
+
+
+class TestTopicIdeas:
+    """选题参谋：按月份/主题列出往期推文，每条带出处；不编造。"""
+
+    def _fake_archive(self, items: list[dict]) -> None:
+        from api import archive as archive_mod
+
+        orig = archive_mod.list_articles
+
+        def fake_list(query: str = "", month: str = "") -> dict:
+            return {
+                "total": len(items),
+                "months": [],
+                "articles": [
+                    {
+                        "title": x["title"], "published": x["published"],
+                        "file": x["file"], "excerpt": x.get("excerpt", ""),
+                        "url": x.get("url", ""), "month": x["published"][:7],
+                        "chars": 100, "images": 1,
+                    }
+                    for x in items
+                    if not month or x["published"].startswith(month)
+                ],
+                "query": query, "month": month,
+            }
+
+        archive_mod.list_articles = fake_list
+        return orig
+
+    def test_month_returns_posts_with_source(self, monkeypatch) -> None:
+        from api import archive as archive_mod
+
+        orig = archive_mod.list_articles
+        try:
+            self._fake_archive([
+                {"title": "九月科研", "published": "2026-09-10", "file": "a_20260910_WX.txt",
+                 "excerpt": "论文发表"},
+                {"title": "十月招生", "published": "2026-10-12", "file": "b_20261012_WX.txt"},
+            ])
+            ex = agent.make_executor([])
+            result = asyncio.run(ex("topic_ideas", {"month": "9月"}))
+        finally:
+            archive_mod.list_articles = orig
+
+        data = result["structured"]
+        assert data["kind"] == "ideas"
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "九月科研"
+        assert data["items"][0]["file"] == "a_20260910_WX.txt"
+        assert "九月科研" in result["text"]
+
+    def test_topic_filters_posts(self, monkeypatch) -> None:
+        from api import archive as archive_mod
+
+        orig = archive_mod.list_articles
+        try:
+            self._fake_archive([
+                {"title": "招生季来了", "published": "2026-06-01", "file": "a_20260601_WX.txt"},
+                {"title": "科研进展", "published": "2026-06-02", "file": "b_20260602_WX.txt"},
+            ])
+            ex = agent.make_executor([])
+            result = asyncio.run(ex("topic_ideas", {"topic": "招生"}))
+        finally:
+            archive_mod.list_articles = orig
+
+        titles = [i["title"] for i in result["structured"]["items"]]
+        assert titles == ["招生季来了"]
+
+    def test_empty_args_returns_prompt(self) -> None:
+        ex = agent.make_executor([])
+        result = asyncio.run(ex("topic_ideas", {}))
+        assert result["structured"]["error"] == "empty_query"
+
+    def test_no_match_returns_empty(self, monkeypatch) -> None:
+        from api import archive as archive_mod
+
+        orig = archive_mod.list_articles
+        try:
+            self._fake_archive([])
+            ex = agent.make_executor([])
+            result = asyncio.run(ex("topic_ideas", {"month": "12月"}))
+        finally:
+            archive_mod.list_articles = orig
+
+        assert result["structured"]["items"] == []
+        assert "没有找到" in result["text"]

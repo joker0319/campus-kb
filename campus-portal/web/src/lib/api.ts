@@ -157,6 +157,8 @@ export interface AgentStep {
     readonly counts?: { total: number; error: number; warn: number; info: number };
     readonly keyword?: string;
     readonly query?: string;
+    /** 选题参谋：月份/主题范围 */
+    readonly scope?: string;
     readonly scanned?: number;
     readonly retriedWith?: string;
     /** 成稿类工具：kind 为 draft / revised / figures / export */
