@@ -536,6 +536,7 @@ export default function Compose() {
           className={s.draftBtn}
           onClick={() => setShowDrafts((v) => !v)}
           aria-expanded={showDrafts}
+          aria-haspopup="dialog"
         >
           草稿箱{drafts.length > 0 ? ` · ${drafts.length}` : ''}
         </button>
@@ -554,32 +555,6 @@ export default function Compose() {
                 不满意就直接说怎么改，它会在原稿上改，不重新编素材。
               </p>
             </div>
-
-            {showDrafts && (
-              <div className={s.drafts}>
-                <div className={s.draftsHead}>
-                  <span>本地草稿</span>
-                  <span className={s.draftsHint}>保存在这台设备，刷新不丢</span>
-                </div>
-                {drafts.length === 0 && <p className={s.draftsEmpty}>还没有草稿，先写一篇。</p>}
-                {drafts.map((d) => (
-                  <div className={s.draftItem} key={d.id}>
-                    <button type="button" className={s.draftOpen} onClick={() => openDraft(d)}>
-                      <span className={s.draftTopic}>{d.topic}</span>
-                      <span className={s.draftMeta}>{timeLabel(d.at)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={s.draftDel}
-                      onClick={() => removeDraft(d.id)}
-                      aria-label={`删除草稿 ${d.topic}`}
-                    >
-                      删除
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
 
             <div className={s.inputCard}>
               <label className={s.label} htmlFor="compose-topic">
@@ -1068,6 +1043,53 @@ export default function Compose() {
           </section>
         )}
       </main>
+
+      {/* 草稿箱抽屉：独立成栏覆盖在页面上方，打开时不再挤压左右两栏 */}
+      {showDrafts && (
+        <>
+          <div
+            className={s.draftBackdrop}
+            onClick={() => setShowDrafts(false)}
+            aria-hidden="true"
+          />
+          <aside className={s.draftDrawer} role="dialog" aria-label="草稿箱">
+            <div className={s.draftDrawerHead}>
+              <span className={s.draftDrawerTitle}>本地草稿</span>
+              <span className={s.draftDrawerHint}>保存在这台设备，刷新不丢</span>
+              <button
+                type="button"
+                className={s.draftClose}
+                onClick={() => setShowDrafts(false)}
+                aria-label="关闭草稿箱"
+              >
+                ✕
+              </button>
+            </div>
+            {drafts.length === 0 ? (
+              <p className={s.draftDrawerEmpty}>还没有草稿，先写一篇。</p>
+            ) : (
+              <ul className={s.draftList}>
+                {drafts.map((d) => (
+                  <li className={s.draftItem} key={d.id}>
+                    <button type="button" className={s.draftOpen} onClick={() => openDraft(d)}>
+                      <span className={s.draftTopic}>{d.topic}</span>
+                      <span className={s.draftMeta}>{timeLabel(d.at)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={s.draftDel}
+                      onClick={() => removeDraft(d.id)}
+                      aria-label={`删除草稿 ${d.topic}`}
+                    >
+                      删除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        </>
+      )}
     </div>
   );
 }

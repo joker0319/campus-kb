@@ -302,8 +302,29 @@ describe('写文章页 — 改稿与草稿', () => {
 
     render(<Compose />);
     await user.click(screen.getByRole('button', { name: /草稿箱 · 1/ }));
-    await user.click(screen.getByText('写一篇科研进展推文'));
+    const drawer = screen.getByRole('dialog', { name: '草稿箱' });
+    await user.click(within(drawer).getByText('写一篇科研进展推文'));
     expect(screen.getByText('港城莞科研新进展')).toBeTruthy();
+  });
+
+  it('草稿箱是独立抽屉，打开时不压扁左栏；可关闭', async () => {
+    mockByUrl();
+    const user = userEvent.setup();
+    render(<Compose />);
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
+    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
+
+    await user.click(screen.getByRole('button', { name: /草稿箱 · 1/ }));
+    expect(screen.getByRole('dialog', { name: '草稿箱' })).toBeTruthy();
+    // 左栏的选题输入框仍在页面上，草稿列表不再挤进左栏
+    expect(
+      within(screen.getByRole('complementary', { name: '选题与设置' })).getByLabelText(
+        '文章选题输入框',
+      ),
+    ).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '关闭草稿箱' }));
+    expect(screen.queryByRole('dialog', { name: '草稿箱' })).toBeNull();
   });
 });
 

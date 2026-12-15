@@ -567,7 +567,78 @@ details[open] .dSummary::before {
   }
 }
 
-/* ---- 草稿箱 ---- */
+/* ---- 草稿箱（右侧抽屉） ----
+   列表单独成栏、覆盖在预览之上：打开时不再把左栏压扁 */
+.draftBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgb(31 26 18 / 28%);
+}
+.draftDrawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 21;
+  width: min(360px, 92vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  box-shadow: -18px 0 48px -30px rgb(31 26 18 / 45%);
+}
+.draftDrawerHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--sunk);
+}
+.draftDrawerTitle {
+  font-size: 13px;
+  font-weight: 700;
+}
+.draftDrawerHint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ink-4);
+}
+.draftClose {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1;
+}
+.draftClose:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.draftList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.draftDrawerEmpty {
+  margin: 0;
+  padding: 28px 18px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
 .draftBtn {
   font-size: 12px;
   padding: 5px 12px;
