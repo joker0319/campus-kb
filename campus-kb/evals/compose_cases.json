@@ -25,8 +25,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.6,
-        "minKeyFacts": 0.66
-      }
+        "minKeyFacts": 0.66,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 1.0
+      },
+      "mustMention": [
+        "开放日"
+      ]
     },
     {
       "id": "openday-xhs",
@@ -52,8 +57,12 @@
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
         "minKeyFacts": 0.5,
-        "maxUnsupportedFacts": 1
-      }
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 0.75
+      },
+      "mustMention": [
+        "开放日"
+      ]
     },
     {
       "id": "admission-wechat",
@@ -78,8 +87,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.6,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 1.0
+      },
+      "mustMention": [
+        "招生"
+      ]
     },
     {
       "id": "admission-xhs",
@@ -104,8 +118,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 0.75
+      },
+      "mustMention": [
+        "招生"
+      ]
     },
     {
       "id": "research-wechat",
@@ -131,8 +150,14 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.6,
-        "minKeyFacts": 0.66
-      }
+        "minKeyFacts": 0.66,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 1.0
+      },
+      "mustMention": [
+        "41",
+        "2%"
+      ]
     },
     {
       "id": "research-xhs",
@@ -157,8 +182,14 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 0.75
+      },
+      "mustMention": [
+        "41",
+        "2%"
+      ]
     },
     {
       "id": "speech-wechat",
@@ -184,8 +215,12 @@
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
         "minKeyFacts": 0.5,
-        "maxUnsupportedFacts": 1
-      }
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 1.0
+      },
+      "mustMention": [
+        "毕业"
+      ]
     },
     {
       "id": "meeting-wechat",
@@ -210,8 +245,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 1.0
+      },
+      "mustMention": [
+        "合作大学联盟"
+      ]
     },
     {
       "id": "meeting-xhs",
@@ -236,8 +276,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 0.75
+      },
+      "mustMention": [
+        "黎紫书"
+      ]
     },
     {
       "id": "campus-xhs",
@@ -261,8 +306,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 0.75
+      },
+      "mustMention": [
+        "宠物|萌宠|小动物|羊驼|卡皮巴拉|动物"
+      ]
     },
     {
       "id": "freshman-wechat",
@@ -287,8 +337,13 @@
         "maxErrors": 0,
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
-        "minKeyFacts": 0.5
-      }
+        "minKeyFacts": 0.5,
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 1.0
+      },
+      "mustMention": [
+        "入学"
+      ]
     },
     {
       "id": "freshman-xhs",
@@ -313,8 +368,12 @@
         "maxBanned": 0,
         "minCitationCoverage": 0.5,
         "minKeyFacts": 0.5,
-        "maxUnsupportedFacts": 1
-      }
+        "maxUnsupportedFacts": 0,
+        "minGroundedRate": 0.75
+      },
+      "mustMention": [
+        "报到|入学|新生"
+      ]
     }
   ]
 }

@@ -91,6 +91,14 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     key_hit = [k for k in key_facts if any(alt and alt in body for alt in k.split("|"))]
     key_rate = round(len(key_hit) / len(key_facts), 2) if key_facts else 1.0
     key_missed = [k for k in key_facts if k not in key_hit]
+
+    # 有据段落占比：不只看「引用覆盖率」，还要看 mode。
+    # 公众号要求逐段有据（grounded）；小红书允许通识段，但要有事实支撑。
+    # 只认 mode 太粗（一段无据即 general），所以按有据段落比例判。
+    grounded = sum(1 for p in paragraphs if p.get("cites"))
+    grounded_rate = round(grounded / len(paragraphs), 2) if paragraphs else 0.0
+    mode = (result.get("citations") or {}).get("mode", "")
+
     review = result.get("review") or {}
     errors = review.get("counts", {}).get("error", 0)
     findings = [
@@ -98,7 +106,12 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         for f in review.get("findings") or []
         if f.get("severity") == "error"
     ][:3]
-    missing = [w for w in case.get("mustMention") or [] if w not in body]
+    # mustMention 与 keyFacts 同规则：用 | 写同义写法时任一命中即算，
+    # 否则「宠物|萌宠|羊驼」整串永远匹配不上，会把合格稿误杀
+    missing = [
+        w for w in case.get("mustMention") or []
+        if not any(alt and alt in body for alt in w.split("|"))
+    ]
 
     expect = case["expect"]
     lo_p, hi_p = expect["paragraphs"]
@@ -113,6 +126,7 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         "信息点": key_rate >= expect.get("minKeyFacts", 1.0),
         "无据硬事实": len(unsupported) <= expect.get("maxUnsupportedFacts", 0),
         "必要信息": not missing,
+        "有据比例": grounded_rate >= expect.get("minGroundedRate", 1.0),
     }
 
     return {
@@ -124,6 +138,8 @@ def evaluate(case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         "pressVerbs": press,
         "avgSentence": avg_sentence,
         "coverage": coverage,
+        "groundedRate": grounded_rate,
+        "mode": mode,
         "keyRate": key_rate,
         "keyMissed": key_missed,
         "unsupportedFacts": unsupported,
@@ -147,7 +163,7 @@ async def run_case(case: dict[str, Any], rules: list[dict], settings: Any) -> di
 
 
 def _print_table(rows: list[dict[str, Any]]) -> None:
-    head = f"{'用例':<18}{'平台':<7}{'段':>3}{'字':>5}{'通稿':>4}{'句长':>5}{'覆盖':>6}{'信息':>6}{'错':>3}  结果"
+    head = f"{'用例':<18}{'平台':<7}{'段':>3}{'字':>5}{'通稿':>4}{'句长':>5}{'覆盖':>6}{'有据':>6}{'信息':>6}{'错':>3}  结果"
     print(head)
     print("-" * len(head))
     for r in rows:
@@ -156,7 +172,7 @@ def _print_table(rows: list[dict[str, Any]]) -> None:
         print(
             f"{r['id']:<18}{r['platform']:<7}{r['paragraphs']:>3}{r['chars']:>5}"
             f"{r['pressVerbs']:>4}{r['avgSentence']:>5}{r['coverage']:>6}"
-            f"{r.get('keyRate', 1):>6}{r['errors']:>3}  {mark}"
+            f"{r.get('groundedRate', 1):>6}{r.get('keyRate', 1):>6}{r['errors']:>3}  {mark}"
             + (f"  ({failed})" if failed else "")
         )
         if r["unsupportedFacts"]:
@@ -215,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                 "pressVerbs": 0, "avgSentence": 0, "coverage": 0,
                 "unsupportedFacts": [], "bannedHits": [], "errors": 0,
                 "missing": [], "checks": {"执行": False}, "passed": False,
+                "groundedRate": 0.0, "mode": "",
                 "error": str(exc),
             })
 

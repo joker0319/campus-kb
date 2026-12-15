@@ -98,6 +98,51 @@ class TestEvaluate:
         assert row["checks"]["必要信息"] is False
 
 
+class TestGroundedRate:
+    """「有没有素材支撑」要按有据段落比例判，不能只看 mode 一个词。"""
+
+    def test_all_paragraphs_cited_passes(self) -> None:
+        row = compose_eval.evaluate(
+            _case(minGroundedRate=1.0),
+            _result([("有据。", ["A1"]), ("也有据。", ["A2"])]),
+        )
+        assert row["groundedRate"] == 1.0
+        assert row["checks"]["有据比例"] is True
+
+    def test_partial_grounded_fails_strict_platform(self) -> None:
+        """公众号逐段有据：两条里一条没引用就不达标。"""
+        row = compose_eval.evaluate(
+            _case(minGroundedRate=1.0),
+            _result([("有据。", ["A1"]), ("无据。", [])]),
+        )
+        assert row["groundedRate"] == 0.5
+        assert row["checks"]["有据比例"] is False
+
+    def test_xhs_allows_some_general(self) -> None:
+        """小红书允许通识段，阈值 0.8 下 4/5 有据可通过。"""
+        row = compose_eval.evaluate(
+            _case(minGroundedRate=0.8),
+            _result([
+                ("有据。", ["A1"]), ("有据。", ["A2"]),
+                ("有据。", ["A3"]), ("有据。", ["A4"]), ("没引用。", []),
+            ]),
+        )
+        assert row["groundedRate"] == 0.8
+        assert row["checks"]["有据比例"] is True
+
+    def test_mode_is_reported(self) -> None:
+        row = compose_eval.evaluate(_case(), _result([("有据。", ["A1"])]))
+        assert row["mode"] == "grounded"
+
+
+class TestCells:
+    def test_unsupported_facts_rejected_by_default(self) -> None:
+        """不再默认放行 1 段无据硬事实。"""
+        row = compose_eval.evaluate(
+            _case(), _result([("来了五万人次。", [])])
+        )
+        assert row["checks"]["无据硬事实"] is False
+
 class TestCasesFile:
     def test_cases_load_and_are_complete(self) -> None:
         cases = compose_eval.load_cases()
@@ -187,51 +232,19 @@ class TestKeyFacts:
         assert row["checks"]["信息点"] is True
 
 
-class TestKeyFacts:
-    """字数够不代表信息全，信息点覆盖专治「薄稿」。"""
+class TestMustMentionAliases:
+    """mustMention 用 | 写同义写法时，任一命中即算——否则合格稿会被误杀。"""
 
-    def _case(self, key_facts: list[str], min_rate: float = 0.6) -> dict:
-        return {
-            "id": "t", "topic": "选题", "platform": "xhs", "keyFacts": key_facts,
-            "expect": {
-                "paragraphs": [1, 8], "chars": [1, 1000], "maxPressVerbs": 0,
-                "maxErrors": 0, "maxBanned": 0, "minCitationCoverage": 0.5,
-                "minKeyFacts": min_rate,
-            },
-        }
+    def test_alias_any_match(self) -> None:
+        case = _case()
+        case["mustMention"] = ["宠物|萌宠|羊驼"]
+        row = compose_eval.evaluate(case, _result([("校园里来了羊驼。", ["A1"])]))
+        assert row["missing"] == []
+        assert row["checks"]["必要信息"] is True
 
-    def test_all_present(self) -> None:
-        row = compose_eval.evaluate(
-            self._case(["41", "2%"]),
-            _result([("41 位学者入选全球前 2% 榜单。", ["A1"])]),
-        )
-        assert row["keyRate"] == 1.0
-        assert row["checks"]["信息点"] is True
-
-    def test_missing_fact_fails(self) -> None:
-        row = compose_eval.evaluate(
-            self._case(["41", "2%", "榜单"], 1.0),
-            _result([("41 位学者入选。", ["A1"])]),
-        )
-        assert row["keyRate"] == 0.33
-        assert row["keyMissed"] == ["2%", "榜单"]
-        assert row["checks"]["信息点"] is False
-
-    def test_alternative_writing_counts(self) -> None:
-        """「五万」和「5万」是同一条信息的两种写法，任一命中即算。"""
-        row = compose_eval.evaluate(
-            self._case(["五万|5万"]),
-            _result([("共有 5万 人次参与。", ["A1"])]),
-        )
-        assert row["keyRate"] == 1.0
-
-    def test_no_key_facts_passes_by_default(self) -> None:
-        row = compose_eval.evaluate(
-            {"id": "t", "topic": "x", "platform": "xhs", "expect": {
-                "paragraphs": [1, 8], "chars": [1, 1000], "maxPressVerbs": 0,
-                "maxErrors": 0, "maxBanned": 0, "minCitationCoverage": 0.5,
-            }},
-            _result([("有据。", ["A1"])]),
-        )
-        assert row["keyRate"] == 1.0
-        assert row["checks"]["信息点"] is True
+    def test_all_alias_missing_fails(self) -> None:
+        case = _case()
+        case["mustMention"] = ["宠物|萌宠|羊驼"]
+        row = compose_eval.evaluate(case, _result([("讲校园生活。", ["A1"])]))
+        assert row["missing"] == ["宠物|萌宠|羊驼"]
+        assert row["checks"]["必要信息"] is False

@@ -467,3 +467,22 @@ class TestExpressiveParagraph:
     def test_detects_chinese_numbers_as_hard_facts(self) -> None:
         assert compose.is_expressive_paragraph("来了五万位同学，你也去看看？") is False
         assert compose.is_expressive_paragraph("你也想来看看吗？评论区聊聊") is True
+
+
+class TestSovereigntyExclude:
+    """「港澳台联招」是联招考试的专名，不能按集体提法要求补「地区」。"""
+
+    def test_exclude_covers_terms(self) -> None:
+        import json
+        import re
+        from pathlib import Path
+
+        rules = json.loads(
+            (Path(__file__).parent.parent / "rules/sovereignty.json").read_text(encoding="utf-8")
+        )["rules"]
+        rule = next(r for r in rules if r["id"] == "SOEV-003")
+        excl = rule["params"]["terms"][0]["exclude"]
+        assert re.search(excl, "港澳台联招考试"), "豁免应覆盖「港澳台联招」"
+        assert re.search(excl, "港澳台侨联招"), "豁免应覆盖「港澳台侨联招」"
+        assert re.search(excl, "港澳台办"), "豁免应覆盖「港澳台办」"
+        assert not re.search(excl, "港澳台学生"), "普通表述不应被豁免"

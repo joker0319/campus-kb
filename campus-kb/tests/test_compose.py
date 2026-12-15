@@ -444,3 +444,32 @@ class TestReviseArticle:
             json={"instruction": "", "article": _article_payload(), "sources": BLOCKS},
         )
         assert r.status_code == 422
+
+
+class TestFirstMentionOrder:
+    """标题与导语按出现顺序排在正文前，校名首次出现须是全文第一次。"""
+
+    def test_title_before_body_is_checked(self) -> None:
+        rules, _ = checker.load_rules()
+        article = {
+            "title": "第十一届会议在港城大（东莞）召开",
+            "lead": "2026年11月6日，会议在香港城市大学（东莞）召开。",
+            "sections": [{"heading": "", "paragraphs": [
+                {"text": "会议由香港城市大学（东莞）主办。", "cites": ["A1"]},
+            ]}],
+        }
+        report = compose.review_article(article, rules)
+        assert any(f["ruleId"] == "NAME-001" for f in report["findings"])
+        assert report["counts"]["error"] >= 1
+
+    def test_full_name_in_title_passes(self) -> None:
+        rules, _ = checker.load_rules()
+        article = {
+            "title": "香港城市大学（东莞）举办开放日",
+            "lead": "逾五万人次参与。",
+            "sections": [{"heading": "", "paragraphs": [
+                {"text": "开放日在校园举行。", "cites": ["A1"]},
+            ]}],
+        }
+        report = compose.review_article(article, rules)
+        assert not any(f["ruleId"] == "NAME-001" for f in report["findings"])
