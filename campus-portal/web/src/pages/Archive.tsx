@@ -103,17 +103,22 @@ export default function Archive() {
   const [month, setMonth] = useState(''); // 选中的月份 YYYY-MM，'' 表示全部月份
   const [data, setData] = useState<WechatArchive | null>(null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  // loading 由「当前请求标记是否已回来」派生，避免在 effect 里同步 setState。
+  // 首次加载和之后的每次筛选都会走「标记→完成」的过程，loading 语义保持不变。
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [active, setActive] = useState<WechatArticle | null>(null);
+  // 详情带上它属于哪个 active；切换 active 时不会把上一篇文章的正文显示出来
+  const [detailOwner, setDetailOwner] = useState<string | null>(null);
   const [detail, setDetail] = useState<WechatArticleDetail | null>(null);
   const [detailError, setDetailError] = useState('');
 
   // 请求参数：选了具体月份用 YYYY-MM，只选年份用年份（后端按前缀匹配全年）。
   const activeMonth = month || year;
+  const requestKey = `${query}|${activeMonth}`;
+  const loading = loadedKey !== requestKey;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     getArchive(query, activeMonth)
       .then((result) => {
         if (cancelled) return;
@@ -124,29 +129,37 @@ export default function Archive() {
         if (!cancelled) setError(err instanceof Error ? err.message : '档案加载失败');
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLoadedKey(requestKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [query, activeMonth]);
+  }, [requestKey, query, activeMonth]);
 
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    setDetail(null);
-    setDetailError('');
-    getArchiveArticle(active.file)
+    const owner = active.file;
+    getArchiveArticle(owner)
       .then((result) => {
-        if (!cancelled) setDetail(result);
+        if (cancelled) return;
+        setDetail(result);
+        setDetailOwner(owner);
+        setDetailError('');
       })
       .catch((err: unknown) => {
-        if (!cancelled) setDetailError(err instanceof Error ? err.message : '正文加载失败');
+        if (cancelled) return;
+        setDetailError(err instanceof Error ? err.message : '正文加载失败');
+        setDetailOwner(owner);
       });
     return () => {
       cancelled = true;
     };
   }, [active]);
+
+  // 只认属于当前 active 的 detail / error，切换文章时不显示旧内容
+  const visibleDetail = detailOwner === active?.file ? detail : null;
+  const visibleDetailError = detailOwner === active?.file ? detailError : '';
 
   useEffect(() => {
     if (!active) return;
@@ -350,7 +363,7 @@ export default function Archive() {
                 <h2 className={s.modalTitle}>{active.title}</h2>
                 <p className={s.modalMeta}>
                   {active.published} · 入库正文
-                  {detail?.truncated ? '（已截断，请以原文为准）' : ''}
+                  {visibleDetail?.truncated ? '（已截断，请以原文为准）' : ''}
                 </p>
               </div>
               <button
@@ -363,13 +376,13 @@ export default function Archive() {
               </button>
             </header>
             <div className={s.modalBody}>
-              {detailError ? (
-                <p className={s.empty}>{detailError}</p>
-              ) : !detail ? (
+              {visibleDetailError ? (
+                <p className={s.empty}>{visibleDetailError}</p>
+              ) : !visibleDetail ? (
                 <p className={s.empty}>正在读取入库正文…</p>
               ) : (
                 <div className={s.text}>
-                  {detail.text
+                  {visibleDetail.text
                     .split('\n')
                     .map((line, index) => (line.trim() ? <p key={index}>{line.trim()}</p> : null))}
                 </div>

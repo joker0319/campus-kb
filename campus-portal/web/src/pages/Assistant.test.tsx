@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import type { AgentResult } from '../lib/api';
+function urlOf(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  return input instanceof URL ? input.href : input.url;
+}
 
 const AGENT_ANSWER: AgentResult = {
   answer: '根据档案，奠基仪式于 2021 年 4 月 22 日举行。',
@@ -209,8 +213,10 @@ describe('助手页 Agent 模式', () => {
   });
 
   it('发出后滚到新回合顶部，而不是把视口拽到底部', async () => {
-    const scrollSpy = vi.mocked(Element.prototype.scrollIntoView);
-    scrollSpy.mockClear();
+    // setup.ts 用 vi.fn() 覆盖了 Element.prototype.scrollIntoView；这里换成独立 spy
+    // 以便断言调用参数，结束时还原回 setup 的 mock（它不需要 unbound-method 访问）
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
@@ -436,7 +442,7 @@ describe('助手页 Agent 模式', () => {
     render(<App />);
     await waitFor(() => expect(screen.getByText(AGENT_ANSWER.answer)).toBeTruthy());
 
-    const button = screen.getByRole('button', { name: '新对话' }) as HTMLButtonElement;
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: '新对话' });
     expect(button.disabled).toBe(false);
     await user.click(button);
 
@@ -448,9 +454,7 @@ describe('助手页 Agent 模式', () => {
     const deleted = vi
       .mocked(fetch)
       .mock.calls.some(
-        ([url, init]) =>
-          String(url).includes('/api/agent/memory/') &&
-          (init as RequestInit | undefined)?.method === 'DELETE',
+        ([url, init]) => urlOf(url).includes('/api/agent/memory/') && init?.method === 'DELETE',
       );
     expect(deleted).toBe(true);
   });

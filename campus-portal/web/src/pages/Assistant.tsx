@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   clearAgentMemory,
   streamAgent,
@@ -54,14 +54,18 @@ function restoreSession(): string {
   }
 }
 
+function isRestorableTurn(value: unknown): value is Turn {
+  if (typeof value !== 'object' || value === null) return false;
+  const t = value as Record<string, unknown>;
+  return !t.pending && (t.result !== undefined || t.error !== undefined);
+}
+
 function restoreTurns(): readonly Turn[] {
   try {
     const raw = localStorage.getItem(TURNS_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? (parsed.filter((t) => t && !t.pending && (t.result || t.error)) as Turn[])
-      : [];
+    return Array.isArray(parsed) ? parsed.filter(isRestorableTurn) : [];
   } catch {
     return [];
   }
@@ -241,8 +245,8 @@ export default function Assistant() {
   const [draft, setDraft] = useState('');
   const [sessionId, setSessionId] = useState<string>(restoreSession);
   const [turns, setTurns] = useState<readonly Turn[]>(restoreTurns);
-  const seq = useRef(-1);
-  if (seq.current === -1) seq.current = turns.reduce((max, t) => Math.max(max, t.id), 0);
+  // 回合递增 id：初始值取已恢复回合的最大 id，避免与历史 id 撞号
+  const [seq, setSeq] = useState<number>(() => turns.reduce((max, t) => Math.max(max, t.id), 0));
 
   // 已完成的回合落本地，刷新后接着读；正在流式的回合不存，避免半句残留
   useEffect(() => {
@@ -283,7 +287,8 @@ export default function Assistant() {
   const send = async () => {
     const query = draft.trim();
     if (!query || turns.some((t) => t.pending)) return;
-    const id = ++seq.current;
+    const id = seq + 1;
+    setSeq(id);
     setTurns((prev) => [...prev, { id, query, pending: true }]);
     setScrollToId(id);
     setDraft('');

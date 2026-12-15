@@ -42,7 +42,7 @@ jobs:
         run: uv run pytest -q
 
   frontend:
-    name: 前端类型检查与测试
+    name: 前端类型检查、代码检查与测试
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -61,6 +61,9 @@ jobs:
 
       - name: 类型检查
         run: npm run typecheck
+
+      - name: 代码检查（ESLint）
+        run: npm run lint
 
       - name: 构建检查
         run: npm run build

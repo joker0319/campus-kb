@@ -82,9 +82,9 @@
 | Job | 内容 |
 |---|---|
 | backend | `uv sync --frozen` → `uv run pytest -q`（`CAMPUS_EMBEDDING=off`、`DEEPSEEK_API_KEY=""`，单测不调真实模型）；语料目录不在时依赖语料的 6 项测试自动 skip |
-| frontend | `npm ci` → `npm run typecheck` → `npm run build` → `npm run test` |
+| frontend | `npm ci` → `npm run typecheck` → `npm run lint` → `npm run build` → `npm run test` |
 
-注意 `npm run lint` **未纳入** CI：存量 15 个 lint error（`Archive.tsx` 的 setState in effect、`Assistant.tsx` 的 ref in render 等）是历史问题，纳入会直接让流水线失败，待单独清理后再加。
+前端 job 也跑 `npm run lint`（ESLint + typescript-eslint 类型感知规则）。存量 15 个 lint error 已在 12-15 清掉，CI 不再豁免。
 
 ### 4.1 规则引擎 / 后端
 

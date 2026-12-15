@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Archive from './Archive';
 import type { WechatArchive, WechatArticleDetail } from '../lib/api';
 
+function urlOf(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
 const ARCHIVE: WechatArchive = {
   total: 2,
   months: [
@@ -51,7 +56,7 @@ describe('往期推文档案页', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : String(input);
+        const url = urlOf(input);
         if (url.startsWith('/api/archive/article')) {
           return Promise.resolve(new Response(JSON.stringify(DETAIL), { status: 200 }));
         }
@@ -100,8 +105,8 @@ describe('往期推文档案页', () => {
 
     await waitFor(() => expect(screen.queryByText('九月活动回顾')).toBeNull());
     expect(screen.getByText('十一月科研进展')).toBeTruthy();
-    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes('q='));
-    expect(String(call?.[0])).toContain('q=%E6%96%B0%E6%9D%90%E6%96%99');
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => urlOf(url).includes('q='));
+    expect(urlOf(call?.[0] ?? '')).toContain('q=%E6%96%B0%E6%9D%90%E6%96%99');
   });
 
   it('年份+月份级联筛选，只显示选中范围、不留空分组', async () => {
@@ -160,7 +165,7 @@ describe('往期推文档案页', () => {
     await user.click(screen.getAllByRole('button', { name: '预览正文' })[0]!);
     await screen.findByRole('dialog');
     await waitFor(() => expect(screen.getByText('第二行正文。')).toBeTruthy());
-    expect((screen.getByRole('link', { name: '打开公众号原文 ↗' }) as HTMLAnchorElement).href).toBe(
+    expect(screen.getByRole<HTMLAnchorElement>('link', { name: '打开公众号原文 ↗' }).href).toBe(
       'https://mp.weixin.qq.com/s/aaa',
     );
 
