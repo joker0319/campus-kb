@@ -380,7 +380,8 @@ describe('写文章页 — 可用配图', () => {
       screen.getByText('《亚洲第4，香港第2！港城大2027QS亚洲大学排名创历史新高》'),
     ).toBeTruthy();
     expect(screen.getByText('2026-11-04')).toBeTruthy();
-    expect(screen.getByText('配图 2 张可选')).toBeTruthy();
+    // 顶部不再堆配图徽标，配图信息留在文末配图区
+    expect(screen.getByText('配图建议')).toBeTruthy();
 
     const links = screen.getAllByRole<HTMLAnchorElement>('link', { name: '取原图' });
     expect(links.map((a) => a.getAttribute('href'))).toEqual([
@@ -512,9 +513,12 @@ describe('写文章页 — 流式成稿', () => {
       );
     });
 
+    // 现在是逐字回放，标题先出现、正文随后补齐，断言要等文字推完
     await waitFor(() => expect(screen.getByText('半成品标题')).toBeTruthy());
-    expect(screen.getByText('已经写完的一段。')).toBeTruthy();
-    expect(screen.getByText('科研')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText('已经写完的一段。')).toBeTruthy();
+      expect(screen.getByText('科研')).toBeTruthy();
+    });
     // 还没收完，不应该出现成品态的操作
     expect(screen.queryByRole('button', { name: '复制排版' })).toBeNull();
 

@@ -8,6 +8,7 @@ import {
 } from '../lib/api';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import s from '../styles/assistant.module.css';
+import { createTypewriter } from '../lib/typewriter';
 
 type Turn = {
   readonly id: number;
@@ -297,6 +298,12 @@ export default function Assistant() {
         : [],
     );
 
+    // 模型 chunk 不均匀，逐字回放避免回答「一堆一堆」地跳。
+    // 定义在 try 之外：出错时也要能停掉，否则回放会继续覆盖已清空的状态
+    const typer = createTypewriter((shown) => {
+      setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, streamText: shown } : t)));
+    });
+
     try {
       const result = await streamAgent(
         query,
@@ -310,15 +317,11 @@ export default function Assistant() {
                 t.id === id ? { ...t, streamSteps: [...(t.streamSteps ?? []), step] } : t,
               ),
             ),
-          onDelta: (text) =>
-            setTurns((prev) =>
-              prev.map((t) =>
-                t.id === id ? { ...t, streamText: (t.streamText ?? '') + text } : t,
-              ),
-            ),
+          onDelta: (text) => typer.feed(text),
         },
         sessionId,
       );
+      typer.stop();
       patch(id, {
         result,
         pending: false,
@@ -327,6 +330,7 @@ export default function Assistant() {
         runningTool: undefined,
       });
     } catch (err: unknown) {
+      typer.stop();
       patch(id, {
         error: err instanceof Error ? err.message : '调用失败',
         pending: false,

@@ -13,14 +13,12 @@ import {
   type PipelineStepEvent,
 } from '../lib/api';
 import { readPartial } from '../lib/partialArticle';
+import { createTypewriter } from '../lib/typewriter';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import s from '../styles/compose.module.css';
 
-const SUGGESTIONS = [
-  '写一篇介绍学校最新科研进展的公众号推文',
-  '围绕港城莞 1000 万元捐赠与未来智能中心写一篇推文',
-  '根据往期推文，写一篇校园心理健康关怀的文章',
-];
+// 示例只留一条：三条会把左栏撑出视口，而它们的作用只是提示「能写什么」
+const SUGGESTIONS = ['写一篇介绍学校最新科研进展的公众号推文'];
 
 interface StyleOption {
   readonly id: ComposeStyleId;
@@ -219,6 +217,11 @@ export default function Compose() {
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   const current = state.kind === 'done' ? state.versions[state.index] : null;
+  // 通识段数：顶部提示与文章内标记共用同一口径
+  const generalCount =
+    current && current.citations.mode === 'general'
+      ? (current.citations.generalParagraphs ?? current.citations.uncitedParagraphs)
+      : 0;
   const busy = state.kind === 'loading' || state.kind === 'streaming';
   const styleOptions = STYLE_OPTIONS[platform];
   const isXhs = platform === 'xhs';
@@ -251,16 +254,10 @@ export default function Compose() {
     setCopied(null);
     setInstruction('');
     scrollStageTop();
-    let raw = '';
     let metaStyle: ComposeStyle | null = null;
-    // 模型一次只吐几个字，逐帧 setState 会白白重渲染上百次；攒 60ms 刷一次
-    let flushTimer: number | null = null;
-    let finished = false;
-    const stopFlush = () => {
-      finished = true;
-      if (flushTimer !== null) window.clearTimeout(flushTimer);
-      flushTimer = null;
-    };
+    const typer = createTypewriter((shown) => {
+      setState({ kind: 'streaming', raw: shown, style: metaStyle });
+    });
 
     try {
       const result = await streamCompose(
@@ -269,21 +266,14 @@ export default function Compose() {
         {
           onMeta: (meta) => {
             metaStyle = meta;
-            setState({ kind: 'streaming', raw, style: meta });
+            // 只更新文体，别用完整原文覆盖——否则一帧就把后面没显示的字全吐出来
+            setState((prev) => (prev.kind === 'streaming' ? { ...prev, style: meta } : prev));
           },
-          onDelta: (text) => {
-            raw += text;
-            if (finished || flushTimer !== null) return;
-            flushTimer = window.setTimeout(() => {
-              flushTimer = null;
-              if (finished) return;
-              setState({ kind: 'streaming', raw, style: metaStyle });
-            }, 60);
-          },
+          onDelta: (text) => typer.feed(text),
         },
         platform,
       );
-      stopFlush();
+      typer.stop();
       const draftId = newDraftId();
       setState({ kind: 'done', versions: [result], index: 0, draftId });
       setDrafts((prev) =>
@@ -292,7 +282,7 @@ export default function Compose() {
         ),
       );
     } catch (err: unknown) {
-      stopFlush();
+      typer.stop();
       setState({
         kind: 'error',
         message: err instanceof Error ? err.message : '生成失败，请稍后重试',
@@ -308,15 +298,14 @@ export default function Compose() {
     setCopied(null);
     setInstruction('');
     scrollStageTop();
-    let raw = '';
     let metaStyle: ComposeStyle | null = null;
-    let flushTimer: number | null = null;
-    let finished = false;
-    const stopFlush = () => {
-      finished = true;
-      if (flushTimer !== null) window.clearTimeout(flushTimer);
-      flushTimer = null;
-    };
+    const typer = createTypewriter((shown) => {
+      setState((prev) =>
+        prev.kind === 'streaming' && prev.mode === 'pipeline'
+          ? { ...prev, raw: shown, style: metaStyle }
+          : prev,
+      );
+    });
 
     try {
       const result = await streamPipeline(
@@ -327,7 +316,7 @@ export default function Compose() {
             metaStyle = meta;
             setState({
               kind: 'streaming',
-              raw,
+              raw: '',
               style: meta,
               mode: 'pipeline',
               planned,
@@ -342,24 +331,12 @@ export default function Compose() {
                 : prev,
             );
           },
-          onDelta: (text) => {
-            raw += text;
-            if (finished || flushTimer !== null) return;
-            flushTimer = window.setTimeout(() => {
-              flushTimer = null;
-              if (finished) return;
-              setState((prev) =>
-                prev.kind === 'streaming' && prev.mode === 'pipeline'
-                  ? { ...prev, raw, style: metaStyle }
-                  : prev,
-              );
-            }, 60);
-          },
+          onDelta: (text) => typer.feed(text),
         },
         true,
         platform,
       );
-      stopFlush();
+      typer.stop();
       const draftId = newDraftId();
       setState({ kind: 'done', versions: [result], index: 0, draftId });
       setDrafts((prev) =>
@@ -368,7 +345,7 @@ export default function Compose() {
         ),
       );
     } catch (err: unknown) {
-      stopFlush();
+      typer.stop();
       setState({
         kind: 'error',
         message: err instanceof Error ? err.message : '一键成稿失败，请稍后重试',
@@ -710,35 +687,33 @@ export default function Compose() {
                 <span className={s.resultTitle}>
                   {current.platform?.id === 'xhs' ? '小红书笔记' : '草稿预览'}
                 </span>
-                {current.platform && <span className={s.badge}>{current.platform.name}</span>}
-                <span className={s.badge}>
+                {/* 平台已由标题表达，这里只留文体，去掉「小红书 + 小红书笔记」的重复 */}
+                <span className={s.metaText}>
                   {current.style.auto ? `自动 · ${current.style.name}` : current.style.name}
                 </span>
-                <span
-                  className={`${s.badge} ${current.citations.grounded ? s.badgeOk : s.badgeWarn}`}
-                >
-                  {current.citations.mode === 'general'
-                    ? `通识成稿 · ${current.citations.generalParagraphs ?? current.citations.uncitedParagraphs} 段需核对`
-                    : current.citations.grounded
-                      ? '全部段落有出处'
-                      : `${current.citations.uncitedParagraphs} 段待补充`}
-                </span>
-                <span
-                  className={`${s.badge} ${current.review.counts.error === 0 ? s.badgeOk : s.badgeWarn}`}
-                >
-                  规范检查 {current.review.counts.error} 错 / {current.review.counts.warn} 警
-                </span>
-                {(current.figures?.length ?? 0) > 0 && (
-                  <span className={`${s.badge} ${s.badgeOk}`}>
-                    配图 {current.figures?.length} 张可选
+                {/* 只有需要人动手的才做成彩色胶囊，「一切正常」降为灰字，避免三个标签抢注意力 */}
+                {generalCount > 0 ? (
+                  <span className={`${s.badge} ${s.badgeWarn}`}>
+                    {generalCount} 段通识 · 需核对
+                  </span>
+                ) : (
+                  <span className={s.metaText}>全部段落有出处</span>
+                )}
+                {current.citations.invalidCites.length > 0 && (
+                  <span className={`${s.badge} ${s.badgeWarn}`}>
+                    无效引用 {current.citations.invalidCites.length}
                   </span>
                 )}
-                {current.pipeline && (
-                  <span className={s.badge}>
-                    一键成稿
-                    {current.pipeline.revisions.length > 0
-                      ? ` · 已自动修订 ${current.pipeline.revisions.length} 轮`
-                      : ''}
+                {current.review.counts.error > 0 ? (
+                  <span className={`${s.badge} ${s.badgeWarn}`}>
+                    规范 {current.review.counts.error} 错
+                  </span>
+                ) : (
+                  <span className={s.metaText}>规范 0 错</span>
+                )}
+                {current.pipeline && current.pipeline.revisions.length > 0 && (
+                  <span className={s.metaText}>
+                    已自动修订 {current.pipeline.revisions.length} 轮
                   </span>
                 )}
                 <span className={s.spacer} />

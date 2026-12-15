@@ -53,22 +53,24 @@
 .left {
   flex: 1 1 auto;
   min-width: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  /* 左栏固定占满一屏，内部不滚动：溢出交给弹性压缩（输入框让位），
+     而不是让用户上下滑 */
+  overflow: hidden;
   /* 初始态用 flex + margin:auto 把内容垂直居中，空白均分到上下；
      内容超出视口时 auto margin 退化为 0，仍能从顶部正常滚动 */
   display: flex;
   flex-direction: column;
   padding: clamp(20px, 3vw, 34px) clamp(18px, 2.2vw, 30px);
-  background: var(--glass);
-  backdrop-filter: blur(8px);
+  /* 原来这里是一层半透明玻璃蒙层：左边亮、右边纸色，两种容器语言打架。
+     现在统一成「纸色画布 + 白色卡片」，底色与右栏一致，左栏不再是一块色块。 */
+  background: var(--paper);
 }
 .workSplit .left {
   flex: 0 0 clamp(340px, 32vw, 452px);
-  border-right: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  /* 展开态左栏变窄且内容可能很长，回到普通块流、靠顶排布 */
-  display: block;
-  padding-bottom: 56px;
+  /* 展开态也保持 flex 列：panel 撑满左栏，输入区按剩余高度伸缩 */
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 24px;
 }
 
 .stage {
@@ -112,14 +114,25 @@
   /* 收起态水平+垂直都居中，避免整屏被拉成一条细长的输入区 */
   max-width: 660px;
   margin: auto;
+  min-height: 0;
+  max-height: 100%;
+  background: var(--surface);
+  border: 1px solid var(--line-2);
+  border-radius: 18px;
+  padding: clamp(22px, 2.4vw, 32px);
+  box-shadow: 0 18px 48px -36px rgb(31 26 18 / 28%);
 }
 .workSplit .panel {
   max-width: none;
   margin: 0;
+  /* 展开态撑满左栏高度：标题与按钮固定，输入区吃掉剩余空间 */
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .head {
-  margin-bottom: 28px;
+  margin-bottom: 24px;
+  flex: 0 0 auto;
 }
 .kicker {
   font-family: var(--mono);
@@ -144,12 +157,16 @@
 
 /* 输入区 */
 .inputCard {
-  background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  /* 外层已经是白卡，这里改用纸色分区，避免白上白、边界糊成一片 */
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--paper);
+  border: 1px solid var(--line-2);
   border-radius: var(--r-lg);
-  box-shadow: var(--shadow-soft);
-  padding: 22px 24px;
-  margin-bottom: 22px;
+  padding: 20px 22px;
+  margin-bottom: 20px;
 }
 .label {
   display: block;
@@ -160,8 +177,9 @@
 }
 .input {
   width: 100%;
-  min-height: 96px;
-  resize: vertical;
+  flex: 1 1 auto;
+  min-height: 88px;
+  resize: none;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--paper);
@@ -210,22 +228,24 @@
   cursor: not-allowed;
 }
 .generateSec {
-  background: var(--surface);
+  /* 次要入口不再做成和主按钮同尺寸的按钮：两者结果几乎一样，
+     并列只会让人犹豫。降为文字链，功能保留 */
+  background: none;
   color: var(--ink-2);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 11px 18px;
+  border: none;
+  padding: 11px 6px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   font-family: var(--sans);
-  transition:
-    border-color 160ms var(--ease),
-    color 160ms var(--ease);
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 4px;
+  transition: color 160ms var(--ease);
 }
 .generateSec:hover:not(:disabled) {
-  border-color: var(--brand);
   color: var(--brand);
+  text-decoration-color: var(--brand);
 }
 .generateSec:disabled {
   opacity: 0.45;
@@ -242,18 +262,26 @@
   margin-top: 12px;
 }
 .suggest {
-  background: var(--sunk);
-  border: 1px solid var(--line);
+  /* 灰实底和禁用态长得一样，看起来不能点。改成虚线空底 + 深色文字，
+     视觉上更像「点一下就能填」 */
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--line) 95%, transparent);
   border-radius: 999px;
-  color: var(--ink-2);
+  color: var(--ink);
   font-size: 12px;
   padding: 6px 12px;
   cursor: pointer;
   font-family: var(--sans);
+  transition:
+    border-color 160ms var(--ease),
+    color 160ms var(--ease),
+    background 160ms var(--ease);
 }
 .suggest:hover:not(:disabled) {
+  border-style: solid;
   border-color: var(--brand);
   color: var(--brand);
+  background: var(--paper);
 }
 .suggest:disabled {
   opacity: 0.5;
@@ -281,6 +309,12 @@
 .resultTitle {
   font-size: 13px;
   font-weight: 700;
+}
+/* 次要状态：不再做成胶囊，避免和「需核对」抢注意力 */
+.metaText {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--ink-2) 72%, transparent);
+  white-space: nowrap;
 }
 .badge {
   font-family: var(--mono);
@@ -356,12 +390,12 @@
   margin: 0 0 12px;
 }
 .lead {
-  color: var(--ink-2);
-  font-size: 15px;
-  line-height: 1.75;
-  border-left: 3px solid var(--brand);
-  padding-left: 14px;
-  margin: 0 0 28px;
+  /* 原来是「竖线 + 内缩」，读起来像引用了别人的话；导语是文章自己的开头，
+     改成字号略大的普通段落，靠字号而不是边框区分 */
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.8;
+  margin: 0 0 24px;
 }
 .sec {
   margin-bottom: 26px;
@@ -1042,5 +1076,17 @@ details[open] .dSummary::before {
   }
   .track {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 窗口偏矮时先把「成稿链路」说明收起，优先保证输入区一屏放得下 */
+@media (max-height: 820px) {
+  .flow {
+    display: none;
+  }
+}
+@media (max-height: 700px) {
+  .head .lede {
+    display: none;
   }
 }
