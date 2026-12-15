@@ -393,6 +393,17 @@
   border-color: var(--brand);
   color: var(--brand);
 }
+/* 评价按钮的选中态：👍 或 👎 被点过 */
+.draftBtnOn {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--paper);
+}
+.draftError {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--brand);
+}
 .draftTags {
   display: flex;
   flex-wrap: wrap;

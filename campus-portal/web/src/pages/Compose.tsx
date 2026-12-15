@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  postFeedback,
   postRevise,
   streamCompose,
   streamPipeline,
@@ -11,6 +12,8 @@ import {
   type ComposeStyleId,
   type PipelineStepDef,
   type PipelineStepEvent,
+  saveFinal,
+  type FeedbackRating,
 } from '../lib/api';
 import { readPartial } from '../lib/partialArticle';
 import { createTypewriter } from '../lib/typewriter';
@@ -213,6 +216,10 @@ export default function Compose() {
   const [instruction, setInstruction] = useState('');
   const [revising, setRevising] = useState(false);
   const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
+  // 最终版：当前这一版是否已固化、最近一次错误提示、本次会话的评价
+  const [finalSaved, setFinalSaved] = useState(false);
+  const [finalError, setFinalError] = useState('');
+  const [rating, setRating] = useState<FeedbackRating | null>(null);
   const [showDrafts, setShowDrafts] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -275,6 +282,9 @@ export default function Compose() {
       );
       typer.stop();
       const draftId = newDraftId();
+      setFinalSaved(false);
+      setFinalError('');
+      setRating(null);
       setState({ kind: 'done', versions: [result], index: 0, draftId });
       setDrafts((prev) =>
         persistDrafts(
@@ -372,6 +382,9 @@ export default function Compose() {
       });
       const versions = [...state.versions.slice(0, state.index + 1), next].slice(-MAX_VERSIONS);
       const index = versions.length - 1;
+      setFinalSaved(false);
+      setFinalError('');
+      setRating(null);
       setState({ kind: 'done', versions, index, draftId: state.draftId });
       setDrafts((prev) =>
         prev.map((d) => (d.id === state.draftId ? { ...d, at: now(), result: next } : d)),
@@ -391,6 +404,9 @@ export default function Compose() {
     setTopic(d.topic);
     setInstruction('');
     setShowDrafts(false);
+    setFinalSaved(false);
+    setFinalError('');
+    setRating(null);
     setState({ kind: 'done', versions: [d.result], index: 0, draftId: d.id });
     window.setTimeout(scrollStageTop, 0);
   };
@@ -421,6 +437,47 @@ export default function Compose() {
     a.download = `${current.article.title || '小红书笔记'}.txt`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  /** 评价这一版稿子（👍/👎）：只记录，不影响生成。 */
+  const rate = async (value: FeedbackRating) => {
+    if (!current) return;
+    setRating(value);
+    setFinalError('');
+    try {
+      await postFeedback({
+        rating: value,
+        title: current.article.title,
+        platform: current.platform?.id ?? platform,
+        style: current.style.id,
+        mode: current.citations.mode ?? '',
+        instruction,
+      });
+    } catch {
+      setFinalError('反馈没提交成功，可以再点一次');
+    }
+  };
+
+  /** 把当前这一版保存为最终版（可发布版）。 */
+  const saveAsFinal = async () => {
+    if (!current) return;
+    setFinalError('');
+    try {
+      await saveFinal({
+        topic: current.topic,
+        title: current.article.title,
+        platform: current.platform?.id ?? platform,
+        style: current.style.id,
+        mode: current.citations.mode ?? '',
+        article: current.article,
+        markdown: current.markdown,
+        plain: current.plain ?? '',
+        sources: current.sources,
+      });
+      setFinalSaved(true);
+    } catch {
+      setFinalError('最终版没保存成功，可以再试一次');
+    }
   };
 
   const copyMarkdown = async () => {
@@ -717,6 +774,33 @@ export default function Compose() {
                   </span>
                 )}
                 <span className={s.spacer} />
+                <button
+                  type="button"
+                  className={`${s.copyBtn} ${rating === 'up' ? s.copyBtnOn : ''}`}
+                  onClick={() => void rate('up')}
+                  aria-label="这篇可用"
+                  title="这篇可用"
+                >
+                  👍
+                </button>
+                <button
+                  type="button"
+                  className={`${s.copyBtn} ${rating === 'down' ? s.copyBtnOn : ''}`}
+                  onClick={() => void rate('down')}
+                  aria-label="这篇不可用"
+                  title="这篇不可用"
+                >
+                  👎
+                </button>
+                <button
+                  type="button"
+                  className={s.copyBtn}
+                  onClick={() => void saveAsFinal()}
+                  disabled={finalSaved}
+                  title="把这版固定为可发布最终版"
+                >
+                  {finalSaved ? '已存最终版' : '保存最终版'}
+                </button>
                 {current.platform?.id === 'xhs' ? (
                   <>
                     <button type="button" className={s.copyBtn} onClick={() => void copyPlain()}>
@@ -739,6 +823,11 @@ export default function Compose() {
                     </button>
                   </>
                 )}
+                {finalError ? (
+                  <div className={s.finalError} role="alert">
+                    {finalError}
+                  </div>
+                ) : null}
               </div>
             )}
 

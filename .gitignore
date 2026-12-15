@@ -29,6 +29,9 @@ campus-kb/corpus/
 campus-kb/data/sessions/
 # 会话草稿（含完整文章正文，仅存本地）
 campus-kb/data/drafts/
+# 成稿反馈与最终版（本地使用数据，仅存本地）
+campus-kb/data/feedback.jsonl
+campus-kb/data/finals/
 
 # 个人工作记录（保留设计语言 skill，不上传日志）
 .workbuddy/memory/

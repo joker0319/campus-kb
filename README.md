@@ -270,6 +270,12 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 - 工具在后端**确定性执行**，结果作为 tool 消息回灌模型；模型只做意图判断与语言组织，不产出校验结论。成稿工具是异步分发。循环上限 6 步，防止不收敛。
 - **跨轮续稿**：成稿/改稿后草稿落盘（`data/drafts/<sessionId>.json`，已 gitignore）。下一轮说「接着改第二段」时 `revise_draft` / `recommend_figures` / `export_article` 会从会话草稿恢复，无需重新成稿。草稿不进对话历史（避免整篇文章塞进每轮 prompt）；无 `sessionId` 时保持原行为（仅单轮内共享）。
 - 前端展示模型回答 + 执行轨迹（每步调用了什么、传了什么参数、返回哪些依据条目）；成稿步骤额外给可展开、可复制的成稿卡片（小红书卡片带话题标签，复制的是无引用编号的纯文本）；查不到直说没依据，不臆测。
+
+**成稿反馈与最终版（P3 闭环）**
+
+- 成稿卡片（助手页）与写文章页结果区都有 **👍 / 👎**：点一下把「这篇可用/不可用」记进 `data/feedback.jsonl`，附带标题、平台、文体、模式、会话 id——这样「哪类稿子更容易被否」可以直接算出来（`GET /api/feedback/summary`）。
+- **保存最终版**：把当前这一版固定为可发布版，落盘 `data/finals/<id>.json`（`POST /api/final`、`GET /api/final`、`GET /api/final/{id}`）。草稿是过程中的可编辑状态，最终版是编辑认可的那一版。
+- 两条数据都在 gitignore 内，只存本地；反馈只记录、不影响生成。
 - 密钥配置：复制 `campus-kb/.env.example` 为 `campus-kb/.env`，填入 `DEEPSEEK_API_KEY`；`.env` 已 gitignore。未配置时 `/api/agent` 返回 503 并提示，上游失败返回 502。
 - 旧的单轮问答 `/api/chat` 保留兼容，前端已不再使用；通用 UI 设计提示词见根目录 `UI-DESIGN-PROMPT.md`。
 
@@ -357,7 +363,7 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 
 - TypeScript `strict`；ESLint 10 flat config 开 `recommendedTypeChecked`；
 - Prettier 管格式，`eslint-config-prettier` 关掉 ESLint 冲突项；
-- 测试：前端 120 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项 + 选题参谋卡片 1 项），后端 375 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 成稿评测 16 项 + 通识段豁免 4 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项 + 跨轮续稿 4 项 + 选题参谋 4 项 + 草稿存储 6 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
+- 测试：前端 120 个（Vitest + Testing Library，含写文章页 23 项 + 增量解析 6 项 + 助手成稿卡片 3 项 + 选题参谋卡片 1 项），后端 391 个（pytest，含文章生成 19 项 + 文体模板 14 项 + 平台与小红书模板 28 项 + 成稿评测 16 项 + 通识段豁免 4 项 + 账号档案 10 项 + 配图推荐 16 项 + 流式成稿 6 项 + 一键流水线 6 项 + 排版导出 9 项 + 语义检索 15 项 + RAG 评测基线 + 语料可见范围隔离 12 项 + Agent 成稿工具 18 项 + 跨轮续稿 4 项 + 选题参谋 4 项 + 草稿存储 6 项 + 反馈与最终版 16 项）；单测默认关闭本地 embedding、用假向量注入，不依赖模型下载；
 - 运行时依赖只有 React 本体 + FastAPI（docx 解析用 `python-docx`，文件上传用 `python-multipart`，AI 问答用 `httpx` + `pydantic-settings`）。
 
 ## 7. 开发日志

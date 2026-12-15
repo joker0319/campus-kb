@@ -27,6 +27,7 @@ from . import archive  # noqa: E402
 from . import deepseek  # noqa: E402
 from .compose import compose_article, compose_article_stream, revise_article  # noqa: E402
 from . import docx_io  # noqa: E402
+from . import feedback  # noqa: E402
 from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import pipeline  # noqa: E402
@@ -42,6 +43,13 @@ from .schemas import (  # noqa: E402
     ComposeRequest,
     ComposeResponse,
     Counts,
+    FeedbackRequest,
+    FeedbackResponse,
+    FeedbackSummary,
+    FinalDetail,
+    FinalListResponse,
+    FinalVersion,
+    SaveFinalRequest,
     Finding,
     PipelineRequest,
     ReviewFileResponse,
@@ -469,3 +477,54 @@ def archive_article(file: str) -> ArchiveArticleResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+# ---------- 成稿反馈与最终版（P3 闭环） ----------
+
+@app.post("/api/feedback", response_model=FeedbackResponse)
+def create_feedback(req: FeedbackRequest) -> FeedbackResponse:
+    """对一版成稿点👍/👎；只记录，不影响生成。"""
+    try:
+        entry = feedback.record_feedback(
+            req.rating,
+            title=req.title, platform=req.platform, style=req.style,
+            mode=req.mode, session_id=req.sessionId, instruction=req.instruction,
+            note=req.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FeedbackResponse(id=entry["id"], at=entry["at"], rating=entry["rating"])
+
+
+@app.get("/api/feedback/summary", response_model=FeedbackSummary)
+def feedback_summary() -> FeedbackSummary:
+    """反馈汇总：好评率与按平台/模式的拆分，用于判断哪类稿子更常被否。"""
+    return FeedbackSummary(**feedback.summary())
+
+
+@app.post("/api/final", response_model=FinalDetail)
+def create_final(req: SaveFinalRequest) -> FinalDetail:
+    """把当前这一版保存为最终版（可发布版）。"""
+    payload = req.model_dump()
+    payload["article"] = req.article
+    payload["sources"] = [s.model_dump() for s in req.sources]
+    try:
+        record = feedback.save_final(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FinalDetail(**record)
+
+
+@app.get("/api/final", response_model=FinalListResponse)
+def list_finals() -> FinalListResponse:
+    """列出所有最终版（摘要，按保存时间倒序）。"""
+    items = [FinalVersion(**x) for x in feedback.list_finals()]
+    return FinalListResponse(total=len(items), items=items)
+
+
+@app.get("/api/final/{final_id}", response_model=FinalDetail)
+def get_final(final_id: str) -> FinalDetail:
+    """读取最终版全文。"""
+    record = feedback.get_final(final_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="最终版不存在")
+    return FinalDetail(**record)

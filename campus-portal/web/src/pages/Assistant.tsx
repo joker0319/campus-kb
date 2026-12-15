@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   clearAgentMemory,
+  postFeedback,
+  saveFinal,
   streamAgent,
   type AgentResult,
   type AgentStep,
   type ChatTurn,
+  type FeedbackRating,
 } from '../lib/api';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import s from '../styles/assistant.module.css';
@@ -139,7 +142,7 @@ function stepItems(step: AgentResult['steps'][number]): readonly string[] {
 }
 
 /** 成稿卡片：正文默认收起，展开可读、一键复制，直接拿到可发布版本。 */
-function DraftCard({ step }: { step: AgentStep }) {
+function DraftCard({ step, sessionId }: { step: AgentStep; sessionId: string }) {
   const r = step.result;
   const isExport = r.kind === 'export';
   const isXhs = r.platform?.id === 'xhs';
@@ -151,6 +154,9 @@ function DraftCard({ step }: { step: AgentStep }) {
       : (r.markdown ?? '');
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [rating, setRating] = useState<FeedbackRating | null>(null);
+  const [finalSaved, setFinalSaved] = useState(false);
+  const [fbError, setFbError] = useState('');
   if (!content) return null;
 
   const copy = async () => {
@@ -160,6 +166,43 @@ function DraftCard({ step }: { step: AgentStep }) {
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
       setCopied(false);
+    }
+  };
+
+  const rate = async (value: FeedbackRating) => {
+    setRating(value);
+    setFbError('');
+    try {
+      await postFeedback({
+        rating: value,
+        title: r.title ?? '',
+        platform: r.platform?.id ?? '',
+        style: r.style?.id ?? '',
+        mode: r.mode ?? '',
+        sessionId,
+        instruction: r.instruction ?? '',
+      });
+    } catch {
+      setFbError('反馈没提交成功，可以再点一次');
+    }
+  };
+
+  const saveAsFinal = async () => {
+    setFbError('');
+    try {
+      await saveFinal({
+        topic: typeof step.args?.topic === 'string' ? step.args.topic : '',
+        title: r.title ?? '',
+        platform: r.platform?.id ?? 'wechat',
+        style: r.style?.id ?? 'auto',
+        mode: r.mode ?? '',
+        article: (r.article as never) ?? {},
+        markdown: r.markdown ?? '',
+        plain: r.plain ?? '',
+      });
+      setFinalSaved(true);
+    } catch {
+      setFbError('最终版没保存成功，可以再试一次');
     }
   };
 
@@ -188,7 +231,39 @@ function DraftCard({ step }: { step: AgentStep }) {
         <button type="button" className={s.draftBtn} onClick={() => void copy()}>
           {copied ? '已复制' : '复制全文'}
         </button>
+        {!isExport && (
+          <>
+            <button
+              type="button"
+              className={`${s.draftBtn} ${rating === 'up' ? s.draftBtnOn : ''}`}
+              onClick={() => void rate('up')}
+              aria-label="这篇可用"
+              title="这篇可用"
+            >
+              👍
+            </button>
+            <button
+              type="button"
+              className={`${s.draftBtn} ${rating === 'down' ? s.draftBtnOn : ''}`}
+              onClick={() => void rate('down')}
+              aria-label="这篇不可用"
+              title="这篇不可用"
+            >
+              👎
+            </button>
+            <button
+              type="button"
+              className={s.draftBtn}
+              onClick={() => void saveAsFinal()}
+              disabled={finalSaved}
+              title="把这版固定为可发布最终版"
+            >
+              {finalSaved ? '已存最终版' : '保存最终版'}
+            </button>
+          </>
+        )}
       </div>
+      {fbError ? <div className={s.draftError}>{fbError}</div> : null}
       {!isExport && r.tags && r.tags.length > 0 ? (
         <div className={s.draftTags}>
           {r.tags.map((tag) => (
@@ -204,7 +279,7 @@ function DraftCard({ step }: { step: AgentStep }) {
 }
 
 /** 工具轨迹：流式过程中与成稿后共用一套展示，避免两处结构漂移。 */
-function StepsView({ steps }: { steps: readonly AgentStep[] }) {
+function StepsView({ steps, sessionId }: { steps: readonly AgentStep[]; sessionId: string }) {
   if (steps.length === 0) {
     return <p className={s.ansNoTool}>本轮未调用工具，直接作答。</p>;
   }
@@ -237,7 +312,7 @@ function StepsView({ steps }: { steps: readonly AgentStep[] }) {
                 </div>
               ) : null}
               {['draft', 'revised', 'export'].includes(step.result.kind) ? (
-                <DraftCard step={step} />
+                <DraftCard step={step} sessionId={sessionId} />
               ) : null}
             </div>
           );
@@ -433,7 +508,7 @@ export default function Assistant() {
                       </p>
                     )}
                     {t.streamSteps && t.streamSteps.length > 0 ? (
-                      <StepsView steps={t.streamSteps} />
+                      <StepsView steps={t.streamSteps} sessionId={sessionId} />
                     ) : null}
                   </div>
                 ) : t.error ? (
@@ -452,7 +527,7 @@ export default function Assistant() {
                       {cleanAnswer(t.result.answer)}
                     </p>
 
-                    <StepsView steps={t.result.steps} />
+                    <StepsView steps={t.result.steps} sessionId={sessionId} />
 
                     <p className={s.ansAiNote}>
                       由 DeepSeek

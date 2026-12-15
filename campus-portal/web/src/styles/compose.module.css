@@ -379,6 +379,18 @@
   border-color: var(--brand);
   color: var(--brand);
 }
+/* 评价按钮的选中态：👍 或 👎 被点过 */
+.copyBtnOn {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--paper);
+}
+/* 保存最终版/评价失败提示 */
+.finalError {
+  padding: 0 18px 8px;
+  font-size: 11.5px;
+  color: var(--brand);
+}
 
 .article {
   padding: 24px clamp(20px, 4vw, 40px);

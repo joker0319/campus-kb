@@ -784,3 +784,74 @@ export async function getArchiveArticle(file: string): Promise<WechatArticleDeta
   }
   return (await r.json()) as WechatArticleDetail;
 }
+
+// ---------- 成稿反馈与最终版（P3 闭环） ----------
+
+export type FeedbackRating = 'up' | 'down';
+
+export interface FeedbackPayload {
+  readonly rating: FeedbackRating;
+  readonly title?: string;
+  readonly platform?: string;
+  readonly style?: string;
+  readonly mode?: string;
+  readonly sessionId?: string;
+  readonly instruction?: string;
+  readonly note?: string;
+}
+
+/** 对一版成稿点👍/👎：只记录，不影响生成。 */
+export async function postFeedback(
+  payload: FeedbackPayload,
+): Promise<{ id: string; at: string; rating: string }> {
+  const r = await fetch('/api/feedback', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) throw new Error(`反馈提交失败：${r.status}`);
+  return (await r.json()) as { id: string; at: string; rating: string };
+}
+
+export interface SaveFinalPayload {
+  readonly topic: string;
+  readonly title?: string;
+  readonly platform?: string;
+  readonly style?: string;
+  readonly mode?: string;
+  readonly article: ComposeArticle;
+  readonly markdown?: string;
+  readonly plain?: string;
+  readonly sources?: readonly ComposeSource[];
+}
+
+export interface FinalVersion {
+  readonly id: string;
+  readonly at: string;
+  readonly topic: string;
+  readonly title: string;
+  readonly platform: string;
+  readonly style: string;
+  readonly mode: string;
+}
+
+/** 把这一版保存为最终版（可发布版），返回记录。 */
+export async function saveFinal(payload: SaveFinalPayload): Promise<FinalVersion> {
+  const r = await fetch('/api/final', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `保存最终版失败：${r.status}`);
+  }
+  return (await r.json()) as FinalVersion;
+}
+
+/** 列出已保存的最终版（摘要）。 */
+export async function getFinals(): Promise<{ total: number; items: readonly FinalVersion[] }> {
+  const r = await fetch('/api/final');
+  if (!r.ok) throw new Error(`最终版列表失败：${r.status}`);
+  return (await r.json()) as { total: number; items: readonly FinalVersion[] };
+}

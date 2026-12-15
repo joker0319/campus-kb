@@ -507,4 +507,85 @@ describe('助手页 Agent 模式', () => {
     await waitFor(() => expect(screen.getByText(/九月科研进展/)).toBeTruthy());
     expect(screen.getByText(/选题参谋/)).toBeTruthy();
   });
+
+  it('成稿卡片可以评价 👍 并保存最终版', async () => {
+    const user = userEvent.setup();
+    const payload: AgentResult = {
+      answer: '已写好。',
+      steps: [
+        {
+          tool: 'draft_article',
+          args: { topic: '写推文' },
+          result: {
+            kind: 'draft',
+            title: '科研进展新突破',
+            mode: 'grounded',
+            style: { label: '新闻动态' },
+            paragraphCount: 1,
+            sourceCount: 2,
+            review: { total: 0 },
+            markdown: '# 科研进展新突破',
+            article: { title: '科研进展新突破', lead: '', sections: [], imageSuggestions: [] },
+          },
+          callId: 'call_draft_fb',
+        },
+      ],
+      model: 'deepseek-chat',
+      usedTools: ['draft_article'],
+      truncated: false,
+    };
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = urlOf(input);
+        calls.push(url);
+        if (url.includes('/api/agent/stream')) {
+          return Promise.resolve(
+            new Response(agentFrames(payload), {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream' },
+            }),
+          );
+        }
+        if (url.includes('/api/feedback')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ id: 'fb-1', at: 'x', rating: 'up' }), { status: 200 }),
+          );
+        }
+        if (url.includes('/api/final')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'fin-1',
+                at: 'x',
+                topic: '',
+                title: '科研进展新突破',
+                platform: 'wechat',
+                style: 'auto',
+                mode: '',
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+    );
+    await user.type(screen.getByLabelText('助手输入框'), '写一篇科研进展推文');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByText('科研进展新突破')).toBeTruthy());
+    await user.click(screen.getByRole('button', { name: '这篇可用' }));
+    await waitFor(() => expect(calls.some((u) => u.includes('/api/feedback'))).toBe(true));
+
+    await user.click(screen.getByRole('button', { name: '保存最终版' }));
+    await waitFor(() => expect(screen.getByText('已存最终版')).toBeTruthy());
+    expect(calls.some((u) => u.includes('/api/final'))).toBe(true);
+  });
 });

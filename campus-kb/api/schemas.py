@@ -271,3 +271,69 @@ class ArchiveArticleResponse(BaseModel):
     file: str
     text: str
     truncated: bool = False
+
+
+class FeedbackRequest(BaseModel):
+    """成稿反馈：对某一版稿件点👍/👎。"""
+
+    rating: str = Field(description="up=👍 可用 / down=👎 不可用")
+    title: str = Field(default="", max_length=200, description="稿件标题")
+    platform: str = Field(default="", max_length=20, description="wechat / xhs")
+    style: str = Field(default="", max_length=40, description="文体 id")
+    mode: str = Field(default="", max_length=20, description="grounded / general")
+    sessionId: str = Field(default="", max_length=64, description="所属会话")
+    instruction: str = Field(default="", max_length=200, description="若有，说明这条反馈针对的修改指令")
+    note: str = Field(default="", max_length=500, description="可选：为什么好/不好")
+
+
+class FeedbackResponse(BaseModel):
+    """反馈落盘结果。"""
+
+    id: str
+    at: str
+    rating: str
+
+
+class FeedbackSummary(BaseModel):
+    total: int
+    up: int
+    down: int
+    upRate: float
+    byPlatform: dict
+    byMode: dict
+
+
+class SaveFinalRequest(BaseModel):
+    """把某一版成稿保存为最终版（可发布版）。"""
+
+    topic: str = Field(default="", max_length=400)
+    title: str = Field(default="", max_length=200)
+    platform: str = Field(default="wechat", max_length=20)
+    style: str = Field(default="auto", max_length=40)
+    mode: str = Field(default="", max_length=20)
+    article: dict = Field(description="成稿结构 title/lead/sections/imageSuggestions")
+    markdown: str = Field(default="")
+    plain: str = Field(default="")
+    sources: list[ComposeSource] = Field(default_factory=list)
+
+
+class FinalVersion(BaseModel):
+    id: str
+    at: str
+    topic: str = ""
+    title: str = ""
+    platform: str = ""
+    style: str = ""
+    mode: str = ""
+
+
+class FinalListResponse(BaseModel):
+    total: int
+    items: list[FinalVersion]
+
+
+class FinalDetail(FinalVersion):
+    article: dict
+    markdown: str = ""
+    plain: str = ""
+    sources: list[ComposeSource] = Field(default_factory=list)
