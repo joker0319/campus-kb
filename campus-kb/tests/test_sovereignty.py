@@ -30,14 +30,23 @@ class TestRequireContext:
     @pytest.mark.parametrize(
         "text",
         [
-            "港澳台及国际生同期入学",
-            "港澳台学生28人、国际新生6人",
             "港澳台和国际媒体均有报道",
             "面向港澳台招生",
         ],
     )
     def test_bare_mention_flagged(self, text):
         assert len(hits("SOEV-003", text)) == 1, text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "港澳台及国际生同期入学",
+            "港澳台学生28人、国际新生6人",
+        ],
+    )
+    def test_official_wording_exempt(self, text):
+        """官方推文原话就这么写；规则不改写官方称呼（2026-12-15 用户裁决 A）。"""
+        assert hits("SOEV-003", text) == [], text
 
     @pytest.mark.parametrize(
         "text",
@@ -63,8 +72,8 @@ class TestRequireContext:
         assert hits("SOEV-003", text) == [], text
 
     def test_exempt_does_not_leak_to_neighbors(self):
-        """豁免只覆盖命中区间，同句其他裸写仍要报。"""
-        text = "港澳台侨联招录取6人，港澳台学生28人"
+        """豁免只覆盖命中区间：同句里另一个没豁免的裸写仍要报。"""
+        text = "港澳台侨联招录取6人，港澳台和国际媒体均有报道"
         found = hits("SOEV-003", text)
         assert len(found) == 1
         assert found[0]["hit"] == "港澳台"
@@ -88,3 +97,30 @@ class TestOtherSovereigntyRules:
     def test_formal_document_needs_sovereignty(self):
         assert hits("SOEV-004", "香港、澳门、台湾地区学生") != []
         assert hits("SOEV-004", "中国香港、中国澳门和中国台湾地区学生") == []
+
+
+class TestNamingFirstMention:
+    """NAME-001：全文首次出现校名须用全称。2026-12-15 用户裁决 A —— 标题也算「稿件」，
+    标题里用简称就是首处违规，所以这条规则保持严格。"""
+
+    def _hit(self, text: str) -> list[dict]:
+        rules = json.loads(
+            (Path(checker.ROOT) / "rules" / "naming.json").read_text(encoding="utf-8")
+        )["rules"]
+        rule = next(r for r in rules if r["id"] == "NAME-001")
+        return checker.HANDLERS[rule["type"]](rule, text)
+
+    def test_title_alias_first_flagged(self) -> None:
+        """标题在前、正文全称：按全文首次判，标题简称要报。"""
+        text = "第十一届会议在港城大（东莞）召开\n2026年11月6日，会议在香港城市大学（东莞）召开。"
+        found = self._hit(text)
+        assert len(found) == 1
+        assert found[0]["hit"] == "港城大（东莞）"
+
+    def test_title_fullname_first_passes(self) -> None:
+        text = "香港城市大学（东莞）举办开放日\n开放日在校园举行。"
+        assert self._hit(text) == []
+
+    def test_alias_after_fullname_passes(self) -> None:
+        text = "香港城市大学（东莞）举办开放日，港城莞师生踊跃参与。"
+        assert self._hit(text) == []

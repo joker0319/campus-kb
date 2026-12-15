@@ -485,4 +485,6 @@ class TestSovereigntyExclude:
         assert re.search(excl, "港澳台联招考试"), "豁免应覆盖「港澳台联招」"
         assert re.search(excl, "港澳台侨联招"), "豁免应覆盖「港澳台侨联招」"
         assert re.search(excl, "港澳台办"), "豁免应覆盖「港澳台办」"
-        assert not re.search(excl, "港澳台学生"), "普通表述不应被豁免"
+        assert re.search(excl, "港澳台学生28人"), "官方写法「港澳台学生」应豁免"
+        assert re.search(excl, "港澳台及国际生同期入学"), "官方写法「港澳台及国际生」应豁免"
+        assert not re.search(excl, "港澳台和国际媒体"), "其它裸写不应被豁免"
