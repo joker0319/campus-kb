@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 后端测试（pytest）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: campus-kb
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: campus-kb/uv.lock
+
+      - name: 安装依赖
+        run: uv sync --frozen
+
+      - name: 运行测试
+        env:
+          # 单测不调用真实模型：默认关掉本地 embedding，也不需要 DEEPSEEK_API_KEY。
+          # 需要稠密路的用例自带假模型夹具，不依赖网络与密钥。
+          CAMPUS_EMBEDDING: "off"
+          DEEPSEEK_API_KEY: ""
+        run: uv run pytest -q
+
+  frontend:
+    name: 前端类型检查与测试
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: campus-portal/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: campus-portal/web/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      - name: 构建检查
+        run: npm run build
+
+      - name: 单元测试
+        run: npm run test

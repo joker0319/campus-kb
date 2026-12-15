@@ -75,6 +75,17 @@
 
 ## 4. 快速开始
 
+### 4.0 CI 门禁
+
+`.github/workflows/ci.yml` 在每次 push / PR 到 `main` 时自动跑两条流水线，不依赖任何密钥：
+
+| Job | 内容 |
+|---|---|
+| backend | `uv sync --frozen` → `uv run pytest -q`（`CAMPUS_EMBEDDING=off`、`DEEPSEEK_API_KEY=""`，单测不调真实模型） |
+| frontend | `npm ci` → `npm run typecheck` → `npm run build` → `npm run test` |
+
+注意 `npm run lint` **未纳入** CI：存量 15 个 lint error（`Archive.tsx` 的 setState in effect、`Assistant.tsx` 的 ref in render 等）是历史问题，纳入会直接让流水线失败，待单独清理后再加。
+
 ### 4.1 规则引擎 / 后端
 
 ```bash
