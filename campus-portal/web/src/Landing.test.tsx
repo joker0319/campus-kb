@@ -43,6 +43,7 @@ describe('首页', () => {
     window.location.hash = '#/desk';
     await new Promise((r) => setTimeout(r, 0)); // hashchange 是异步事件
     expect(screen.getByLabelText('判定依据')).toBeTruthy();
-    expect(screen.getByRole('link', { name: '返回首页' })).toBeTruthy();
+    // 侧栏化后，校稿台不再有自己的顶栏；返回首页在侧栏功能导航里（→ 首页）
+    expect(screen.getByRole('link', { name: '← 首页' })).toBeTruthy();
   });
 });

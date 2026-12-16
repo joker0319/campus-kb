@@ -1,0 +1,615 @@
+/* 写文章页（对话版）：左侧草稿栏 + 右侧消息流 */
+
+.page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px clamp(20px, 5vw, 48px);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: var(--glass);
+  backdrop-filter: blur(12px);
+}
+.back {
+  font-size: 13px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.back:hover {
+  color: var(--brand);
+}
+.barName {
+  font-size: 14px;
+  font-weight: 700;
+}
+.barTag {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-4);
+}
+
+.body {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  overflow-y: auto;
+}
+.thread {
+  width: 100%;
+  max-width: 760px;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(24px, 4vh, 40px) clamp(20px, 5vw, 48px) 32px;
+}
+
+/* 首屏：大字 + 平台 + 示例 */
+.intro {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* 墨点 + 标题 + 平台 + 示例整体上提：底部留更多空间，视觉重心不再贴底 */
+  justify-content: flex-end;
+  text-align: center;
+  padding: 0 0 96px;
+}
+.title {
+  font-size: clamp(24px, 3.6vw, 34px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0 0 18px;
+}
+.platformRow {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.chip {
+  font-size: 12.5px;
+  padding: 7px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background 140ms ease;
+}
+.chip:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.chipOn {
+  border-color: var(--brand);
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-weight: 700;
+}
+.suggestList {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 620px;
+}
+.suggest {
+  font-size: 13px;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sunk) 88%, var(--surface));
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background 140ms ease;
+}
+.suggest:hover {
+  background: var(--surface);
+  color: var(--brand);
+  box-shadow: 0 0 0 1px var(--line);
+}
+
+/* 回合 */
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 28px;
+}
+.userBubble {
+  align-self: flex-end;
+  max-width: 76%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 11px 16px;
+  border-radius: 16px 16px 5px 16px;
+  background: color-mix(in srgb, var(--brand-tint) 180%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--brand) 22%, transparent);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.userMeta {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--brand);
+  opacity: 0.75;
+}
+.botMsg {
+  align-self: flex-start;
+  width: 100%;
+}
+.thinking {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.stepChip {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--sunk);
+  color: var(--ink-2);
+}
+.replyHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.replyBadge {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-weight: 700;
+}
+.replyMeta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.warnMeta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--warn);
+}
+.articleTitle {
+  font-family: var(--serif);
+  font-size: clamp(20px, 2.8vw, 26px);
+  line-height: 1.3;
+  margin: 0 0 10px;
+}
+.lead {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.8;
+  margin: 0 0 18px;
+}
+.sec {
+  margin-bottom: 18px;
+}
+.secHeading {
+  font-family: var(--serif);
+  font-size: 17px;
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line-2);
+}
+.para {
+  font-size: 14px;
+  line-height: 1.9;
+  color: var(--ink);
+  margin: 0 0 10px;
+}
+.cite {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--brand);
+  margin-left: 3px;
+}
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 14px;
+}
+.tag {
+  font-size: 11.5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  color: var(--brand);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+}
+.actBtn {
+  font-size: 12px;
+  line-height: 1;
+  padding: 7px 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+.actBtn:hover:not(:disabled) {
+  background: var(--sunk);
+  color: var(--ink);
+}
+.actBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.actOn {
+  background: var(--brand-tint);
+  color: var(--brand);
+}
+.errorText {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--err);
+}
+
+/* 底部输入 */
+.composerWrap {
+  position: relative;
+  z-index: 1;
+  /* 输入区整体上移：底部留出更大空隙，与上方墨点块呼应 */
+  padding: 0 clamp(20px, 5vw, 48px) 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.composer {
+  width: 100%;
+  max-width: 680px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 16px 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--ink) 6%, transparent),
+    0 12px 32px -12px color-mix(in srgb, var(--ink) 22%, transparent);
+  transition: border-color 160ms var(--ease);
+}
+.composer:focus-within {
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+.input {
+  width: 100%;
+  min-height: 62px;
+  resize: none;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.65;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  outline: none;
+  font-family: var(--sans);
+}
+.input::placeholder {
+  color: var(--ink-4);
+}
+.composerBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hint {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+.spacer {
+  flex: 1;
+}
+.send {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--paper);
+  cursor: pointer;
+  transition:
+    background 160ms var(--ease),
+    opacity 160ms var(--ease);
+}
+.send:hover:not(:disabled) {
+  background: var(--brand);
+}
+.send:disabled {
+  opacity: 0.2;
+  cursor: not-allowed;
+}
+
+/* 成稿折叠：折叠态只留标题 + 导语，下方一条展开条；展开后底部给收起条 */
+.expandBar,
+.collapseBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 10px 0 12px;
+  padding: 10px 14px;
+  border: 1px dashed color-mix(in srgb, var(--line) 90%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sunk) 60%, transparent);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-family: var(--sans);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background 140ms ease;
+}
+.expandBar:hover {
+  border-style: solid;
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--surface);
+}
+.expandMeta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+  margin-left: auto;
+}
+.expandArrow {
+  font-size: 11px;
+  color: var(--ink-4);
+}
+.collapseBar {
+  justify-content: center;
+  margin: 6px 0 12px;
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--line) 55%, transparent);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  padding: 7px 12px;
+}
+.collapseBar:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+
+/* 首屏上方的墨点助手：小尺寸 + 柔光底，带呼吸 / 眨眼 / 光标一闪，填补顶部留白 */
+.avatar {
+  width: 148px;
+  height: 148px;
+  margin: -18px auto 6px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 40% 35%,
+    color-mix(in srgb, var(--surface) 90%, transparent),
+    color-mix(in srgb, var(--sunk) 55%, transparent) 70%
+  );
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--line) 55%, transparent),
+    0 18px 36px -22px color-mix(in srgb, var(--ink) 35%, transparent);
+  animation: avatarFloat 5.5s ease-in-out infinite;
+}
+@keyframes avatarFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+.petBreathe {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: petBreathe 3.8s ease-in-out infinite;
+}
+@keyframes petBreathe {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.03, 0.97);
+  }
+}
+.petEyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: petBlink 4.8s var(--ease) infinite;
+}
+@keyframes petBlink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  94% {
+    transform: scaleY(0.08);
+  }
+}
+/* 问号缓慢呼吸一下，像助手在等你开口，不是死图 */
+.blink {
+  display: inline-block;
+  animation: qPulse 2.6s ease-in-out infinite;
+}
+@keyframes qPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.45;
+    transform: translateY(-2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatar,
+  .petBreathe,
+  .petEyes,
+  .blink {
+    animation: none;
+  }
+}
+
+/* 聚焦彩蛋：输入框获得焦点时，墨点眼睛亮起眼神光，瞳孔轻微放大 */
+.eyeWhite {
+  transition: fill 220ms var(--ease);
+}
+.pupil {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 220ms var(--ease);
+}
+.spark {
+  fill: var(--brand);
+  opacity: 0;
+  transition: opacity 220ms var(--ease);
+}
+.composer[data-focus='true'] ~ .avatar .eyeWhite {
+  fill: #fff;
+}
+.page[data-focus='true'] .pupil {
+  transform: scale(1.16);
+}
+.page[data-focus='true'] .spark {
+  opacity: 1;
+}
+.page[data-focus='true'] .avatar {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--brand) 45%, var(--line)),
+    0 22px 40px -22px color-mix(in srgb, var(--brand) 40%, transparent);
+}
+.page[data-focus='true'] .blink {
+  opacity: 1;
+  animation: none;
+}
+
+/* 改稿回合：气泡用品牌浅底色与「修改」标签区分于原始选题 */
+.reviseBubble {
+  background: color-mix(in srgb, var(--brand-tint) 220%, var(--surface));
+  border-color: color-mix(in srgb, var(--brand) 34%, transparent);
+  align-items: center;
+}
+.reviseTag {
+  flex: none;
+  font-size: 10px;
+  font-family: var(--mono);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #fff;
+  letter-spacing: 0.04em;
+}
+
+/* 统一成稿回复卡（ComposeReply）：与写文章页回复同款，助手页的成稿工具也用它 */
+.replyCard {
+  margin-top: 12px;
+  padding: 16px 18px 14px;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+/* 顶栏次要操作（内容助手「新对话」）：与写文章页同款顶栏里的一个浅底胶囊 */
+.newChat {
+  margin-left: 12px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.newChat:hover:not(:disabled) {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+.newChat:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 操作条主按钮：导入校稿台 */
+.actPrimary {
+  font-size: 12.5px;
+  line-height: 1;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  cursor: pointer;
+  font-family: var(--sans);
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    transform 140ms var(--ease);
+}
+.actPrimary:hover {
+  background: var(--brand);
+  border-color: var(--brand);
+  transform: translateY(-1px);
+}

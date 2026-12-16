@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { CaseStage } from '../components/CaseStage';
 import { PetMascot } from '../components/PetMascot';
+import { loadSession, logout } from '../lib/auth';
 import s from '../styles/landing.module.css';
 
 const D = (v: string) => ({ '--d': v }) as CSSProperties;
@@ -10,6 +11,12 @@ export default function Landing() {
   /* 入场编排只演一次：结束后摘掉运行态标记，DOM 回到纯静态样式 */
   const [run] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [on, setOn] = useState(run);
+  const [user, setUser] = useState<string | null>(() => loadSession()?.email ?? null);
+
+  const signOut = async () => {
+    await logout();
+    setUser(null);
+  };
 
   useEffect(() => {
     if (!run) return;
@@ -36,6 +43,18 @@ export default function Landing() {
           <a href="#/assistant">内容助手</a>
           <a href="#/archive">往期推文</a>
           <a href="#/desk">校稿台</a>
+          {user ? (
+            <span className={s.account} aria-label="当前账号">
+              <span className={s.accountMail}>{user}</span>
+              <button type="button" className={s.signOut} onClick={() => void signOut()}>
+                退出
+              </button>
+            </span>
+          ) : (
+            <a href="#/login" className={s.loginLink}>
+              登录
+            </a>
+          )}
         </nav>
       </header>
 

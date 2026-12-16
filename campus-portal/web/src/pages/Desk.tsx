@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RULES } from '../data/content';
 import { buildIssueMap } from '../lib/review';
+import { exportDocx } from '../lib/api';
 import { useReview } from '../hooks/useReview';
 import { useReviewRequest } from '../hooks/useReviewRequest';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { AppBar, MobileTabs, Rail, StatusBar } from '../components/Shell';
+import { MobileTabs, StatusBar } from '../components/Shell';
+import { AppRail } from '../components/AppRail';
+import { loadDrafts, persistDrafts, type Draft } from '../lib/drafts';
+import shell from '../styles/railShell.module.css';
 import { SoftBackdrop } from '../components/SoftBackdrop';
-import { CorpusSearch } from '../components/CorpusSearch';
 import { SubmitDialog } from '../components/SubmitDialog';
 import { DocumentPane } from '../components/DocumentPane';
 import { IssueList } from '../components/IssueList';
@@ -19,7 +22,7 @@ const RULE_MAP = new Map(RULES.map((r) => [r.id, r]));
 
 /** 校稿台三栏工作台：沿用首页的柔和氛围层与圆角语汇，布局仍是满屏 grid */
 export default function Desk() {
-  const { phase, sourceKind, displayName, draft, report, reportName, submit, submitFile, retry } =
+  const { phase, sourceKind, displayName, draft, content, submit, submitFile, retry } =
     useReviewRequest();
   const issues = phase.kind === 'ready' ? phase.result.issues : NO_ISSUES;
   const issueMap = useMemo(() => buildIssueMap(issues), [issues]);
@@ -29,11 +32,17 @@ export default function Desk() {
   const compact = useMediaQuery('(max-width: 900px)');
 
   const [tab, setTab] = useState<'doc' | 'issues' | 'evidence'>('doc');
-  const [libraryOpen, setLibraryOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [exportLabel, setExportLabel] = useState('导出批注');
+  const [exportLabel, setExportLabel] = useState('导出 docx');
+  const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
   const exportTimer = useRef<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const sync = () => setDrafts(loadDrafts());
+    window.addEventListener('campus:drafts-changed', sync);
+    return () => window.removeEventListener('campus:drafts-changed', sync);
+  }, []);
 
   // 一次性入场：动画跑完就摘掉标记，元素回落到默认可见样式
   useEffect(() => {
@@ -76,31 +85,32 @@ export default function Desk() {
     return () => window.removeEventListener('keydown', onKey);
   }, [goStep, select]);
 
-  /** 有 Markdown 报告（docx 上传路径）时真正下载，否则保留占位提示 */
-  const onExport = () => {
-    if (report) {
-      const blob = new Blob([report], { type: 'text/markdown;charset=utf-8' });
+  /** 导出 docx：把当前稿件文本交给后端生成 Word 文件并下载（不再导出批注报告）。 */
+  const onExport = async () => {
+    setExportLabel('导出中…');
+    try {
+      const blob = await exportDocx(content, displayName.replace(/\.[^.]+$/, '') || '稿件');
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${reportName.replace(/\.docx$/i, '') || '稿件'}.md`;
+      a.download = `${displayName.replace(/\.[^.]+$/, '') || '稿件'}.docx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setExportLabel(`已下载 · ${counts.total} 条批注`);
-    } else {
-      setExportLabel(`已生成 · ${counts.total} 条批注`);
+      setExportLabel('已导出 docx');
+    } catch {
+      setExportLabel('导出失败');
     }
     if (exportTimer.current !== null) window.clearTimeout(exportTimer.current);
-    exportTimer.current = window.setTimeout(() => setExportLabel('导出批注'), 1600);
+    exportTimer.current = window.setTimeout(() => setExportLabel('导出 docx'), 1800);
   };
 
   const onPickFile = () => fileRef.current?.click();
 
   const onRerun = () => {
     dispatch({ type: 'reset' });
-    setExportLabel('导出批注');
+    setExportLabel('导出 docx');
     retry();
   };
 
@@ -144,109 +154,143 @@ export default function Desk() {
   const evidencePane = <EvidencePane issue={selected} rule={rule} />;
 
   return (
-    <div className={`${s.app} ${compact ? s.appCompact : ''}`}>
-      <SoftBackdrop />
-      <input
-        ref={fileRef}
-        type="file"
-        className={s.fileInput}
-        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        aria-label="上传 docx 文件"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            dispatch({ type: 'reset' });
-            setExportLabel('导出批注');
-            submitFile(file);
-          }
-          // 允许再次选同一份文件
-          e.target.value = '';
+    <div className={shell.shell}>
+      <AppRail
+        active="desk"
+        drafts={drafts.map((d) => ({
+          id: d.id,
+          topic: d.topic,
+          at: d.at,
+          platform: d.result.platform?.id === 'xhs' ? '小红书' : '公众号',
+        }))}
+        onOpenDraft={(id) => {
+          window.location.hash = `#/compose?draft=${encodeURIComponent(id)}`;
+        }}
+        onRemoveDraft={(id) => {
+          setDrafts(persistDrafts(loadDrafts().filter((d) => d.id !== id)));
         }}
       />
+      <div className={shell.editor}>
+        <div className={`${s.app} ${compact ? s.appCompact : ''}`}>
+          <SoftBackdrop />
+          <input
+            ref={fileRef}
+            type="file"
+            className={s.fileInput}
+            accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            aria-label="上传 docx 文件"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                dispatch({ type: 'reset' });
+                setExportLabel('导出 docx');
+                submitFile(file);
+              }
+              // 允许再次选同一份文件
+              e.target.value = '';
+            }}
+          />
 
-      <AppBar
-        fileName={displayName}
-        onRerun={onRerun}
-        onPaste={() => setPasteOpen(true)}
-        onUpload={onPickFile}
-        onExport={onExport}
-        exportLabel={exportLabel}
-      />
+          {phase.kind === 'loading' ? (
+            <div className={s.notice} role="status">
+              {sourceKind === 'file' ? '正在提取 docx 正文并校验…' : '正在调用校验接口…'}
+            </div>
+          ) : null}
+          {phase.kind === 'error' ? (
+            <div className={`${s.notice} ${s.noticeErr}`} role="alert">
+              校验接口不可用：{phase.message}
+              <button type="button" onClick={retry}>
+                重试
+              </button>
+            </div>
+          ) : null}
 
-      {phase.kind === 'loading' ? (
-        <div className={s.notice} role="status">
-          {sourceKind === 'file' ? '正在提取 docx 正文并校验…' : '正在调用校验接口…'}
-        </div>
-      ) : null}
-      {phase.kind === 'error' ? (
-        <div className={`${s.notice} ${s.noticeErr}`} role="alert">
-          校验接口不可用：{phase.message}
-          <button type="button" onClick={retry}>
-            重试
-          </button>
-        </div>
-      ) : null}
-
-      <div className={wsClass}>
-        <Rail onOpenLibrary={() => setLibraryOpen((v) => !v)} libraryOpen={libraryOpen} />
-        {libraryOpen ? <CorpusSearch onClose={() => setLibraryOpen(false)} /> : null}
-        {compact ? (
-          <>
-            {tab === 'doc' && docPane}
-            {tab === 'issues' && issuePane}
-            {tab === 'evidence' && evidencePane}
-          </>
-        ) : (
-          <>
-            {docPane}
-            {issuePane}
-            {wide ? evidencePane : null}
-          </>
-        )}
-      </div>
-
-      {compact ? (
-        <MobileTabs tab={tab} onChange={setTab} counts={counts} />
-      ) : (
-        <StatusBar
-          counts={counts}
-          rulesInEffect={phase.kind === 'ready' ? phase.result.ruleCount : 0}
-          durationMs={phase.kind === 'ready' ? phase.result.durationMs : 0}
-        />
-      )}
-
-      {/* 中等宽度：依据收成底部抽屉，选中问题即展开 */}
-      {!wide && !compact ? (
-        <div
-          className={`${s.sheetWrap} ${selected ? s.sheetWrapOpen : ''}`}
-          aria-hidden={!selected}
-        >
-          <div className={s.sheetHandle}>
-            <span className={s.grab} />
-            <span>判定依据</span>
-            {rule ? (
-              <span style={{ color: 'var(--ink-2)' }}>
-                · {rule.id} {rule.name}
-              </span>
-            ) : null}
-            <button type="button" onClick={() => select(null)}>
-              收起
+          {/* 校稿台工具条：原顶栏的操作按钮收进来，去掉返回首页/账号（这些在侧栏） */}
+          <div className={s.toolbar}>
+            <div className={s.docChip}>
+              <span className={s.ftype}>DOC</span>
+              <b>{displayName}</b>
+              <span>待审</span>
+            </div>
+            <div className={s.toolbarSpacer} />
+            <button className={s.btn} onClick={() => setPasteOpen(true)} type="button">
+              粘贴稿件
+            </button>
+            <button className={s.btn} onClick={onPickFile} type="button">
+              上传 docx
+            </button>
+            <button className={s.btn} onClick={onRerun} type="button">
+              重新校验
+            </button>
+            <button
+              className={`${s.btn} ${s.btnPrimary}`}
+              onClick={() => void onExport()}
+              type="button"
+            >
+              {exportLabel}
             </button>
           </div>
-          <EvidencePane issue={selected} rule={rule} headless />
-        </div>
-      ) : null}
 
-      {pasteOpen ? (
-        <SubmitDialog
-          onClose={() => setPasteOpen(false)}
-          onSubmit={(text) => {
-            dispatch({ type: 'reset' });
-            submit(text);
-            setPasteOpen(false);
-          }}
-        />
-      ) : null}
+          <div className={wsClass}>
+            {compact ? (
+              <>
+                {tab === 'doc' && docPane}
+                {tab === 'issues' && issuePane}
+                {tab === 'evidence' && evidencePane}
+              </>
+            ) : (
+              <>
+                {docPane}
+                {issuePane}
+                {wide ? evidencePane : null}
+              </>
+            )}
+          </div>
+
+          {compact ? (
+            <MobileTabs tab={tab} onChange={setTab} counts={counts} />
+          ) : (
+            <StatusBar
+              counts={counts}
+              rulesInEffect={phase.kind === 'ready' ? phase.result.ruleCount : 0}
+              durationMs={phase.kind === 'ready' ? phase.result.durationMs : 0}
+            />
+          )}
+
+          {/* 中等宽度：依据收成底部抽屉，选中问题即展开 */}
+          {!wide && !compact ? (
+            <div
+              className={`${s.sheetWrap} ${selected ? s.sheetWrapOpen : ''}`}
+              aria-hidden={!selected}
+            >
+              <div className={s.sheetHandle}>
+                <span className={s.grab} />
+                <span>判定依据</span>
+                {rule ? (
+                  <span style={{ color: 'var(--ink-2)' }}>
+                    · {rule.id} {rule.name}
+                  </span>
+                ) : null}
+                <button type="button" onClick={() => select(null)}>
+                  收起
+                </button>
+              </div>
+              <EvidencePane issue={selected} rule={rule} headless />
+            </div>
+          ) : null}
+
+          {pasteOpen ? (
+            <SubmitDialog
+              onClose={() => setPasteOpen(false)}
+              onSubmit={(text) => {
+                dispatch({ type: 'reset' });
+                submit(text);
+                setPasteOpen(false);
+              }}
+            />
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

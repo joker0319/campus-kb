@@ -38,6 +38,25 @@ def extract_text(data: bytes) -> str:
     return text
 
 
+def build_docx(text: str, title: str = "") -> bytes:
+    """把纯文本稿件导出为 docx：空行保留为段落，首行如果像标题则加粗。
+
+    校稿台「导出 docx」用：用户拿到的是可继续编辑的 Word 稿件，
+    不需要额外装前端依赖，python-docx 已在后端依赖里。
+    """
+    doc = Document()
+    if title.strip():
+        doc.add_heading(title.strip(), level=1)
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        if line.strip():
+            doc.add_paragraph(line.rstrip())
+        else:
+            doc.add_paragraph("")
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 def build_report(filename: str, findings: list[dict], rule_count: int) -> str:
     """生成 Markdown 报告，复用引擎已有的 to_markdown（含规范来源清单）。"""
     return checker.to_markdown(Path(filename), findings, rule_count)

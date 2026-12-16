@@ -1,15 +1,16 @@
 /** 逐字回放已收到的文本。
  *
  * 模型返回的 chunk 大小不均（有时几个字，有时几十字），直接按 chunk 刷新会
- * 「一堆一堆」地跳，看起来像卡顿。这里把已收到的文本按帧推进：平时 1–2 字/帧，
- * 积压多时自动加速，既保住逐字的观感，又不会让显示明显落后于实际生成。
+ * 「一堆一堆」地跳，看起来像卡顿。这里把已收到的文本按「帧」推进：
+ * 按字数分片，一片 ≈ 一帧，且限制最快「一秒两三行」的阅读速度（默认 24 字/秒，
+ * 约两三行），让流式输出看起来是从容地打出来，而不是瞬间刷屏。
  *
  * 用法：
  *   const typer = createTypewriter((shown) => setText(shown));
  *   onDelta: (chunk) => typer.feed(chunk);   // 收到增量
  *   typer.stop();                            // 结束或中止时停止
  */
-export function createTypewriter(push: (shown: string) => void) {
+export function createTypewriter(push: (shown: string) => void, charsPerSecond = 24) {
   let received = '';
   let shown = 0;
   let handle: number | null = null;
@@ -24,12 +25,15 @@ export function createTypewriter(push: (shown: string) => void) {
     else window.clearTimeout(id);
   };
 
+  // 每帧推进 perFrame 个字符：默认 24 字/秒（≈ 1 字/帧），约两三行阅读量；
+  // 积压较多时按积压的 10% 加速追平，避免明显落后于实际生成
+  const perFrame = Math.max(1, Math.round(charsPerSecond / 60));
   const tick = () => {
     handle = null;
     if (stopped || shown >= received.length) return;
     const pending = received.length - shown;
-    // 积压越多追得越快：正常逐字，一次性来一大段时几帧内追平
-    shown = Math.min(received.length, shown + Math.max(1, Math.floor(pending / 10)));
+    const step = pending > perFrame * 12 ? Math.floor(pending / 10) : perFrame;
+    shown = Math.min(received.length, shown + Math.max(1, step));
     push(received.slice(0, shown));
     if (shown < received.length) handle = schedule(tick);
   };

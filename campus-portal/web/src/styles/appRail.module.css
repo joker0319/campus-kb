@@ -1,0 +1,284 @@
+/* 写文章 / 内容助手 共用左侧栏：功能导航 + 草稿箱 + 底部账号 */
+
+.rail {
+  flex: 0 0 252px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 14px 14px;
+  background: var(--sunk);
+  border-right: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  /* 不设 overflow：草稿箱小方块从侧栏右侧弹出，overflow-y:auto 会把溢出部分裁掉 */
+  overflow: visible;
+  position: relative;
+  z-index: 40;
+}
+
+.brandRow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 6px 16px;
+}
+.brandDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-tint);
+}
+.brandName {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* 功能导航：竖排条目，选中项为浅白底 + 品牌色左边条 */
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 20px;
+}
+.navItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+.navItem:hover {
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  color: var(--ink);
+}
+.navItemOn {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line-2);
+}
+.navItemOn::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--brand);
+}
+
+.draftAnchor {
+  position: relative;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+.draftAnchor .navItem {
+  width: 100%;
+  justify-content: flex-start;
+  cursor: pointer;
+}
+.draftAnchor .count {
+  margin-left: auto;
+}
+
+/* 覆盖层：点空白关闭 */
+.popBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  background: transparent;
+}
+/* 侧栏右侧弹出的小方块：不把列表挤在栏里 */
+.popover {
+  /* fixed 到视口：不受侧栏 overflow / 容器层叠影响，永远浮在最上面 */
+  position: fixed;
+  z-index: 50;
+  width: 280px;
+  max-height: min(520px, calc(100vh - 140px));
+  overflow-y: auto;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent),
+    0 18px 46px -18px color-mix(in srgb, var(--ink) 32%, transparent);
+}
+.popHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  margin-bottom: 10px;
+}
+.popTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.popClose {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.popClose:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+.popList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+.item:hover {
+  background: var(--surface);
+  border-color: var(--line);
+}
+.itemOn {
+  background: var(--surface);
+  border-color: color-mix(in srgb, var(--brand) 35%, var(--line));
+}
+.open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 8px 9px 11px;
+  text-align: left;
+  color: var(--ink);
+  cursor: pointer;
+}
+.topic {
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-4);
+}
+.del {
+  flex: none;
+  margin: 7px 5px 0 0;
+  font-size: 10.5px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  color: var(--ink-4);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 140ms ease,
+    color 140ms ease,
+    background 140ms ease;
+}
+.item:hover .del,
+.del:focus-visible {
+  opacity: 1;
+}
+.del:hover {
+  color: var(--err);
+  background: var(--err-tint);
+}
+
+.foot {
+  margin-top: auto;
+  padding-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--ink-4);
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+.account {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.loginLink {
+  color: var(--brand);
+  text-decoration: none;
+}
+.back {
+  flex: none;
+  color: var(--ink-3);
+  text-decoration: none;
+}
+.back:hover {
+  color: var(--brand);
+}
+
+@media (max-width: 1024px) {
+  .rail {
+    flex: none;
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    padding: 12px clamp(18px, 4vw, 30px);
+    overflow: visible;
+  }
+  .nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+}
+
+.platform {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-3);
+  font-family: var(--sans);
+  font-size: 9.5px;
+}

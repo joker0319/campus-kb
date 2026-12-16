@@ -565,3 +565,53 @@ class _FakeAgentClient:
             return _FakeResponse(self._responder(kwargs["json"]))
         idx = len(self.calls) - 1
         return _FakeResponse(self._responses[min(idx, len(self._responses) - 1)])
+
+
+class TestExportDocx:
+    def test_export_returns_docx_bytes(self) -> None:
+        from io import BytesIO
+
+        from docx import Document
+
+        c = TestClient(app)
+        r = c.post("/api/export/docx", json={"content": "第一段。\n\n第二段。", "title": "科研进展"})
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        assert "attachment" in r.headers["content-disposition"]
+        # 能被 python-docx 读回，且标题/段落都在
+        doc = Document(BytesIO(r.content))
+        texts = "\n".join(p.text for p in doc.paragraphs)
+        assert "科研进展" in texts
+        assert "第一段。" in texts
+        assert "第二段。" in texts
+
+    def test_export_requires_content(self) -> None:
+        c = TestClient(app)
+        assert c.post("/api/export/docx", json={"content": ""}).status_code == 422
+
+
+class TestExportDocx:
+    def test_export_returns_docx_bytes(self) -> None:
+        from io import BytesIO
+
+        from docx import Document
+
+        c = TestClient(app)
+        r = c.post("/api/export/docx", json={"content": "第一段。\n\n第二段。", "title": "科研进展"})
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+        assert "attachment" in r.headers["content-disposition"]
+        # 能被 python-docx 读回，且标题/段落都在
+        doc = Document(BytesIO(r.content))
+        texts = "\n".join(p.text for p in doc.paragraphs)
+        assert "科研进展" in texts
+        assert "第一段。" in texts
+        assert "第二段。" in texts
+
+    def test_export_requires_content(self) -> None:
+        c = TestClient(app)
+        assert c.post("/api/export/docx", json={"content": ""}).status_code == 422

@@ -647,6 +647,96 @@ async def _stream_model_raw(
             await http.aclose()
 
 
+# 纯数字 + 「字」：最容易漏的写法是「…推文52字」「52字」这种直接缀在句尾的形式。
+# 但仍要排除「52 字数」「2025 年」「第三个字」这类非字数语境。
+_WORD_NUM_RE = re.compile(r"(?<![\dA-Za-z])(\d{1,4})\s*(?:个)?字(?![数体样])")
+# 显式请求词 + 数字：如「用 100 个字写」「控制在 300 字以内」「压缩到 80 字」
+_WORD_VERB_RE = re.compile(
+    r"(?:用|按|控制在|限制在|限定在|限制|限定|精简到|精简|压缩到|压缩|缩到|缩成|写到|写成|写)\s*(?:在|到|成)?\s*(\d{1,4})\s*(?:个)?字"
+)
+# 「100 字左右 / 以内」这类量词
+_WORD_RANGE_RE = re.compile(r"(\d{1,4})\s*(?:个)?字\s*(?:以内|内|左右|上下)")
+# 合理篇幅区间：少于 20 字不像是成稿要求，多于 2000 字不截断（视为普通文本）
+_MIN_WORDS = 20
+_MAX_WORDS = 2000
+
+
+def requested_word_limit(text: str) -> int | None:
+    """从选题/改稿指令里识别用户明确的字数要求，如「用 100 个字写」「推文52字」「300字以内」。"""
+    if not text:
+        return None
+    for pattern in (_WORD_VERB_RE, _WORD_RANGE_RE, _WORD_NUM_RE):
+        for m in pattern.finditer(text):
+            raw = next((g for g in m.groups() if g), None)
+            if not raw:
+                continue
+            n = int(raw)
+            if _MIN_WORDS <= n <= _MAX_WORDS:
+                return n
+    return None
+
+
+def _word_count(article: dict) -> int:
+    """正文字数（不含标题/导语/小标题/配图建议）。"""
+    total = 0
+    for sec in article.get("sections") or []:
+        for para in sec.get("paragraphs") or []:
+            total += len((para.get("text") or "").strip())
+    return total
+
+
+def _truncate_at_boundary(text: str, budget: int) -> str:
+    """按句子边界截断到 budget 字以内：优先句末标点，其次逗号，实在没有才硬切。"""
+    if len(text) <= budget:
+        return text
+    head = text[:budget]
+    for marks in ("。！？；!?;", "，、,", " "):
+        cut = max(head.rfind(m) for m in marks)
+        if cut >= budget * 0.5:
+            return head[: cut + 1].rstrip()
+    return head.rstrip()
+
+
+def _fit_word_limit(article: dict, limit: int) -> dict:
+    """成稿超字数时确定性收口：先掐整段，仍超再按句边界截断最后一段。
+
+    模型对「用 100 字写」这类要求只是软遵从，实测经常写成几百字；
+    像 _cap_paragraphs 一样在成稿后做一次确定性兜底，保证不超太多。
+    允许留 20% 余量（100 字 → 最多 120 字）。
+    cites 跟着段落走，截断只动尾句，不新增引用。
+    """
+    budget = int(limit * 1.2)
+    if _word_count(article) <= budget:
+        return article
+
+    # 把段落摊平按顺序保留，超出预算的整段先丢掉（从后往前丢最长的尾巴）
+    paras: list[dict] = [
+        {"text": (p.get("text") or "").strip(), "cites": list(p.get("cites") or [])}
+        for sec in article.get("sections") or []
+        for p in sec.get("paragraphs") or []
+        if (p.get("text") or "").strip()
+    ]
+    if not paras:
+        return article
+    kept: list[dict] = []
+    used = 0
+    for para in paras:
+        if kept and used + len(para["text"]) > budget:
+            break
+        kept.append(para)
+        used += len(para["text"])
+    # 第一段就超预算：按句边界截断它
+    if len(kept) == 1 and used > budget:
+        kept[0]["text"] = _truncate_at_boundary(kept[0]["text"], budget)
+    # 保留原有小节标题：只有第一个有标题的节收所有保留段，结构保持连续
+    heading = next(
+        (sec.get("heading", "") for sec in article.get("sections") or [] if sec.get("heading")),
+        "",
+    )
+    article["sections"] = [{"heading": heading, "paragraphs": kept}]
+    return article
+
+
 def _prepare(
     topic: str,
     rules: list[dict],
@@ -673,6 +763,12 @@ def _prepare(
     meta["sourceCount"] = len(blocks)
     context = build_context(blocks, rule_items)
     subject = "小红书笔记" if plat["id"] == "xhs" else "公众号文章"
+    word_limit = requested_word_limit(topic)
+    word_note = (
+        f"\n【用户字数要求】用户明确要求控制字数：全文正文控制在 {word_limit} 字左右（不得超过 {int(word_limit * 1.2)} 字），此要求优先于上面的篇幅说明。\n"
+        if word_limit
+        else ""
+    )
     return {
         "cfg": cfg,
         "spec": spec,
@@ -686,7 +782,9 @@ def _prepare(
             f"{compose_system_prompt(plat['id'])}\n\n"
             f"{_title_hints(rules)}{styles.style_block(spec)}"
             + (f"\n{xhs_account.prompt_block()}\n" if plat["id"] == "xhs" else "")
+            + word_note
         ),
+        "word_limit": word_limit,
     }
 
 
@@ -741,6 +839,9 @@ def _assemble(
 ) -> dict:
     """模型写完之后的所有确定性收尾：引用核对、发前检查、配图、导出格式。"""
     is_xhs = ctx["platform"]["id"] == "xhs"
+    word_limit = ctx.get("word_limit")
+    if word_limit:
+        article = _fit_word_limit(article, word_limit)
     if is_xhs:
         # 先收口段落与标签，再统计引用、分配配图：否则下发的 paragraphCount
         # 还是合并前的段数，和正文对不上。
@@ -852,10 +953,16 @@ async def revise_article(
         f"【当前草稿】\n{json.dumps(article, ensure_ascii=False, indent=2)}\n\n"
         f"{context}"
     )
+    revise_limit = requested_word_limit(instruction)
     system_prompt = (
         f"{revise_system_prompt(plat['id'])}\n\n"
         f"{_title_hints(rules)}{styles.style_block(spec)}"
         + (f"\n{xhs_account.prompt_block()}\n" if plat["id"] == "xhs" else "")
+        + (
+            f"\n【用户字数要求】用户明确要求把正文压缩到 {revise_limit} 字左右（不得超过 {int(revise_limit * 1.2)} 字），优先于原稿篇幅。\n"
+            if revise_limit
+            else ""
+        )
     )
 
     revised = await _call_model_json(cfg, system_prompt, user_prompt, client)
@@ -870,6 +977,8 @@ async def revise_article(
         revised = _cap_paragraphs(revised, xhs_account.max_paragraphs())
         revised = _cap_paragraphs(revised, xhs_account.max_paragraphs())
 
+    if revise_limit:
+        revised = _fit_word_limit(revised, revise_limit)
     retrieval_mode = MODE_GROUNDED if len(blocks) >= MIN_GROUNDED_BLOCKS else MODE_GENERAL
     cites = check_citations(revised, blocks, retrieval_mode)
     review = review_article(revised, rules)

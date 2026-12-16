@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { DRAFT, DRAFT_TEXT } from '../data/content';
 import { buildDraft } from '../lib/buildDraft';
 import { postReview, reviewFile, type ReviewResult } from '../lib/api';
+import { takeHandoff } from '../lib/reviewHandoff';
 import type { Draft } from '../types';
 
 export type ReviewPhase =
@@ -14,10 +15,13 @@ type Source = { kind: 'text'; text: string } | { kind: 'file'; file: File };
 
 /** 当前送审内容、展示名与校验结果；submit/submitFile 可换稿。 */
 export function useReviewRequest() {
+  // 从写文章页带过来的稿子：只取一次，优先于默认示例稿
+  const [handoff] = useState(() => takeHandoff());
+  const initialText = handoff?.text ?? DRAFT_TEXT;
   const [phase, setPhase] = useState<ReviewPhase>({ kind: 'loading' });
-  const [source, setSource] = useState<Source>({ kind: 'text', text: DRAFT_TEXT });
-  const [content, setContent] = useState(DRAFT_TEXT);
-  const [displayName, setDisplayName] = useState('bad-draft.md');
+  const [source, setSource] = useState<Source>({ kind: 'text', text: initialText });
+  const [content, setContent] = useState(initialText);
+  const [displayName, setDisplayName] = useState(handoff?.name ?? 'bad-draft.md');
   const [draft, setDraft] = useState<Draft>(DRAFT);
   const [report, setReport] = useState<string | null>(null);
   const [reportName, setReportName] = useState('');

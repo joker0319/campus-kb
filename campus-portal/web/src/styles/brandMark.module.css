@@ -1,0 +1,86 @@
+/* 放大的墨点标识：与首页 PetMascot 同一套呼吸 / 眨眼 / 瞳孔跟随 */
+
+.mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  filter: drop-shadow(0 18px 24px rgba(25, 25, 23, 0.14));
+}
+.svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.breathe {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: breathe 3.8s ease-in-out infinite;
+}
+@keyframes breathe {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.022, 0.975);
+  }
+}
+
+.eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: blink 4.8s var(--ease) infinite;
+}
+@keyframes blink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  94% {
+    transform: scaleY(0.08);
+  }
+}
+
+.pupils {
+  transform: translate(var(--gx, 0px), var(--gy, 0px));
+  transition: transform 0.18s ease-out;
+}
+
+.stem {
+  stroke: var(--brand);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  opacity: 0.55;
+}
+.tip {
+  fill: var(--brand);
+}
+.body {
+  fill: var(--ink);
+}
+.eye {
+  fill: var(--surface);
+}
+.pupil {
+  fill: var(--ink);
+}
+.mouth {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  opacity: 0.9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .breathe,
+  .eyes {
+    animation: none;
+  }
+  .pupils {
+    transform: none;
+  }
+}

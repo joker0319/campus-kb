@@ -1,8 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   postFeedback,
   postRevise,
-  streamCompose,
   streamPipeline,
   type ComposeFigure,
   type ComposePlatformId,
@@ -16,6 +15,7 @@ import {
   type FeedbackRating,
 } from '../lib/api';
 import { readPartial } from '../lib/partialArticle';
+import { loadDrafts, MAX_DRAFTS, newDraftId, now, persistDrafts, type Draft } from '../lib/drafts';
 import { createTypewriter } from '../lib/typewriter';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import s from '../styles/compose.module.css';
@@ -62,51 +62,7 @@ const QUICK_EDITS = [
   '语气更温暖',
 ];
 
-const DRAFTS_KEY = 'campus.drafts.v1';
-const MAX_DRAFTS = 5;
 const MAX_VERSIONS = 4;
-
-/** 本地草稿：只留最新一版（含素材），版本对比是会话内的能力。 */
-interface Draft {
-  id: string;
-  at: number;
-  topic: string;
-  result: ComposeResult;
-}
-
-function loadDrafts(): Draft[] {
-  try {
-    const raw = window.localStorage.getItem(DRAFTS_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    return Array.isArray(parsed) ? (parsed as Draft[]).filter((d) => d && d.result) : [];
-  } catch {
-    return [];
-  }
-}
-
-function persistDrafts(list: Draft[]): Draft[] {
-  try {
-    window.localStorage.setItem(DRAFTS_KEY, JSON.stringify(list));
-  } catch {
-    // 存满了也不影响出稿：降级为本次会话内可用
-  }
-  return list;
-}
-
-/** 时间戳只在事件回调里取；包一层，避免被当成渲染期调用。 */
-function now(): number {
-  return Date.now();
-}
-
-function newDraftId(): string {
-  return `d${now()}`;
-}
-
-function timeLabel(at: number): string {
-  const d = new Date(at);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 type State =
   | { kind: 'idle' }
@@ -215,12 +171,40 @@ export default function Compose() {
   const [copied, setCopied] = useState<'md' | 'html' | 'plain' | null>(null);
   const [instruction, setInstruction] = useState('');
   const [revising, setRevising] = useState(false);
-  const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
+  const [, setDrafts] = useState<Draft[]>(loadDrafts);
   // 最终版：当前这一版是否已固化、最近一次错误提示、本次会话的评价
   const [finalSaved, setFinalSaved] = useState(false);
   const [finalError, setFinalError] = useState('');
   const [rating, setRating] = useState<FeedbackRating | null>(null);
-  const [showDrafts, setShowDrafts] = useState(false);
+
+  // 右侧草稿栏点击草稿时派发事件，由编辑器载入该草稿
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const d = (e as CustomEvent<Draft>).detail;
+      if (!d) return;
+      setTopic(d.topic);
+      if (d.result.platform?.id) setPlatform(d.result.platform.id);
+      setInstruction('');
+      setFinalSaved(false);
+      setFinalError('');
+      setRating(null);
+      setState({ kind: 'done', versions: [d.result], index: 0, draftId: d.id });
+    };
+    window.addEventListener('campus:open-draft', onOpen);
+    const onNew = () => {
+      setTopic('');
+      setInstruction('');
+      setFinalSaved(false);
+      setFinalError('');
+      setRating(null);
+      setState({ kind: 'idle' });
+    };
+    window.addEventListener('campus:new-article', onNew);
+    return () => {
+      window.removeEventListener('campus:open-draft', onOpen);
+      window.removeEventListener('campus:new-article', onNew);
+    };
+  }, []);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   const current = state.kind === 'done' ? state.versions[state.index] : null;
@@ -251,52 +235,6 @@ export default function Compose() {
       stageRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
     } catch {
       // 忽略
-    }
-  };
-
-  const generate = async (value: string) => {
-    const clean = value.trim();
-    if (clean.length < 2) return;
-    setState({ kind: 'streaming', raw: '', style: null });
-    setCopied(null);
-    setInstruction('');
-    scrollStageTop();
-    let metaStyle: ComposeStyle | null = null;
-    const typer = createTypewriter((shown) => {
-      setState({ kind: 'streaming', raw: shown, style: metaStyle });
-    });
-
-    try {
-      const result = await streamCompose(
-        clean,
-        style,
-        {
-          onMeta: (meta) => {
-            metaStyle = meta;
-            // 只更新文体，别用完整原文覆盖——否则一帧就把后面没显示的字全吐出来
-            setState((prev) => (prev.kind === 'streaming' ? { ...prev, style: meta } : prev));
-          },
-          onDelta: (text) => typer.feed(text),
-        },
-        platform,
-      );
-      typer.stop();
-      const draftId = newDraftId();
-      setFinalSaved(false);
-      setFinalError('');
-      setRating(null);
-      setState({ kind: 'done', versions: [result], index: 0, draftId });
-      setDrafts((prev) =>
-        persistDrafts(
-          [{ id: draftId, at: now(), topic: clean, result }, ...prev].slice(0, MAX_DRAFTS),
-        ),
-      );
-    } catch (err: unknown) {
-      typer.stop();
-      setState({
-        kind: 'error',
-        message: err instanceof Error ? err.message : '生成失败，请稍后重试',
-      });
     }
   };
 
@@ -349,11 +287,11 @@ export default function Compose() {
       typer.stop();
       const draftId = newDraftId();
       setState({ kind: 'done', versions: [result], index: 0, draftId });
-      setDrafts((prev) =>
-        persistDrafts(
-          [{ id: draftId, at: now(), topic: clean, result }, ...prev].slice(0, MAX_DRAFTS),
-        ),
+      const nextDrafts = persistDrafts(
+        [{ id: draftId, at: now(), topic: clean, result }, ...loadDrafts()].slice(0, MAX_DRAFTS),
       );
+      setDrafts(nextDrafts);
+      window.dispatchEvent(new Event('campus:drafts-changed'));
     } catch (err: unknown) {
       typer.stop();
       setState({
@@ -386,9 +324,11 @@ export default function Compose() {
       setFinalError('');
       setRating(null);
       setState({ kind: 'done', versions, index, draftId: state.draftId });
-      setDrafts((prev) =>
-        prev.map((d) => (d.id === state.draftId ? { ...d, at: now(), result: next } : d)),
+      const nextDrafts = persistDrafts(
+        loadDrafts().map((d) => (d.id === state.draftId ? { ...d, at: now(), result: next } : d)),
       );
+      setDrafts(nextDrafts);
+      window.dispatchEvent(new Event('campus:drafts-changed'));
       setInstruction('');
     } catch (err: unknown) {
       setState({
@@ -398,21 +338,6 @@ export default function Compose() {
     } finally {
       setRevising(false);
     }
-  };
-
-  const openDraft = (d: Draft) => {
-    setTopic(d.topic);
-    setInstruction('');
-    setShowDrafts(false);
-    setFinalSaved(false);
-    setFinalError('');
-    setRating(null);
-    setState({ kind: 'done', versions: [d.result], index: 0, draftId: d.id });
-    window.setTimeout(scrollStageTop, 0);
-  };
-
-  const removeDraft = (id: string) => {
-    setDrafts((prev) => persistDrafts(prev.filter((d) => d.id !== id)));
   };
 
   /** 复制小红书纯文本：标题 + 短段正文 + 话题标签，粘过去就是发布态。 */
@@ -531,15 +456,6 @@ export default function Compose() {
           ← 返回首页
         </a>
         <span className={s.barName}>写文章</span>
-        <button
-          type="button"
-          className={s.draftBtn}
-          onClick={() => setShowDrafts((v) => !v)}
-          aria-expanded={showDrafts}
-          aria-haspopup="dialog"
-        >
-          草稿箱{drafts.length > 0 ? ` · ${drafts.length}` : ''}
-        </button>
         <span className={s.barTag}>RAG 知识库 · Agent 成稿 · 出处可溯</span>
       </header>
 
@@ -555,6 +471,39 @@ export default function Compose() {
                 不满意就直接说怎么改，它会在原稿上改，不重新编素材。
               </p>
             </div>
+
+            {/* 初始态用链路说明填满左栏，输入区固定在底部；展开后链路收起、输入区变窄贴底 */}
+            {!stageVisible && (
+              <section className={s.flow} aria-label="成稿链路">
+                <div className={s.flowHead}>
+                  <span className={s.flowKicker}>HOW IT WORKS</span>
+                  <span className={s.flowTitle}>从一句话到可直发</span>
+                </div>
+                <ol className={s.flowSteps}>
+                  <li className={s.flowStep}>
+                    <span className={s.flowNum}>01</span>
+                    <span className={s.flowName}>检索语料</span>
+                    <span className={s.flowDesc}>
+                      67 篇往期推文与规范档案混合召回，成稿段落都能回溯出处
+                    </span>
+                  </li>
+                  <li className={s.flowStep}>
+                    <span className={s.flowNum}>02</span>
+                    <span className={s.flowName}>Agent 成稿</span>
+                    <span className={s.flowDesc}>
+                      一键串起成稿与发前检查，有问题自动修订一轮，继续改不重编素材
+                    </span>
+                  </li>
+                  <li className={s.flowStep}>
+                    <span className={s.flowNum}>03</span>
+                    <span className={s.flowName}>复制直发</span>
+                    <span className={s.flowDesc}>
+                      内联样式排版、配图占位与发前检查一起给出，直接进公众号编辑器
+                    </span>
+                  </li>
+                </ol>
+              </section>
+            )}
 
             <div className={s.inputCard}>
               <label className={s.label} htmlFor="compose-topic">
@@ -590,39 +539,37 @@ export default function Compose() {
                   </button>
                 ))}
               </div>
-              <textarea
-                id="compose-topic"
-                className={s.input}
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void generatePipeline(topic);
-                }}
-                placeholder={
-                  isXhs
-                    ? '例如：写一篇校园开放日的小红书笔记，语气轻松一点，多写现场感'
-                    : '例如：写一篇介绍学校最新科研进展的推文，突出产学研融合'
-                }
-                aria-label="文章选题输入框"
-              />
-              <div className={s.row}>
+              <div className={s.inputWrap}>
+                <textarea
+                  id="compose-topic"
+                  className={s.input}
+                  value={topic}
+                  onChange={(e) => setTopic(e.target.value)}
+                  onKeyDown={(e) => {
+                    // Enter 直接成稿（含 IME 组合中不触发）；Shift+Enter 换行
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      if (topic.trim().length >= 2 && !busy) void generatePipeline(topic);
+                    }
+                  }}
+                  placeholder={
+                    isXhs
+                      ? '例如：写一篇校园开放日的小红书笔记，语气轻松一点，多写现场感'
+                      : '例如：写一篇介绍学校最新科研进展的推文，突出产学研融合'
+                  }
+                  aria-label="文章选题输入框"
+                />
+                {/* 发送箭头放在输入框内右下角：Enter 或点它都走一键成稿 */}
                 <button
                   type="button"
-                  className={s.generate}
+                  className={s.inputSend}
                   disabled={busy || topic.trim().length < 2}
                   onClick={() => void generatePipeline(topic)}
+                  aria-label="一键成稿"
+                  title="一键成稿（Enter）"
                 >
-                  {busy ? '正在成稿…' : '一键成稿'}
+                  {busy ? '…' : '↑'}
                 </button>
-                <button
-                  type="button"
-                  className={s.generateSec}
-                  disabled={busy || topic.trim().length < 2}
-                  onClick={() => void generate(topic)}
-                >
-                  生成文章
-                </button>
-                <span className={s.hint}>⌘/Ctrl + Enter 一键成稿</span>
               </div>
               <div className={s.suggestRow}>
                 {SUGGESTIONS.map((tip) => (
@@ -641,39 +588,6 @@ export default function Compose() {
                 ))}
               </div>
             </div>
-
-            {/* 初始态用链路说明填满左栏下方，展开后左栏变窄即收起 */}
-            {!stageVisible && (
-              <section className={s.flow} aria-label="成稿链路">
-                <div className={s.flowHead}>
-                  <span className={s.flowKicker}>HOW IT WORKS</span>
-                  <span className={s.flowTitle}>从一句话到可直发</span>
-                </div>
-                <ol className={s.flowSteps}>
-                  <li className={s.flowStep}>
-                    <span className={s.flowNum}>01</span>
-                    <span className={s.flowName}>检索语料</span>
-                    <span className={s.flowDesc}>
-                      67 篇往期推文与规范档案混合召回，成稿段落都能回溯出处
-                    </span>
-                  </li>
-                  <li className={s.flowStep}>
-                    <span className={s.flowNum}>02</span>
-                    <span className={s.flowName}>Agent 成稿</span>
-                    <span className={s.flowDesc}>
-                      一键串起成稿与发前检查，有问题自动修订一轮，继续改不重编素材
-                    </span>
-                  </li>
-                  <li className={s.flowStep}>
-                    <span className={s.flowNum}>03</span>
-                    <span className={s.flowName}>复制直发</span>
-                    <span className={s.flowDesc}>
-                      内联样式排版、配图占位与发前检查一起给出，直接进公众号编辑器
-                    </span>
-                  </li>
-                </ol>
-              </section>
-            )}
           </div>
         </aside>
 
@@ -715,95 +629,42 @@ export default function Compose() {
             )}
 
             {state.kind === 'done' && current && (
-              <div className={s.stageBar}>
-                <span className={s.resultTitle}>
-                  {current.platform?.id === 'xhs' ? '小红书笔记' : '草稿预览'}
-                </span>
-                {/* 平台已由标题表达，这里只留文体，去掉「小红书 + 小红书笔记」的重复 */}
-                <span className={s.metaText}>
-                  {current.style.auto ? `自动 · ${current.style.name}` : current.style.name}
-                </span>
-                {/* 只有需要人动手的才做成彩色胶囊，「一切正常」降为灰字，避免三个标签抢注意力 */}
-                {generalCount > 0 ? (
-                  <span className={`${s.badge} ${s.badgeWarn}`}>
-                    {generalCount} 段通识 · 需核对
+              <>
+                <div className={s.stageBar}>
+                  <span className={s.resultTitle}>
+                    {current.platform?.id === 'xhs' ? '小红书笔记' : '草稿预览'}
                   </span>
-                ) : (
-                  <span className={s.metaText}>全部段落有出处</span>
-                )}
-                {current.citations.invalidCites.length > 0 && (
-                  <span className={`${s.badge} ${s.badgeWarn}`}>
-                    无效引用 {current.citations.invalidCites.length}
-                  </span>
-                )}
-                {current.review.counts.error > 0 ? (
-                  <span className={`${s.badge} ${s.badgeWarn}`}>
-                    规范 {current.review.counts.error} 错
-                  </span>
-                ) : (
-                  <span className={s.metaText}>规范 0 错</span>
-                )}
-                {current.pipeline && current.pipeline.revisions.length > 0 && (
+                  {/* 平台已由标题表达，这里只留文体，去掉「小红书 + 小红书笔记」的重复 */}
                   <span className={s.metaText}>
-                    已自动修订 {current.pipeline.revisions.length} 轮
+                    {current.style.auto ? `自动 · ${current.style.name}` : current.style.name}
                   </span>
-                )}
-                <span className={s.spacer} />
-                <button
-                  type="button"
-                  className={`${s.copyBtn} ${rating === 'up' ? s.copyBtnOn : ''}`}
-                  onClick={() => void rate('up')}
-                  aria-label="这篇可用"
-                  title="这篇可用"
-                >
-                  👍
-                </button>
-                <button
-                  type="button"
-                  className={`${s.copyBtn} ${rating === 'down' ? s.copyBtnOn : ''}`}
-                  onClick={() => void rate('down')}
-                  aria-label="这篇不可用"
-                  title="这篇不可用"
-                >
-                  👎
-                </button>
-                <button
-                  type="button"
-                  className={s.copyBtn}
-                  onClick={() => void saveAsFinal()}
-                  disabled={finalSaved}
-                  title="把这版固定为可发布最终版"
-                >
-                  {finalSaved ? '已存最终版' : '保存最终版'}
-                </button>
-                {current.platform?.id === 'xhs' ? (
-                  <>
-                    <button type="button" className={s.copyBtn} onClick={() => void copyPlain()}>
-                      {copied === 'plain' ? '已复制正文' : '复制正文'}
-                    </button>
-                    <button type="button" className={s.downloadBtn} onClick={downloadPlain}>
-                      下载 .txt
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button type="button" className={s.copyBtn} onClick={() => void copyRichHtml()}>
-                      {copied === 'html' ? '已复制排版' : '复制排版'}
-                    </button>
-                    <button type="button" className={s.copyBtn} onClick={() => void copyMarkdown()}>
-                      {copied === 'md' ? '已复制' : '复制 Markdown'}
-                    </button>
-                    <button type="button" className={s.downloadBtn} onClick={downloadMarkdown}>
-                      下载 .md
-                    </button>
-                  </>
-                )}
-                {finalError ? (
-                  <div className={s.finalError} role="alert">
-                    {finalError}
-                  </div>
-                ) : null}
-              </div>
+                  {/* 只有需要人动手的才做成彩色胶囊，「一切正常」降为灰字，避免三个标签抢注意力 */}
+                  {generalCount > 0 ? (
+                    <span className={`${s.badge} ${s.badgeWarn}`}>
+                      {generalCount} 段通识 · 需核对
+                    </span>
+                  ) : (
+                    <span className={s.metaText}>全部段落有出处</span>
+                  )}
+                  {current.citations.invalidCites.length > 0 && (
+                    <span className={`${s.badge} ${s.badgeWarn}`}>
+                      无效引用 {current.citations.invalidCites.length}
+                    </span>
+                  )}
+                  {current.review.counts.error > 0 ? (
+                    <span className={`${s.badge} ${s.badgeWarn}`}>
+                      规范 {current.review.counts.error} 错
+                    </span>
+                  ) : (
+                    <span className={s.metaText}>规范 0 错</span>
+                  )}
+                  {current.pipeline && current.pipeline.revisions.length > 0 && (
+                    <span className={s.metaText}>
+                      已自动修订 {current.pipeline.revisions.length} 轮
+                    </span>
+                  )}
+                </div>
+              </>
             )}
 
             <div className={s.stageScroll} ref={stageRef}>
@@ -852,6 +713,83 @@ export default function Compose() {
 
                 {state.kind === 'done' && current && (
                   <div className={s.result}>
+                    {/* 评价 / 保存 / 复制 / 下载：收进文章卡片顶部工具条，和状态信息分开 */}
+                    <div className={s.actionBar} role="toolbar" aria-label="文章操作">
+                      <div className={s.actionGroup}>
+                        <button
+                          type="button"
+                          className={`${s.actionBtn} ${rating === 'up' ? s.actionOn : ''}`}
+                          onClick={() => void rate('up')}
+                          aria-label="这篇可用"
+                          title="这篇可用"
+                        >
+                          👍
+                        </button>
+                        <button
+                          type="button"
+                          className={`${s.actionBtn} ${rating === 'down' ? s.actionOn : ''}`}
+                          onClick={() => void rate('down')}
+                          aria-label="这篇不可用"
+                          title="这篇不可用"
+                        >
+                          👎
+                        </button>
+                        <button
+                          type="button"
+                          className={s.actionPrimary}
+                          onClick={() => void saveAsFinal()}
+                          disabled={finalSaved}
+                          title="把这版固定为可发布最终版"
+                        >
+                          {finalSaved ? '已存最终版' : '保存最终版'}
+                        </button>
+                      </div>
+                      <div className={s.actionGroup}>
+                        {current.platform?.id === 'xhs' ? (
+                          <>
+                            <button
+                              type="button"
+                              className={s.actionBtn}
+                              onClick={() => void copyPlain()}
+                            >
+                              {copied === 'plain' ? '已复制正文' : '复制正文'}
+                            </button>
+                            <button type="button" className={s.actionBtn} onClick={downloadPlain}>
+                              下载 .txt
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className={s.actionBtn}
+                              onClick={() => void copyRichHtml()}
+                            >
+                              {copied === 'html' ? '已复制排版' : '复制排版'}
+                            </button>
+                            <button
+                              type="button"
+                              className={s.actionBtn}
+                              onClick={() => void copyMarkdown()}
+                            >
+                              {copied === 'md' ? '已复制' : '复制 Markdown'}
+                            </button>
+                            <button
+                              type="button"
+                              className={s.actionBtn}
+                              onClick={downloadMarkdown}
+                            >
+                              下载 .md
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      {finalError ? (
+                        <div className={s.finalError} role="alert">
+                          {finalError}
+                        </div>
+                      ) : null}
+                    </div>
                     {state.versions.length > 1 && (
                       <div className={s.versionBar}>
                         <span className={s.versionLabel}>版本</span>
@@ -1043,53 +981,6 @@ export default function Compose() {
           </section>
         )}
       </main>
-
-      {/* 草稿箱抽屉：独立成栏覆盖在页面上方，打开时不再挤压左右两栏 */}
-      {showDrafts && (
-        <>
-          <div
-            className={s.draftBackdrop}
-            onClick={() => setShowDrafts(false)}
-            aria-hidden="true"
-          />
-          <aside className={s.draftDrawer} role="dialog" aria-label="草稿箱">
-            <div className={s.draftDrawerHead}>
-              <span className={s.draftDrawerTitle}>本地草稿</span>
-              <span className={s.draftDrawerHint}>保存在这台设备，刷新不丢</span>
-              <button
-                type="button"
-                className={s.draftClose}
-                onClick={() => setShowDrafts(false)}
-                aria-label="关闭草稿箱"
-              >
-                ✕
-              </button>
-            </div>
-            {drafts.length === 0 ? (
-              <p className={s.draftDrawerEmpty}>还没有草稿，先写一篇。</p>
-            ) : (
-              <ul className={s.draftList}>
-                {drafts.map((d) => (
-                  <li className={s.draftItem} key={d.id}>
-                    <button type="button" className={s.draftOpen} onClick={() => openDraft(d)}>
-                      <span className={s.draftTopic}>{d.topic}</span>
-                      <span className={s.draftMeta}>{timeLabel(d.at)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={s.draftDel}
-                      onClick={() => removeDraft(d.id)}
-                      aria-label={`删除草稿 ${d.topic}`}
-                    >
-                      删除
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </aside>
-        </>
-      )}
     </div>
   );
 }

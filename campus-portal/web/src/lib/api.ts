@@ -1,4 +1,5 @@
 import type { Issue, RuleId, Severity } from '../types';
+import { authFetch } from './auth';
 
 /** 后端 POST /api/review 的响应（见 campus-kb/api/schemas.py） */
 interface ApiFinding {
@@ -132,7 +133,7 @@ export async function postChat(
   history: readonly ChatTurn[] = [],
   signal?: AbortSignal,
 ): Promise<ChatResult> {
-  const r = await fetch('/api/chat', {
+  const r = await authFetch('/api/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, history }),
@@ -199,7 +200,7 @@ export async function postAgent(
   history: readonly ChatTurn[] = [],
   signal?: AbortSignal,
 ): Promise<AgentResult> {
-  const r = await fetch('/api/agent', {
+  const r = await authFetch('/api/agent', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, history }),
@@ -236,7 +237,7 @@ type AgentStreamEvent = {
 
 /** 清空服务端对话记忆；前端「新对话」时调用，失败不影响本地开启新会话。 */
 export async function clearAgentMemory(sessionId: string): Promise<void> {
-  const r = await fetch(`/api/agent/memory/${encodeURIComponent(sessionId)}`, {
+  const r = await authFetch(`/api/agent/memory/${encodeURIComponent(sessionId)}`, {
     method: 'DELETE',
   });
   if (!r.ok) throw new Error(`清空会话记忆失败：${r.status}`);
@@ -250,7 +251,7 @@ export async function streamAgent(
   sessionId?: string,
   signal?: AbortSignal,
 ): Promise<AgentResult> {
-  const r = await fetch('/api/agent/stream', {
+  const r = await authFetch('/api/agent/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ message, history, sessionId: sessionId || undefined }),
@@ -455,7 +456,7 @@ export async function postCompose(
   platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
-  const r = await fetch('/api/compose', {
+  const r = await authFetch('/api/compose', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ topic, style, platform }),
@@ -494,7 +495,7 @@ export async function streamCompose(
   platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
-  const r = await fetch('/api/compose/stream', {
+  const r = await authFetch('/api/compose/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ topic, style, platform }),
@@ -585,7 +586,7 @@ export async function streamPipeline(
   platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
-  const r = await fetch('/api/pipeline/stream', {
+  const r = await authFetch('/api/pipeline/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({ topic, style, autoRevise, platform }),
@@ -665,7 +666,7 @@ export async function postRevise(
   payload: RevisePayload,
   signal?: AbortSignal,
 ): Promise<ComposeResult> {
-  const r = await fetch('/api/compose/revise', {
+  const r = await authFetch('/api/compose/revise', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -854,4 +855,18 @@ export async function getFinals(): Promise<{ total: number; items: readonly Fina
   const r = await fetch('/api/final');
   if (!r.ok) throw new Error(`最终版列表失败：${r.status}`);
   return (await r.json()) as { total: number; items: readonly FinalVersion[] };
+}
+
+/** 校稿台「导出 docx」：后端把稿件文本写成 Word，返回 Blob。 */
+export async function exportDocx(content: string, title = ''): Promise<Blob> {
+  const r = await fetch('/api/export/docx', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, title }),
+  });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `导出 docx 失败：${r.status}`);
+  }
+  return r.blob();
 }

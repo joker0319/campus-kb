@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Compose from './Compose';
+import ComposeWrapped from './ComposeWrapped';
 import type { ComposeResult } from '../lib/api';
 
 const RESULT: ComposeResult = {
@@ -116,7 +117,7 @@ function mockByUrl() {
         auto: !requested || requested === 'auto',
       },
     };
-    if (url.includes('/compose/stream')) {
+    if (url.includes('/compose/stream') || url.includes('/pipeline/stream')) {
       const articleJson = JSON.stringify(payload.article);
       const cut = Math.max(1, Math.floor(articleJson.length / 2));
       const frames =
@@ -148,7 +149,7 @@ describe('写文章页', () => {
   it('渲染选题输入与生成按钮', () => {
     render(<Compose />);
     expect(screen.getByLabelText('文章选题输入框')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '生成文章' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '一键成稿' })).toBeTruthy();
   });
 
   it('初始右栏完全收起，只有左侧选题区', () => {
@@ -162,7 +163,7 @@ describe('写文章页', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
     const right = screen.getByRole('region', { name: '文章预览' });
     await waitFor(() => {
@@ -190,7 +191,7 @@ describe('写文章页', () => {
     expect(screen.getByText('从一句话到可直发')).toBeTruthy();
 
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => {
       expect(screen.getByRole('region', { name: '文章预览' })).toBeTruthy();
     });
@@ -199,7 +200,7 @@ describe('写文章页', () => {
 
   it('选题过短时生成按钮禁用', () => {
     render(<Compose />);
-    const button = screen.getByRole<HTMLButtonElement>('button', { name: '生成文章' });
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: '一键成稿' });
     expect(button.disabled).toBe(true);
   });
 
@@ -208,7 +209,7 @@ describe('写文章页', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
     await waitFor(() => {
       expect(screen.getByText('港城莞科研新进展')).toBeTruthy();
@@ -218,10 +219,11 @@ describe('写文章页', () => {
     expect(screen.getByText('配图建议')).toBeTruthy();
     expect(screen.getByText(/全部段落有出处/)).toBeTruthy();
 
-    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/api/compose'));
+    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/pipeline/stream'));
     expect(bodyOf(call?.[1])).toEqual({
       topic: '写一篇科研进展推文',
       style: 'auto',
+      autoRevise: true,
       platform: 'wechat',
     });
   });
@@ -234,7 +236,7 @@ describe('写文章页', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toContain('未配置 DEEPSEEK_API_KEY');
@@ -256,7 +258,7 @@ describe('写文章页 — 改稿与草稿', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     await user.click(screen.getByRole('button', { name: '标题再短一点' }));
@@ -280,7 +282,7 @@ describe('写文章页 — 改稿与草稿', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     await user.click(screen.getByRole('button', { name: '标题再短一点' }));
@@ -290,40 +292,82 @@ describe('写文章页 — 改稿与草稿', () => {
     expect(screen.getByText('港城莞科研新进展')).toBeTruthy();
   });
 
-  it('草稿落本地，重新进页面还能打开', async () => {
+  it('草稿落本地，重新进页面还能从侧栏弹窗打开', async () => {
     mockByUrl();
     const user = userEvent.setup();
-    const first = render(<Compose />);
+    const first = render(<ComposeWrapped />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     first.unmount();
 
-    render(<Compose />);
-    await user.click(screen.getByRole('button', { name: /草稿箱 · 1/ }));
-    const drawer = screen.getByRole('dialog', { name: '草稿箱' });
-    await user.click(within(drawer).getByText('写一篇科研进展推文'));
-    expect(screen.getByText('港城莞科研新进展')).toBeTruthy();
+    render(<ComposeWrapped />);
+    const rail = screen.getByRole('complementary', { name: '功能导航' });
+    await user.click(within(rail).getByRole('button', { name: /草稿箱/ }));
+    const pop = await screen.findByRole('dialog', { name: '草稿箱' });
+    await user.click(within(pop).getByRole('button', { name: /^写一篇科研进展推文/ }));
+    await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
   });
 
-  it('草稿箱是独立抽屉，打开时不压扁左栏；可关闭', async () => {
+  it('点草稿箱里不同的草稿，打开的是各自那一篇', async () => {
+    // 预置两条草稿（不同标题），点到哪条就展示哪条
+    const make = (id: string, title: string, topic: string) => ({
+      id,
+      at: 1700000000000,
+      topic,
+      result: {
+        ...RESULT,
+        topic,
+        article: { ...RESULT.article, title },
+      },
+    });
+    window.localStorage.setItem(
+      'campus.drafts.v1',
+      JSON.stringify([
+        make('d1', '第一篇的标题', '写一篇推文A'),
+        make('d2', '第二篇的标题', '写一篇推文B'),
+      ]),
+    );
     mockByUrl();
     const user = userEvent.setup();
-    render(<Compose />);
+    render(<ComposeWrapped />);
+
+    await user.click(screen.getByRole('button', { name: /草稿箱/ }));
+    const pop = await screen.findByRole('dialog', { name: '草稿箱' });
+    await user.click(within(pop).getByRole('button', { name: /^写一篇推文B/ }));
+    await waitFor(() => expect(screen.getByText('第二篇的标题')).toBeTruthy());
+    expect(screen.queryByText('第一篇的标题')).toBeNull();
+
+    // 再打开另一条：只剩它自己，不叠加
+    await user.click(screen.getByRole('button', { name: /草稿箱/ }));
+    const pop2 = await screen.findByRole('dialog', { name: '草稿箱' });
+    await user.click(within(pop2).getByRole('button', { name: /^写一篇推文A/ }));
+    await waitFor(() => expect(screen.getByText('第一篇的标题')).toBeTruthy());
+    expect(screen.queryByText('第二篇的标题')).toBeNull();
+  });
+
+  it('点击侧栏草稿箱从右侧弹出小方块，生成后列出草稿，可删除', async () => {
+    mockByUrl();
+    const user = userEvent.setup();
+    render(<ComposeWrapped />);
+    const rail = screen.getByRole('complementary', { name: '功能导航' });
+    // 默认不展开：列表藏在弹窗里
+    expect(screen.queryByRole('dialog', { name: '草稿箱' })).toBeNull();
+
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
-    await user.click(screen.getByRole('button', { name: /草稿箱 · 1/ }));
-    expect(screen.getByRole('dialog', { name: '草稿箱' })).toBeTruthy();
-    // 左栏的选题输入框仍在页面上，草稿列表不再挤进左栏
-    expect(
-      within(screen.getByRole('complementary', { name: '选题与设置' })).getByLabelText(
-        '文章选题输入框',
-      ),
-    ).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: '关闭草稿箱' }));
+    await user.click(within(rail).getByRole('button', { name: /草稿箱/ }));
+    const pop = await screen.findByRole('dialog', { name: '草稿箱' });
+    await waitFor(() =>
+      expect(within(pop).getByRole('button', { name: /^写一篇科研进展推文/ })).toBeTruthy(),
+    );
+    expect(within(pop).getByText('公众号')).toBeTruthy();
+    await user.click(within(pop).getByRole('button', { name: /删除草稿/ }));
+    await waitFor(() => expect(within(pop).getByText('还没有草稿，先写一篇。')).toBeTruthy());
+    await user.click(within(pop).getByRole('button', { name: '关闭草稿箱' }));
     expect(screen.queryByRole('dialog', { name: '草稿箱' })).toBeNull();
   });
 });
@@ -343,10 +387,10 @@ describe('写文章页 — 文体模板', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
-    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/api/compose'));
+    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/pipeline/stream'));
     expect(bodyOf(call?.[1])).toMatchObject({ style: 'auto' });
     // auto 判成新闻，结果区要标出「自动 · 新闻动态」
     expect(screen.getByText('自动 · 新闻动态')).toBeTruthy();
@@ -359,10 +403,10 @@ describe('写文章页 — 文体模板', () => {
 
     await user.click(screen.getByRole('button', { name: '喜讯捷报' }));
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇学者入选榜单的推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
-    const gen = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/api/compose'));
+    const gen = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/pipeline/stream'));
     expect(bodyOf(gen?.[1])).toMatchObject({ style: 'celebration' });
 
     await user.click(screen.getByRole('button', { name: '标题再短一点' }));
@@ -387,7 +431,7 @@ describe('写文章页 — 可用配图', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     // 占位块：有图注可读，但页面不加载真实照片（不发起 /api/figure 请求）
@@ -415,7 +459,7 @@ describe('写文章页 — 可用配图', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     expect(screen.getByText('关联度一般，请确认')).toBeTruthy();
@@ -450,7 +494,7 @@ describe('写文章页 — 复制排版', () => {
 
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     await user.click(screen.getByRole('button', { name: '复制排版' }));
@@ -478,7 +522,7 @@ describe('写文章页 — 复制排版', () => {
 
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
     await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
 
     await user.click(screen.getByRole('button', { name: '复制排版' }));
@@ -519,9 +563,9 @@ describe('写文章页 — 流式成稿', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
-    await waitFor(() => expect(screen.getByText('正在成稿')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('一键成稿')).toBeTruthy());
     expect(screen.getByText('正在检索素材、构思结构…')).toBeTruthy();
 
     act(() => {
@@ -557,9 +601,9 @@ describe('写文章页 — 流式成稿', () => {
     const user = userEvent.setup();
     render(<Compose />);
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
-    await waitFor(() => expect(screen.getByText('正在成稿')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('检索语料')).toBeTruthy());
 
     act(() => {
       push(`data: ${JSON.stringify({ type: 'error', message: '模型返回内容不完整，请重试' })}\n\n`);
@@ -680,7 +724,7 @@ const XHS_RESULT: ComposeResult = {
 function mockXhs() {
   const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
     const url = urlOf(input);
-    if (url.includes('/compose/stream')) {
+    if (url.includes('/compose/stream') || url.includes('/pipeline/stream')) {
       const articleJson = JSON.stringify(XHS_RESULT.article);
       const frames =
         `data: ${JSON.stringify({ type: 'meta', style: XHS_RESULT.style, platform: XHS_RESULT.platform })}\n\n` +
@@ -732,11 +776,11 @@ describe('写文章页 — 小红书平台', () => {
 
     await user.click(screen.getByRole('button', { name: '小红书' }));
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇校园开放日笔记');
-    await user.click(screen.getByRole('button', { name: '生成文章' }));
+    await user.click(screen.getByRole('button', { name: '一键成稿' }));
 
     await waitFor(() => expect(screen.getByText('开放日来啦🎉')).toBeTruthy());
 
-    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/compose/stream'));
+    const call = fetchMock.mock.calls.find(([input]) => urlOf(input).includes('/pipeline/stream'));
     expect(bodyOf(call?.[1])).toMatchObject({ platform: 'xhs', style: 'auto' });
 
     // 平台徽标 + 话题标签

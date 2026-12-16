@@ -82,25 +82,105 @@
   overflow: hidden;
   background: transparent;
 }
-/* 顶部草稿栏固定在右栏最上方，不参与文章滚动 */
+/* 顶部草稿栏固定在右栏最上方，不参与文章滚动；作为「一张纸」挂在纸面之上 */
 .stageBar {
   flex: none;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px clamp(18px, 3vw, 40px);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  background: var(--glass);
-  backdrop-filter: blur(12px);
+  width: calc(100% - 2 * clamp(18px, 3vw, 40px));
+  max-width: 780px;
+  margin: 18px auto 0;
+  padding: 12px 20px;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-soft);
   flex-wrap: wrap;
   z-index: 3;
+}
+/* 文章操作条：评价 / 保存 / 复制 / 下载，放在文章卡顶部，不再和状态信息挤成一条 */
+.actionBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px clamp(18px, 3vw, 40px);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  background: transparent;
+  position: relative;
+}
+.actionBar .finalError {
+  position: absolute;
+  left: clamp(18px, 3vw, 40px);
+  bottom: -20px;
+  padding: 0;
+  background: var(--paper);
+}
+.actionGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.actionGroup + .actionGroup {
+  margin-left: auto;
+}
+.actionBtn {
+  font-size: 12px;
+  line-height: 1;
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  font-family: var(--sans);
+  transition:
+    border-color 160ms var(--ease),
+    color 160ms var(--ease),
+    background 160ms var(--ease);
+}
+.actionBtn:hover {
+  background: color-mix(in srgb, var(--sunk) 70%, transparent);
+  color: var(--ink);
+}
+.actionOn {
+  background: var(--brand-tint);
+  color: var(--brand);
+}
+.actionPrimary {
+  font-size: 12px;
+  line-height: 1;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  cursor: pointer;
+  font-family: var(--sans);
+  transition:
+    background 160ms var(--ease),
+    color 160ms var(--ease),
+    opacity 160ms var(--ease);
+}
+.actionPrimary:hover:not(:disabled) {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.actionPrimary:disabled {
+  background: transparent;
+  color: var(--ink-3);
+  border-color: var(--line);
+  cursor: default;
 }
 .stageScroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: clamp(18px, 2.4vw, 30px) clamp(18px, 3vw, 40px) 72px;
+  padding: clamp(16px, 2vw, 24px) clamp(18px, 3vw, 40px) 72px;
 }
 .stageInner {
   max-width: 780px;
@@ -116,11 +196,12 @@
   margin: auto;
   min-height: 0;
   max-height: 100%;
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  border-radius: 18px;
-  padding: clamp(22px, 2.4vw, 32px);
-  box-shadow: 0 18px 48px -36px rgb(31 26 18 / 28%);
+  /* 不再整块铺白：内容直接落在纸色画布上，只保留输入卡与链路卡两层 */
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: clamp(22px, 2.4vw, 32px) 2px;
+  box-shadow: none;
 }
 .workSplit .panel {
   max-width: none;
@@ -128,6 +209,7 @@
   /* 展开态撑满左栏高度：标题与按钮固定，输入区吃掉剩余空间 */
   flex: 1 1 auto;
   min-height: 0;
+  padding: 0 2px;
 }
 
 .head {
@@ -157,16 +239,16 @@
 
 /* 输入区 */
 .inputCard {
-  /* 外层已经是白卡，这里改用纸色分区，避免白上白、边界糊成一片 */
+  /* 卡片用暖灰而非白色：和纸底同族、只深一档，靠色差分层；内部输入框/芯片再用白底提亮 */
+  /* 固定在左栏底部：不随内容伸缩，链路说明占掉上方剩余空间 */
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  background: var(--paper);
+  flex: 0 0 auto;
+  background: color-mix(in srgb, var(--sunk) 92%, var(--line-2));
   border: 1px solid var(--line-2);
   border-radius: var(--r-lg);
-  padding: 20px 22px;
-  margin-bottom: 20px;
+  padding: 18px 20px;
+  margin-top: 20px;
 }
 .label {
   display: block;
@@ -175,86 +257,67 @@
   color: var(--ink-2);
   margin-bottom: 10px;
 }
+/* 输入框包一层定位容器：发送箭头悬浮在其右下角 */
+.inputWrap {
+  position: relative;
+  display: flex;
+}
 .input {
   width: 100%;
-  flex: 1 1 auto;
-  min-height: 88px;
+  min-height: 96px;
   resize: none;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
-  background: var(--paper);
+  background: var(--surface);
   color: var(--ink);
+  transition:
+    border-color 160ms var(--ease),
+    box-shadow 160ms var(--ease);
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.6;
-  padding: 12px 14px;
+  padding: 12px 52px 12px 14px;
   box-sizing: border-box;
 }
+/* 输入框内右下角的圆形发送箭头 */
+.inputSend {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 160ms var(--ease),
+    opacity 160ms var(--ease),
+    transform 160ms var(--ease);
+}
+.inputSend:hover:not(:disabled) {
+  background: var(--brand);
+  transform: translateY(-1px);
+}
+.inputSend:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
 .input:focus {
-  outline: 2px solid var(--brand-tint);
+  outline: none;
   border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-tint);
 }
 .input::placeholder {
   color: var(--ink-4);
 }
 
-.row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 14px;
-  flex-wrap: wrap;
-}
-.generate {
-  background: var(--brand);
-  color: #fff;
-  border: none;
-  border-radius: 12px;
-  padding: 11px 24px;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  font-family: var(--sans);
-  transition:
-    transform 160ms var(--ease),
-    box-shadow 160ms var(--ease);
-}
-.generate:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-lift);
-}
-.generate:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.generateSec {
-  /* 次要入口不再做成和主按钮同尺寸的按钮：两者结果几乎一样，
-     并列只会让人犹豫。降为文字链，功能保留 */
-  background: none;
-  color: var(--ink-2);
-  border: none;
-  padding: 11px 6px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  font-family: var(--sans);
-  text-decoration: underline;
-  text-decoration-color: var(--line);
-  text-underline-offset: 4px;
-  transition: color 160ms var(--ease);
-}
-.generateSec:hover:not(:disabled) {
-  color: var(--brand);
-  text-decoration-color: var(--brand);
-}
-.generateSec:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.hint {
-  font-size: 12px;
-  color: var(--ink-4);
-}
 .suggestRow {
   display: flex;
   gap: 8px;
@@ -303,9 +366,10 @@
   background: var(--surface);
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   border-radius: var(--r-lg);
-  box-shadow: var(--shadow-soft);
+  box-shadow: var(--shadow-lift);
   overflow: hidden;
 }
+/* 状态条悬浮在纸面上，文章卡与它同宽同轴，右侧只剩「一块纸 + 一张卡」两层 */
 .resultTitle {
   font-size: 13px;
   font-weight: 700;
@@ -567,175 +631,6 @@ details[open] .dSummary::before {
   }
 }
 
-/* ---- 草稿箱（右侧抽屉） ----
-   列表单独成栏、覆盖在预览之上：打开时不再把左栏压扁 */
-.draftBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 20;
-  background: rgb(31 26 18 / 28%);
-}
-.draftDrawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 21;
-  width: min(360px, 92vw);
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--line);
-  box-shadow: -18px 0 48px -30px rgb(31 26 18 / 45%);
-}
-.draftDrawerHead {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--line);
-  background: var(--sunk);
-}
-.draftDrawerTitle {
-  font-size: 13px;
-  font-weight: 700;
-}
-.draftDrawerHint {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--ink-4);
-}
-.draftClose {
-  flex: none;
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--ink-3);
-  cursor: pointer;
-  font-family: var(--sans);
-  font-size: 14px;
-  line-height: 1;
-}
-.draftClose:hover {
-  border-color: var(--brand);
-  color: var(--brand);
-}
-.draftList {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.draftDrawerEmpty {
-  margin: 0;
-  padding: 28px 18px;
-  font-size: 13px;
-  color: var(--ink-3);
-}
-.draftBtn {
-  font-size: 12px;
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink-2);
-  cursor: pointer;
-  font-family: var(--sans);
-}
-.draftBtn:hover {
-  border-color: var(--brand);
-  color: var(--brand);
-}
-.drafts {
-  border: 1px solid var(--line);
-  border-radius: var(--r);
-  box-shadow: var(--shadow-soft);
-  background: var(--surface);
-  margin-bottom: 20px;
-  overflow: hidden;
-}
-.draftsHead {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line);
-  background: var(--sunk);
-  font-size: 12px;
-  font-weight: 700;
-}
-.draftsHint {
-  font-weight: 400;
-  font-size: 11px;
-  color: var(--ink-4);
-}
-.draftsEmpty {
-  margin: 0;
-  padding: 16px;
-  font-size: 13px;
-  color: var(--ink-3);
-}
-.draftItem {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-bottom: 1px solid var(--line);
-}
-.draftItem:last-child {
-  border-bottom: 0;
-}
-.draftOpen {
-  flex: 1;
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  padding: 11px 16px;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-  font-family: var(--sans);
-  color: var(--ink);
-  min-width: 0;
-}
-.draftOpen:hover {
-  background: var(--sunk);
-}
-.draftTopic {
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.draftMeta {
-  margin-left: auto;
-  flex: none;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-4);
-}
-.draftDel {
-  flex: none;
-  margin-right: 12px;
-  font-size: 11.5px;
-  padding: 3px 8px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-4);
-  cursor: pointer;
-  font-family: var(--sans);
-}
-.draftDel:hover {
-  border-color: var(--err);
-  color: var(--err);
-}
-
 /* ---- 版本切换 ---- */
 .versionBar {
   display: flex;
@@ -877,6 +772,10 @@ details[open] .dSummary::before {
   color: var(--ink-2);
   cursor: pointer;
   font-family: var(--sans);
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background 140ms ease;
 }
 .styleChip:hover {
   border-color: var(--brand);
@@ -1030,17 +929,18 @@ details[open] .dSummary::before {
   /* 页面成为唯一滚动轴后，草稿栏仍吸在顶部 */
   .stageBar {
     position: sticky;
-    top: 0;
+    top: 8px;
   }
 }
 
 /* 初始态的成稿链路说明：填住左栏下方空白，同时把项目定位讲清楚 */
 .flow {
-  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--surface) 72%, transparent);
-  box-shadow: var(--shadow-soft);
-  padding: 20px 22px 22px;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 2px;
 }
 .flowHead {
   display: flex;

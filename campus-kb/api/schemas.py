@@ -337,3 +337,39 @@ class FinalDetail(FinalVersion):
     markdown: str = ""
     plain: str = ""
     sources: list[ComposeSource] = Field(default_factory=list)
+
+
+# ---------- 登录（邮箱验证码）----------
+
+
+class AuthCodeRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254, description="登录邮箱")
+
+
+class AuthCodeResponse(BaseModel):
+    sent: bool
+    cooldown: int = 60
+    dev_code: str | None = Field(default=None, description="仅开发环境返回，用于本地联调")
+
+
+class AuthVerifyRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    code: str = Field(min_length=4, max_length=8)
+
+
+class AuthSession(BaseModel):
+    email: str
+    token: str
+    expiresAt: int
+    dev: bool = False
+
+
+class AuthMeResponse(BaseModel):
+    email: str
+
+
+class ExportDocxRequest(BaseModel):
+    """校稿台「导出 docx」：把当前稿件文本写成 Word 文件。"""
+
+    content: str = Field(min_length=1, max_length=200_000, description="稿件正文")
+    title: str = Field(default="", max_length=200, description="可选标题，写到文档开头")

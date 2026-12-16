@@ -1,0 +1,205 @@
+import { useEffect, useRef, useState } from 'react';
+import { loadSession } from '../lib/auth';
+import s from '../styles/appRail.module.css';
+
+export type RailTab = 'assistant' | 'compose' | 'desk';
+
+export interface RailDraft {
+  id: string;
+  topic: string;
+  at: number;
+  platform?: string;
+}
+
+/**
+ * 写文章页与内容助手共用的左侧浅色栏：上方是功能导航，下方是草稿箱入口。
+ * 点草稿箱时从侧栏右侧弹出一个小方块（popover）列出草稿，不再把列表挤在栏里。
+ * 其他入口（模板、收藏……）后续往 NAV 里加即可。
+ */
+export function AppRail({
+  active,
+  drafts,
+  activeDraftId,
+  onOpenDraft,
+  onRemoveDraft,
+  onNew,
+}: {
+  active: RailTab;
+  drafts: readonly RailDraft[];
+  activeDraftId?: string;
+  onOpenDraft: (id: string) => void;
+  onRemoveDraft: (id: string) => void;
+  onNew?: () => void;
+}) {
+  const [user, setUser] = useState<string | null>(() => loadSession()?.email ?? null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+
+  // 登录态变化（登录/退出）时刷新底部账号
+  useEffect(() => {
+    const sync = () => setUser(loadSession()?.email ?? null);
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
+
+  // 点开时按按钮位置算出弹窗坐标（fixed 定位），窗口变化时跟着重算
+  useEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const el = btnRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      setPos({ top: Math.max(12, Math.min(r.top, window.innerHeight - 120)), left: r.right + 10 });
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [open]);
+
+  // Esc 关闭小方块
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const nav: readonly { id: RailTab; label: string; href: string }[] = [
+    { id: 'compose', label: '写文章', href: '#/compose' },
+    { id: 'assistant', label: '内容助手', href: '#/assistant' },
+    { id: 'desk', label: '校稿台', href: '#/desk' },
+  ];
+
+  return (
+    <aside className={s.rail} aria-label="功能导航">
+      <div className={s.brandRow}>
+        <span className={s.brandDot} />
+        <span className={s.brandName}>
+          {active === 'compose' ? '写文章' : active === 'desk' ? '校稿台' : '内容助手'}
+        </span>
+      </div>
+
+      <nav className={s.nav} aria-label="功能">
+        {nav.map((item) => (
+          <a
+            key={item.id}
+            href={item.href}
+            className={`${s.navItem} ${active === item.id ? s.navItemOn : ''}`}
+            aria-current={active === item.id ? 'page' : undefined}
+          >
+            {item.label}
+          </a>
+        ))}
+      </nav>
+
+      {/* 草稿箱入口：点开后在侧栏右侧浮出小方块 */}
+      <div className={s.draftAnchor}>
+        <button
+          ref={btnRef}
+          type="button"
+          className={`${s.navItem} ${open ? s.navItemOn : ''}`}
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+        >
+          <span>草稿箱</span>
+          <span className={s.count}>{drafts.length}</span>
+        </button>
+
+        {open && (
+          <>
+            <div className={s.popBackdrop} onClick={() => setOpen(false)} aria-hidden="true" />
+            <div
+              className={s.popover}
+              role="dialog"
+              aria-label="草稿箱"
+              style={pos ? { top: pos.top, left: pos.left } : undefined}
+            >
+              <div className={s.popHead}>
+                <span className={s.popTitle}>草稿箱</span>
+                <span className={s.count}>{drafts.length}</span>
+                <button
+                  type="button"
+                  className={s.popClose}
+                  onClick={() => setOpen(false)}
+                  aria-label="关闭草稿箱"
+                >
+                  ✕
+                </button>
+              </div>
+              {onNew && (
+                <button
+                  type="button"
+                  className={s.newBtn}
+                  onClick={() => {
+                    onNew();
+                    setOpen(false);
+                  }}
+                >
+                  ＋ 新文章
+                </button>
+              )}
+              {drafts.length === 0 ? (
+                <p className={s.empty}>还没有草稿，先写一篇。</p>
+              ) : (
+                <ul className={s.popList}>
+                  {drafts.map((d) => (
+                    <li
+                      key={d.id}
+                      className={`${s.item} ${d.id === activeDraftId ? s.itemOn : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className={s.open}
+                        onClick={() => {
+                          onOpenDraft(d.id);
+                          setOpen(false);
+                        }}
+                        aria-current={d.id === activeDraftId ? 'true' : undefined}
+                      >
+                        <span className={s.topic}>{d.topic}</span>
+                        <span className={s.meta}>
+                          {new Date(d.at).getMonth() + 1}/
+                          {String(new Date(d.at).getDate()).padStart(2, '0')}{' '}
+                          {String(new Date(d.at).getHours()).padStart(2, '0')}:
+                          {String(new Date(d.at).getMinutes()).padStart(2, '0')}
+                          {d.platform && <span className={s.platform}>{d.platform}</span>}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={s.del}
+                        onClick={() => onRemoveDraft(d.id)}
+                        aria-label={`删除草稿 ${d.topic}`}
+                      >
+                        删除
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className={s.foot}>
+        {user ? (
+          <span className={s.account} aria-label="当前账号">
+            {user}
+          </span>
+        ) : (
+          <a className={s.loginLink} href="#/login">
+            登录
+          </a>
+        )}
+        <a className={s.back} href="#/">
+          ← 首页
+        </a>
+      </div>
+    </aside>
+  );
+}

@@ -14,9 +14,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 # checker.py 与 api/ 同级，保证 uvicorn 任意 cwd 启动都能导入
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import checker  # noqa: E402  # sys.path 调整必须在前
 from . import agent  # noqa: E402
 from . import archive  # noqa: E402
+from . import auth  # noqa: E402
 from . import deepseek  # noqa: E402
 from .compose import compose_article, compose_article_stream, revise_article  # noqa: E402
 from . import docx_io  # noqa: E402
@@ -38,11 +39,17 @@ from .schemas import (  # noqa: E402
     AgentResponse,
     ArchiveArticleResponse,
     ArchiveResponse,
+    AuthCodeRequest,
+    AuthCodeResponse,
+    AuthMeResponse,
+    AuthSession,
+    AuthVerifyRequest,
     ChatRequest,
     ChatResponse,
     ComposeRequest,
     ComposeResponse,
     Counts,
+    ExportDocxRequest,
     FeedbackRequest,
     FeedbackResponse,
     FeedbackSummary,
@@ -60,6 +67,10 @@ from .schemas import (  # noqa: E402
     RuleOut,
     RulesResponse,
 )
+
+# 本地没配 CAMPUS_AUTH_SECRET 时，把随机密钥落进 .env：否则每次重启旧登录 token 全失效，
+# 用户正用着就弹「请先登录后再使用」。生产环境由部署注入环境变量，不会触发。
+auth.ensure_secret_persisted()
 
 app = FastAPI(
     title="内容助手 API",
@@ -92,6 +103,26 @@ def get_engine() -> tuple[list[dict], list[str]]:
 EngineDep = Annotated[tuple[list[dict], list[str]], Depends(get_engine)]
 
 
+def _bearer(request: Request) -> str | None:
+    """从 Authorization: Bearer <token> 取 token；缺失或格式不对返回 None。"""
+    raw = request.headers.get("authorization", "")
+    prefix = "bearer "
+    if raw[: len(prefix)].lower() != prefix:
+        return None
+    return raw[len(prefix) :].strip() or None
+
+
+def require_user(request: Request) -> str:
+    """成稿/Agent 接口的登录校验：返回登录邮箱，未登录 401。"""
+    email = auth.token_email(_bearer(request) or "")
+    if not email:
+        raise HTTPException(status_code=401, detail="请先登录后再使用")
+    return email
+
+
+UserDep = Annotated[str, Depends(require_user)]
+
+
 def _source_by_id() -> dict[str, str]:
     """规则 id → 所属规范文件名与章节（rules/*.json 的顶层 source）。"""
     out: dict[str, str] = {}
@@ -105,6 +136,41 @@ def _source_by_id() -> dict[str, str]:
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+# ---------- 登录（邮箱验证码）----------
+
+
+@app.post("/api/auth/code", response_model=AuthCodeResponse)
+def auth_code(req: AuthCodeRequest) -> AuthCodeResponse:
+    """获取邮箱登录验证码。开发环境把验证码放在 dev_code 里回显，便于本地联调。"""
+    try:
+        result = auth.request_code(req.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=429 if "频繁" in str(exc) else 400, detail=str(exc)) from exc
+    return AuthCodeResponse(**result)
+
+
+@app.post("/api/auth/verify", response_model=AuthSession)
+def auth_verify(req: AuthVerifyRequest) -> AuthSession:
+    """校验验证码，签发登录 token。"""
+    try:
+        token, expires_at = auth.verify_code(req.email, req.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return AuthSession(email=req.email.strip().lower(), token=token, expiresAt=expires_at, dev=auth.dev_mode())
+
+
+@app.get("/api/auth/me", response_model=AuthMeResponse)
+def auth_me(user: UserDep) -> AuthMeResponse:
+    """当前登录态；token 无效或过期返回 401。"""
+    return AuthMeResponse(email=user)
+
+
+@app.post("/api/auth/logout")
+def auth_logout() -> dict[str, bool]:
+    """无状态 token：登出由前端丢弃本地 token，这里只给一个成功应答。"""
+    return {"ok": True}
 
 
 @app.get("/api/rules")
@@ -219,8 +285,22 @@ async def review_file(engine: EngineDep, file: UploadFile = File(...)) -> Review
     )
 
 
+@app.post("/api/export/docx")
+def export_docx(req: ExportDocxRequest) -> Response:
+    """把当前稿件导出为 .docx（校稿台「导出 docx」）。返回文件字节流。"""
+    from urllib.parse import quote
+
+    data = docx_io.build_docx(req.content, req.title)
+    name = (req.title.strip() or "稿件")[:60] + ".docx"
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+    )
+
+
 @app.post("/api/chat")
-async def chat(req: ChatRequest, engine: EngineDep) -> ChatResponse:
+async def chat(req: ChatRequest, engine: EngineDep, user: UserDep) -> ChatResponse:
     """AI 问答：检索知识库片段作为上下文，再交给 DeepSeek 解读。
 
     与确定性工具分开：本接口不产出校验结论，规则命中一律以 /api/review 为准。
@@ -246,7 +326,7 @@ def _agent_history(req: AgentRequest) -> list[dict]:
 
 
 @app.post("/api/agent")
-async def agent_chat(req: AgentRequest, engine: EngineDep) -> AgentResponse:
+async def agent_chat(req: AgentRequest, engine: EngineDep, user: UserDep) -> AgentResponse:
     """Agent 助手：模型自选工具，工具在后端确定性执行，结果回灌后生成回答。
 
     工具轨迹（steps）一并返回前端展示；校验类结论以规则引擎输出为准。
@@ -266,7 +346,7 @@ async def agent_chat(req: AgentRequest, engine: EngineDep) -> AgentResponse:
 
 
 @app.post("/api/agent/stream")
-async def agent_stream(req: AgentRequest, engine: EngineDep) -> StreamingResponse:
+async def agent_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
     """助手流式问答（SSE）：工具轨迹与回答增量实时下发。
 
     事件序列：`meta`（模型名）→ 每次工具调用先 `toolstart`、完成再 `step` →
@@ -313,14 +393,14 @@ async def agent_stream(req: AgentRequest, engine: EngineDep) -> StreamingRespons
 
 
 @app.delete("/api/agent/memory/{session_id}")
-async def clear_agent_memory(session_id: str) -> dict[str, bool]:
+async def clear_agent_memory(session_id: str, user: UserDep) -> dict[str, bool]:
     """清空会话记忆，供前端「新对话」调用；非法 id 视为无记录，不报错。"""
     memory.clear(session_id)
     return {"ok": True}
 
 
 @app.post("/api/compose")
-async def compose(req: ComposeRequest, engine: EngineDep) -> ComposeResponse:
+async def compose(req: ComposeRequest, engine: EngineDep, user: UserDep) -> ComposeResponse:
     """文章生成：检索知识库 → DeepSeek 成稿 → 后端校验出处与规范。
 
     模型只用检索到的编号素材写稿；无出处的段落会被标记，不冒充有据。
@@ -337,7 +417,7 @@ async def compose(req: ComposeRequest, engine: EngineDep) -> ComposeResponse:
 
 
 @app.post("/api/compose/stream")
-async def compose_stream(req: ComposeRequest, engine: EngineDep) -> StreamingResponse:
+async def compose_stream(req: ComposeRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
     """流式成稿（SSE），让写文章页能边生成边显示。
 
     事件序列：`meta`（定下的文体）→ 若干 `delta`（模型原始 JSON 片段）→ `done`（完整结果，
@@ -373,7 +453,7 @@ async def compose_stream(req: ComposeRequest, engine: EngineDep) -> StreamingRes
 
 
 @app.post("/api/pipeline/stream")
-async def pipeline_stream(req: PipelineRequest, engine: EngineDep) -> StreamingResponse:
+async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
     """一键成稿（SSE）：检索 → 成稿 → 发前检查 → 自动修订 → 导出，全程可见。
 
     事件序列：`meta`（步骤清单 + 文体）→ `step`（每步完成）与 `delta`（成稿增量）
@@ -417,7 +497,7 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep) -> StreamingR
 
 
 @app.post("/api/compose/revise")
-async def revise(req: ReviseRequest, engine: EngineDep) -> ReviseResponse:
+async def revise(req: ReviseRequest, engine: EngineDep, user: UserDep) -> ReviseResponse:
     """改稿：在已有草稿上按指令继续改，沿用原素材编号，只重跑出处与规范检查。
 
     无状态设计——上一版 article 与 sources 由前端带回，服务端不缓存草稿。

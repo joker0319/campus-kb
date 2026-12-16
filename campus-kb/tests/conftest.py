@@ -25,3 +25,24 @@ def corpus_available() -> bool:
 @pytest.fixture(autouse=True)
 def embedding_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CAMPUS_EMBEDDING", "off")
+
+
+@pytest.fixture(autouse=True)
+def signed_in_client(request, monkeypatch: pytest.MonkeyPatch):
+    """成稿/Agent 接口默认带一个已登录测试用户。
+
+    `require_user` 直接依赖 `_auth.token_email`；打桩后测试不用关心 token 登录流程。
+    验证鉴权本身的用例（tests/test_auth.py）会自行清零。
+    """
+    if "test_auth.py" in str(request.node.fspath):
+        yield
+        return
+    from fastapi.testclient import TestClient
+
+    from api import auth
+    from api.main import app
+
+    monkeypatch.setattr(auth, "token_email", lambda token: "test@campus.local")
+    authed = TestClient(app)
+    authed.headers["Authorization"] = "Bearer test-token"
+    yield authed

@@ -1,7 +1,8 @@
 .app {
-  height: 100dvh;
+  height: 100%;
   display: grid;
-  grid-template-rows: 52px minmax(0, 1fr) 33px;
+  /* 顶栏没了：第一行换成工具条（高度随内容） */
+  grid-template-rows: auto minmax(0, 1fr) 33px;
   /* 氛围层放在 -1，靠 isolation 关在本页自己的层叠上下文里 */
   position: relative;
   isolation: isolate;
@@ -146,21 +147,21 @@
 /* ───────── 工作区 ───────── */
 .workspace {
   display: grid;
-  grid-template-columns: 60px minmax(0, 1fr) 366px 320px;
+  grid-template-columns: minmax(0, 1fr) 366px 320px;
   min-height: 0;
   gap: 12px;
   padding: 12px 14px 14px;
   background: transparent;
 }
 .workspaceNoEvidence {
-  grid-template-columns: 60px minmax(0, 1fr) 366px;
+  grid-template-columns: minmax(0, 1fr) 366px;
 }
 .workspaceCompact {
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 /* 窄屏用底部标签页替代状态栏，行数从 3 减到 2 */
 .appCompact {
-  grid-template-rows: 52px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 /* 左栏 */
@@ -852,7 +853,7 @@
 
 @media (max-width: 900px) {
   .app {
-    grid-template-rows: 52px minmax(0, 1fr) 33px;
+    grid-template-rows: auto minmax(0, 1fr) 33px;
     padding-bottom: 46px;
   }
   .workspace {
@@ -911,4 +912,18 @@
   margin-left: 10px;
   font-weight: 600;
   text-decoration: underline;
+}
+
+/* 侧栏化后的校稿台工具条：替代原顶栏，只留稿名字符袋与操作按钮 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: var(--paper);
+  flex-wrap: wrap;
+}
+.toolbarSpacer {
+  flex: 1;
 }

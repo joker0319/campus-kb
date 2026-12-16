@@ -75,6 +75,11 @@ describe('助手页 Agent 模式', () => {
     window.location.hash = '#/assistant';
     // 会话与回合会落 localStorage，每个用例必须从空对话开始
     localStorage.clear();
+    // 助手页需要登录：预置一个本地登录态
+    localStorage.setItem(
+      'campus.auth.v1',
+      JSON.stringify({ email: 'test@campus.local', token: 'test-token' }),
+    );
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
@@ -104,7 +109,7 @@ describe('助手页 Agent 模式', () => {
   it('渲染单输入框，不再有手动工具切换', async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy();
     });
     expect(screen.getByRole('link', { name: '← 返回首页' })).toBeTruthy();
     const input = screen.getByLabelText<HTMLInputElement>('助手输入框');
@@ -117,7 +122,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     await user.type(screen.getByLabelText('助手输入框'), '奠基仪式是什么时候？');
@@ -153,7 +158,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     await user.type(screen.getByLabelText('助手输入框'), '奠基仪式是什么时候？');
@@ -195,7 +200,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     await user.type(screen.getByLabelText('助手输入框'), '校名规范');
@@ -220,7 +225,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     await user.type(screen.getByLabelText('助手输入框'), '奠基仪式是什么时候？');
@@ -236,7 +241,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     const suggest = screen.getByRole('button', {
@@ -263,7 +268,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     await user.type(screen.getByLabelText('助手输入框'), '校名规范');
@@ -274,14 +279,8 @@ describe('助手页 Agent 模式', () => {
     });
   });
 
-  it('成稿工具给出可展开、可复制的文章卡片', async () => {
-    // userEvent.setup 会自带 clipboard stub，这里关掉它才能断言真实写入内容
-    const user = userEvent.setup({ writeToClipboard: false });
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
+  it('成稿工具给出可展开的文章卡片，并可导入校稿台', async () => {
+    const user = userEvent.setup();
     const markdown = '# 科研进展新突破\n\n正文第一行。';
     const payload = {
       answer: '已写好，请看成稿卡片。',
@@ -321,7 +320,7 @@ describe('助手页 Agent 模式', () => {
 
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
     await user.type(screen.getByLabelText('助手输入框'), '写一篇科研进展推文');
     await user.click(screen.getByRole('button', { name: '发送' }));
@@ -330,20 +329,14 @@ describe('助手页 Agent 模式', () => {
     expect(screen.getByText('科研进展新突破')).toBeTruthy();
     expect(screen.queryByText(/正文第一行/)).toBeNull(); // 默认收起
 
-    await user.click(screen.getByRole('button', { name: '查看正文' }));
+    await user.click(screen.getByRole('button', { name: /展开全文/ }));
     expect(screen.getByText(/正文第一行/)).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: '复制全文' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(markdown));
-    Reflect.deleteProperty(navigator, 'clipboard');
+    expect(screen.getByRole('button', { name: /收起正文/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /导入校稿台/ })).toBeTruthy();
   });
 
-  it('小红书成稿卡片展示纯文本与话题标签，复制不带引用标记', async () => {
-    const user = userEvent.setup({ writeToClipboard: false });
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText },
-      configurable: true,
-    });
+  it('小红书成稿卡片展示纯文本与话题标签', async () => {
+    const user = userEvent.setup();
     const plain = '开放日来啦🎉\n\n今天带你看校园。\n\n#校园开放日 #港城莞';
     const payload = {
       answer: '写好了，复制即可发。',
@@ -386,19 +379,17 @@ describe('助手页 Agent 模式', () => {
 
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
     await user.type(screen.getByLabelText('助手输入框'), '写一篇开放日小红书笔记');
     await user.click(screen.getByRole('button', { name: '发送' }));
 
     await waitFor(() => expect(screen.getByText('开放日来啦🎉')).toBeTruthy());
-    // 平台与标签在卡片上可见
-    expect(screen.getByText('小红书')).toBeTruthy();
+    // 平台徽标 + 标签（和写文章页一致：徽标显示「小红书笔记」）
+    expect(screen.getByText('小红书笔记')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /展开全文/ }));
     expect(screen.getByText('#校园开放日')).toBeTruthy();
-
-    await user.click(screen.getByRole('button', { name: '复制全文' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(plain));
-    Reflect.deleteProperty(navigator, 'clipboard');
+    expect(screen.getByRole('button', { name: /导入校稿台/ })).toBeTruthy();
   });
 
   it('工具开始执行时先显示正在执行什么', async () => {
@@ -406,7 +397,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
 
     await user.type(screen.getByLabelText('助手输入框'), '写一篇科研进展推文');
@@ -429,7 +420,7 @@ describe('助手页 Agent 模式', () => {
 
     render(<App />);
     await waitFor(() => expect(screen.getByText(AGENT_ANSWER.answer)).toBeTruthy());
-    expect(screen.queryByRole('heading', { name: '今天写点什么？' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '内容助手，我帮你' })).toBeNull();
     expect(screen.getByText('奠基仪式是什么时候？')).toBeTruthy();
   });
 
@@ -447,7 +438,7 @@ describe('助手页 Agent 模式', () => {
     await user.click(button);
 
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
     // 清空后 effect 会重写空数组，关键是本地不再残留任何回合
     expect(JSON.parse(localStorage.getItem('campus-agent-turns') ?? '[]')).toEqual([]);
@@ -499,7 +490,7 @@ describe('助手页 Agent 模式', () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
     await user.type(screen.getByLabelText('助手输入框'), '9月往年发了什么');
     await user.click(screen.getByRole('button', { name: '发送' }));
@@ -508,7 +499,7 @@ describe('助手页 Agent 模式', () => {
     expect(screen.getByText(/选题参谋/)).toBeTruthy();
   });
 
-  it('成稿卡片可以评价 👍 并保存最终版', async () => {
+  it('成稿卡片可以导入校稿台：带上正文跳到 #/desk', async () => {
     const user = userEvent.setup();
     const payload: AgentResult = {
       answer: '已写好。',
@@ -525,7 +516,12 @@ describe('助手页 Agent 模式', () => {
             sourceCount: 2,
             review: { total: 0 },
             markdown: '# 科研进展新突破',
-            article: { title: '科研进展新突破', lead: '', sections: [], imageSuggestions: [] },
+            article: {
+              title: '科研进展新突破',
+              lead: '',
+              sections: [{ heading: '进展', paragraphs: [{ text: '正文一段。', cites: [] }] }],
+              imageSuggestions: [],
+            },
           },
           callId: 'call_draft_fb',
         },
@@ -534,12 +530,10 @@ describe('助手页 Agent 模式', () => {
       usedTools: ['draft_article'],
       truncated: false,
     };
-    const calls: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const url = urlOf(input);
-        calls.push(url);
         if (url.includes('/api/agent/stream')) {
           return Promise.resolve(
             new Response(agentFrames(payload), {
@@ -548,44 +542,28 @@ describe('助手页 Agent 模式', () => {
             }),
           );
         }
-        if (url.includes('/api/feedback')) {
-          return Promise.resolve(
-            new Response(JSON.stringify({ id: 'fb-1', at: 'x', rating: 'up' }), { status: 200 }),
-          );
-        }
-        if (url.includes('/api/final')) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                id: 'fin-1',
-                at: 'x',
-                topic: '',
-                title: '科研进展新突破',
-                platform: 'wechat',
-                style: 'auto',
-                mode: '',
-              }),
-              { status: 200 },
-            ),
-          );
-        }
         return Promise.resolve(new Response('{}', { status: 200 }));
       }),
     );
 
     render(<App />);
     await waitFor(() =>
-      expect(screen.getByRole('heading', { name: '今天写点什么？' })).toBeTruthy(),
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
     );
     await user.type(screen.getByLabelText('助手输入框'), '写一篇科研进展推文');
     await user.click(screen.getByRole('button', { name: '发送' }));
 
     await waitFor(() => expect(screen.getByText('科研进展新突破')).toBeTruthy());
-    await user.click(screen.getByRole('button', { name: '这篇可用' }));
-    await waitFor(() => expect(calls.some((u) => u.includes('/api/feedback'))).toBe(true));
+    // Desk 挂载会立刻消费交接（takeHandoff），所以用 spy 捕获写入的内容
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+    await user.click(screen.getByRole('button', { name: /导入校稿台/ }));
 
-    await user.click(screen.getByRole('button', { name: '保存最终版' }));
-    await waitFor(() => expect(screen.getByText('已存最终版')).toBeTruthy());
-    expect(calls.some((u) => u.includes('/api/final'))).toBe(true);
+    expect(window.location.hash).toBe('#/desk');
+    const call = setSpy.mock.calls.find(([k]) => k === 'campus.review.handoff');
+    expect(call).toBeTruthy();
+    const handoff = JSON.parse(call?.[1] ?? '{}') as { text?: string; name?: string };
+    expect(handoff.text).toContain('正文一段。');
+    expect(handoff.name).toBe('科研进展新突破');
+    setSpy.mockRestore();
   });
 });

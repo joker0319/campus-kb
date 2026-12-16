@@ -473,3 +473,71 @@ class TestFirstMentionOrder:
         }
         report = compose.review_article(article, rules)
         assert not any(f["ruleId"] == "NAME-001" for f in report["findings"])
+
+
+class TestWordLimit:
+    """用户明确说「用 100 个字写」：提示词要说、成稿后也要真的压下来。"""
+
+    def test_detect_word_limit(self) -> None:
+        assert compose.requested_word_limit("用100个字写") == 100
+        assert compose.requested_word_limit("控制在 300 字以内") == 300
+        assert compose.requested_word_limit("300字以内") == 300
+        assert compose.requested_word_limit("100字左右的推文") == 100
+        # 直接缀在句尾的写法也要认：「推文52字」「写一篇52字的推文」「52字」
+        assert compose.requested_word_limit("写一篇介绍学校最新科研进展的推文52字") == 52
+        assert compose.requested_word_limit("写一篇52字的推文") == 52
+        assert compose.requested_word_limit("52字") == 52
+        assert compose.requested_word_limit("压缩到80字") == 80
+        # 年份、小数字、改标题这类不算字数要求
+        assert compose.requested_word_limit("写一篇2025年科研推文") is None
+        assert compose.requested_word_limit("标题再短一点") is None
+        assert compose.requested_word_limit("写一篇5000字的") is None  # 超出合理篇幅上限
+        assert compose.requested_word_limit("") is None
+
+    def test_prompt_and_output_respect_word_limit(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        (tmp_path / "news_WX.txt").write_text("港城莞取得重大科研突破\n", encoding="utf-8")
+        monkeypatch.setenv("CAMPUS_CORPUS_DIR", str(tmp_path))
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        long_text = "学校在科研平台建设上取得了一系列进展，" * 12  # 远超过 100 字
+        payload = _article_payload()
+        payload["sections"] = [
+            {"heading": "进展", "paragraphs": [
+                {"text": long_text, "cites": ["A1"]},
+                {"text": "第二段也写了很多内容，" * 6, "cites": ["A1"]},
+            ]},
+        ]
+        fake = _FakeAgentClient([
+            {"choices": [{"message": {"role": "assistant", "content": json.dumps(payload, ensure_ascii=False)}}]}
+        ])
+        rules, _ = checker.load_rules()
+
+        result = asyncio.run(
+            compose.compose_article("用100个字写一篇科研突破推文", rules, settings=settings, client=fake)
+        )
+
+        sent = fake.calls[0]["json"]["messages"][0]["content"]
+        assert "用户字数要求" in sent and "100" in sent
+        assert compose._word_count(result["article"]) <= 120
+
+    def test_revise_word_limit_compresses(self) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        revised_payload = _article_payload()
+        revised_payload["sections"] = [
+            {"heading": "进展", "paragraphs": [
+                {"text": "学校在科研平台建设上取得了一系列进展，" * 12, "cites": ["A1"]},
+            ]},
+        ]
+        fake = _FakeAgentClient([
+            {"choices": [{"message": {"role": "assistant", "content": json.dumps(revised_payload, ensure_ascii=False)}}]}
+        ])
+        rules, _ = checker.load_rules()
+        article = compose.parse_article(json.dumps(_article_payload(), ensure_ascii=False))
+
+        result = asyncio.run(
+            compose.revise_article(
+                "科研进展", article, "压缩到100字以内", BLOCKS, [], rules, settings=settings, client=fake
+            )
+        )
+
+        assert compose._word_count(result["article"]) <= 120
+        assert "用户字数要求" in fake.calls[0]["json"]["messages"][0]["content"]

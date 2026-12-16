@@ -226,10 +226,21 @@ describe('校稿台（接真实 /api/review）', () => {
       anchors.push(this);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '导出批注' }));
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    // 导出 docx：调后端 /api/export/docx，下载 .docx 文件
+    fetchMock.mockImplementationOnce(
+      () =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          blob: () => Promise.resolve(new Blob(['docx'])),
+          json: () => Promise.resolve({}),
+        }) as never,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '导出 docx' }));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
     expect(anchors).toHaveLength(1);
-    expect(anchors[0]!.download).toBe('活动通知.md');
+    expect(anchors[0]!.download).toBe('活动通知.docx');
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock');
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/api/export/docx'))).toBe(true);
   });
 });
