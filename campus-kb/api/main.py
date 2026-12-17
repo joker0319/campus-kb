@@ -28,6 +28,7 @@ from . import auth  # noqa: E402
 from . import deepseek  # noqa: E402
 from .compose import compose_article, compose_article_stream, revise_article  # noqa: E402
 from . import docx_io  # noqa: E402
+from . import drafts as drafts_store  # noqa: E402
 from . import feedback  # noqa: E402
 from . import figures  # noqa: E402
 from . import memory  # noqa: E402
@@ -49,6 +50,9 @@ from .schemas import (  # noqa: E402
     ComposeRequest,
     ComposeResponse,
     Counts,
+    DraftItem,
+    DraftListResponse,
+    DraftsSaveRequest,
     ExportDocxRequest,
     FeedbackRequest,
     FeedbackResponse,
@@ -608,3 +612,36 @@ def get_final(final_id: str) -> FinalDetail:
     if record is None:
         raise HTTPException(status_code=404, detail="最终版不存在")
     return FinalDetail(**record)
+
+
+# ---------- 草稿：按登录用户隔离持久化 ----------
+
+
+@app.get("/api/drafts", response_model=DraftListResponse)
+def list_drafts(user: UserDep) -> DraftListResponse:
+    """当前登录用户的草稿列表（按时间倒序，最多 5 篇）。"""
+    items = [DraftItem(**d) for d in drafts_store.load_drafts(user)]
+    return DraftListResponse(total=len(items), items=items)
+
+
+@app.put("/api/drafts", response_model=DraftListResponse)
+def put_drafts(req: DraftsSaveRequest, user: UserDep) -> DraftListResponse:
+    """整份覆盖当前用户的草稿列表。"""
+    payload = [d.model_dump() for d in req.drafts]
+    try:
+        saved = drafts_store.save_drafts(user, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    items = [DraftItem(**d) for d in saved]
+    return DraftListResponse(total=len(items), items=items)
+
+
+@app.delete("/api/drafts/{draft_id}", response_model=DraftListResponse)
+def delete_draft(draft_id: str, user: UserDep) -> DraftListResponse:
+    """删除一篇草稿（幂等：不存在也返回剩余列表）。"""
+    try:
+        remaining = drafts_store.delete_draft(user, draft_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    items = [DraftItem(**d) for d in remaining]
+    return DraftListResponse(total=len(items), items=items)

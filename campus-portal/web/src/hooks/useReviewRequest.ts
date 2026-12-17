@@ -22,6 +22,8 @@ export function useReviewRequest() {
   const [source, setSource] = useState<Source>({ kind: 'text', text: initialText });
   const [content, setContent] = useState(initialText);
   const [displayName, setDisplayName] = useState(handoff?.name ?? 'bad-draft.md');
+  // 当前审的是哪一篇草稿（有则「回写改稿」能定位回文章页对应的那一版）
+  const [draftId, setDraftId] = useState<string | undefined>(handoff?.draftId);
   const [draft, setDraft] = useState<Draft>(DRAFT);
   const [report, setReport] = useState<string | null>(null);
   const [reportName, setReportName] = useState('');
@@ -77,6 +79,7 @@ export function useReviewRequest() {
     setContent(text);
     setDisplayName('自定义稿件');
     setReport(null);
+    setDraftId(undefined);
     setSource({ kind: 'text', text });
   }, []);
 
@@ -84,6 +87,7 @@ export function useReviewRequest() {
     setPhase({ kind: 'loading' });
     setDisplayName(file.name);
     setReport(null);
+    setDraftId(undefined);
     setSource({ kind: 'file', file });
   }, []);
 
@@ -98,6 +102,7 @@ export function useReviewRequest() {
     sourceKind: source.kind,
     content,
     displayName,
+    draftId,
     draft,
     report,
     reportName,

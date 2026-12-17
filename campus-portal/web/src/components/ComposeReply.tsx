@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ComposeResult } from '../lib/api';
 import { handoffToDesk } from '../lib/reviewHandoff';
+import { loadDrafts } from '../lib/drafts';
 import s from '../styles/composeChat.module.css';
 
 /**
@@ -25,17 +26,18 @@ export function ComposeReply({
 }) {
   const [collapsed, setCollapsed] = useState(collapsible);
   const isXhs = (platformId ?? result.platform?.id) === 'xhs';
+  const articleText = result.article.sections
+    .map((sec) => [sec.heading, ...sec.paragraphs.map((p) => p.text)].filter(Boolean).join('\n'))
+    .join('\n\n');
 
-  /** 把这一版成稿作为纯文本交给校稿台；校稿台挂载后自动送审。 */
+  /** 把这一版成稿作为纯文本交给校稿台；校稿台挂载后自动送审。
+   * 能匹配到草稿箱里的同一篇就带上 draftId，审完的问题可回写改稿。 */
   const importToDesk = () => {
-    handoffToDesk(
-      result.article.sections
-        .map((sec) =>
-          [sec.heading, ...sec.paragraphs.map((p) => p.text)].filter(Boolean).join('\n'),
-        )
-        .join('\n\n'),
-      result.article.title || result.topic || '成稿',
+    const title = result.article.title || result.topic || '成稿';
+    const match = loadDrafts().find(
+      (d) => d.result.article.title === result.article.title || d.topic === result.topic,
     );
+    handoffToDesk(articleText, title, match?.id);
   };
 
   const paraCount = result.article.sections.reduce((n, sec) => n + sec.paragraphs.length, 0);

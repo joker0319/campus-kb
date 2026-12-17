@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import { sendBackToCompose } from '../lib/reviewHandoff';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
@@ -73,6 +74,9 @@ describe('写文章页（对话版）', () => {
           };
           return Promise.resolve(new Response(JSON.stringify(revised), { status: 200 }));
         }
+        if (url.includes('/api/drafts')) {
+          return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+        }
         return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
       }),
     );
@@ -129,6 +133,115 @@ describe('写文章页（对话版）', () => {
 
     await user.click(screen.getByRole('button', { name: /收起正文/ }));
     expect(screen.queryByText('据档案记载，学校取得进展。')).toBeNull();
+  });
+
+  it('校稿台回写：带着问题跳回来，自动对那篇稿生成新版本（v2）', async () => {
+    // 预置一条草稿，模拟「从写文章页生成 → 导入校稿台 → 回写」的中间状态
+    const draft = {
+      id: 'draft-review-1',
+      at: 1700000000000,
+      topic: '写一篇科研进展推文',
+      result: { ...RESULT, platform: { id: 'wechat', name: '公众号' } },
+    };
+    window.localStorage.setItem('campus.drafts.v1', JSON.stringify([draft]));
+    // 后端也存着这篇（hydrate 会从后端拉回）：mock 返回同一篇
+    const serverItems = [draft];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/drafts')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ total: serverItems.length, items: serverItems }), {
+              status: 200,
+            }),
+          );
+        }
+        if (url.includes('/api/compose/revise')) {
+          const revised = {
+            ...REVISED,
+            topic: '写一篇科研进展推文',
+            platform: { id: 'wechat', name: '公众号' },
+          };
+          return Promise.resolve(new Response(JSON.stringify(revised), { status: 200 }));
+        }
+        if (url.includes('/pipeline/stream')) {
+          return Promise.resolve(
+            new Response(frames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
+      }),
+    );
+    // 校稿台把选中的问题带回写文章页
+    sendBackToCompose({
+      text: '据档案记载，学校取得进展。',
+      instruction: '- 第 2 行 [NAME-001] 首次出现未用全称（建议：补全称）',
+      draftId: 'draft-review-1',
+      name: '港城莞科研新进展',
+    });
+
+    render(<App />);
+
+    // 原回合被载入；随后自动发出改稿请求并生成修改版
+    await waitFor(() => expect(screen.getByText('修改版 · v2')).toBeTruthy());
+    expect(screen.getByText('科研新突破')).toBeTruthy();
+    // 修改要求气泡带着校稿问题
+    expect(screen.getByText(/NAME-001/)).toBeTruthy();
+    // 草稿被更新为最新版
+    await waitFor(() => {
+      const saved = JSON.parse(window.localStorage.getItem('campus.drafts.v1') ?? '[]') as {
+        id: string;
+        result: { article: { title: string } };
+      }[];
+      expect(saved[0]?.id).toBe('draft-review-1');
+      expect(saved[0]?.result.article.title).toBe('科研新突破');
+    });
+  });
+
+  it('校稿台回写：本地草稿被清空时，先从后端拉回草稿再改稿', async () => {
+    const draft = {
+      id: 'draft-review-2',
+      at: 1700000000000,
+      topic: '写一篇科研进展推文',
+      result: { ...RESULT, platform: { id: 'wechat', name: '公众号' } },
+    };
+    // 本地被清空（模拟换设备/清缓存），只有后端存着这篇
+    window.localStorage.removeItem('campus.drafts.v1');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/drafts')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ total: 1, items: [draft] }), { status: 200 }),
+          );
+        }
+        if (url.includes('/api/compose/revise')) {
+          const revised = {
+            ...REVISED,
+            topic: '写一篇科研进展推文',
+            platform: { id: 'wechat', name: '公众号' },
+          };
+          return Promise.resolve(new Response(JSON.stringify(revised), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
+      }),
+    );
+    sendBackToCompose({
+      text: '据档案记载，学校取得进展。',
+      instruction: '- 第 2 行 [NAME-001] 首次出现未用全称（建议：补全称）',
+      draftId: 'draft-review-2',
+      name: '港城莞科研新进展',
+    });
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText('修改版 · v2')).toBeTruthy());
+    expect(screen.getByText('科研新突破')).toBeTruthy();
+    expect(screen.getByText(/NAME-001/)).toBeTruthy();
   });
 
   it('改稿要求保留在下方成为新气泡，并在其下生成新版本', async () => {

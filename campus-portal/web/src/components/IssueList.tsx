@@ -9,6 +9,9 @@ interface Props {
   onFilter: (f: IssueFilter) => void;
   onSelect: (key: string) => void;
   onDismiss: (key: string) => void;
+  /** 勾选用于回写改稿的问题（多选） */
+  picked?: ReadonlySet<string>;
+  onTogglePick?: (key: string) => void;
 }
 
 export function IssueList({
@@ -19,6 +22,8 @@ export function IssueList({
   onFilter,
   onSelect,
   onDismiss,
+  picked = new Set<string>(),
+  onTogglePick,
 }: Props) {
   const chips: { key: IssueFilter; label: string; n: number; dot?: string }[] = [
     { key: 'all', label: '全部', n: counts.open },
@@ -69,6 +74,16 @@ export function IssueList({
               .join(' ');
             return (
               <div key={it.key} className={cls} role="listitem">
+                <button
+                  type="button"
+                  className={`${s.issuePick} ${picked.has(it.key) ? s.issuePickOn : ''}`}
+                  onClick={() => onTogglePick?.(it.key)}
+                  aria-pressed={picked.has(it.key)}
+                  aria-label={`选中问题 ${it.ruleId} 第 ${it.line} 行`}
+                  title="选中后带回复改稿"
+                >
+                  {picked.has(it.key) ? '✓' : ''}
+                </button>
                 <button
                   type="button"
                   className={s.issueMain}

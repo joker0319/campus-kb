@@ -1,16 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   postRevise,
   streamPipeline,
   type ComposePlatformId,
   type ComposeResult,
+  type ComposeSource,
   type ComposeStyle,
   type ComposeStyleId,
   type PipelineStepDef,
   type PipelineStepEvent,
 } from '../lib/api';
-import { MAX_DRAFTS, newDraftId, now, persistDrafts, loadDrafts } from '../lib/drafts';
-import { handoffToDesk } from '../lib/reviewHandoff';
+import {
+  hydrateDrafts,
+  loadDrafts,
+  MAX_DRAFTS,
+  newDraftId,
+  now,
+  persistDrafts,
+  type Draft,
+} from '../lib/drafts';
+import { handoffToDesk, takeReviewBack, type ReviewBack } from '../lib/reviewHandoff';
 import { createTypewriter } from '../lib/typewriter';
 import { DRAFT_OPEN } from './ComposeWrapped';
 import { SoftBackdrop } from '../components/SoftBackdrop';
@@ -42,7 +51,18 @@ type Turn = {
   readonly revising?: boolean;
   /** 成稿正文默认折叠（只留标题/导语预览），点开才展开全文 */
   readonly collapsed?: boolean;
+  /** 这篇成稿在草稿箱里的 id（校稿台回写改稿时据此定位） */
+  readonly draftId?: string;
 };
+
+/** 把文章结构拼回纯文本（改稿基准正文）。 */
+function articleToText(article: ComposeResult['article']): string {
+  return article.sections
+    .map((sec) => [sec.heading, ...sec.paragraphs.map((p) => p.text)].filter(Boolean).join('\n'))
+    .join('\n\n');
+}
+
+const MAX_VERSIONS = 4;
 
 let seqId = 0;
 const nextId = () => ++seqId;
@@ -71,6 +91,7 @@ export default function ComposeChat() {
           result: d.result,
           versions: [d.result],
           versionIndex: 0,
+          draftId: d.id,
           collapsed: false,
         },
       ]);
@@ -90,8 +111,11 @@ export default function ComposeChat() {
     last?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
   }, [turns.length]);
 
-  const patch = (id: number, next: Partial<Turn>) =>
-    setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, ...next } : t)));
+  const patch = useCallback(
+    (id: number, next: Partial<Turn>) =>
+      setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, ...next } : t))),
+    [],
+  );
 
   // 底部输入框最后一轮有可改稿件且已有内容时，发送的是改稿要求而不是新选题
   const lastDone = [...turns].reverse().find((t) => t.result);
@@ -142,6 +166,7 @@ export default function ComposeChat() {
         result,
         versions: [result],
         versionIndex: 0,
+        draftId,
         collapsed: true,
         pending: false,
         raw: undefined,
@@ -157,64 +182,244 @@ export default function ComposeChat() {
     }
   };
 
+  /** 改稿核心：给定基准正文与成稿元信息，把修改要求作为新气泡追加在下方，回复是新版本。 */
+  const reviseFrom = useCallback(
+    async (base: {
+      /** 调用方已建好回合时传入，避免重复追加一条 */
+      turnId?: number;
+      articleText: string;
+      title?: string;
+      topics: string;
+      sources: readonly ComposeSource[];
+      rules: readonly Record<string, unknown>[];
+      styleId: string;
+      platform: ComposePlatformId;
+      query: string;
+      instruction: string;
+      versions: readonly ComposeResult[];
+      draftId?: string;
+    }) => {
+      const clean = base.instruction.trim();
+      if (!clean) return;
+      const id = base.turnId ?? nextId();
+      if (base.turnId === undefined) {
+        // 普通改稿：新增一条改稿回合（保留原回合，新版本追加在下方）
+        if (turns.some((t) => t.pending)) return;
+        setTurns((prev) => [
+          ...prev,
+          {
+            id,
+            query: `修改：${clean}`,
+            platform: base.platform,
+            style: base.styleId as ComposeStyleId,
+            instruction: clean,
+            pending: true,
+            versions: [],
+            versionIndex: 0,
+          },
+        ]);
+      } else {
+        // 校稿台回写：回合已带着原稿载入，这里把它标成改稿回合（显示修改气泡与生成中）
+        patch(id, {
+          query: `修改：${clean}`,
+          instruction: clean,
+          pending: true,
+          versions: base.versions,
+          versionIndex: 0,
+        });
+      }
+      try {
+        // 改稿接口吃结构化 article；这里用当前文本重新组装一个最小 article，标题沿用原稿
+        const composed = {
+          topic: base.query,
+          article: {
+            title: base.title || base.query,
+            lead: '',
+            sections: [
+              {
+                heading: '',
+                paragraphs: base.articleText
+                  .split(/\n+/)
+                  .map((l) => l.trim())
+                  .filter(Boolean)
+                  .map((text) => ({ text, cites: [] as string[] })),
+              },
+            ],
+            imageSuggestions: [],
+          },
+          markdown: '',
+          html: '',
+          sources: base.sources,
+          rules: base.rules,
+          meta: { terms: [], scanned: 0 },
+          citations: {
+            cited: [],
+            uncitedParagraphs: 0,
+            invalidCites: [],
+            paragraphCount: 0,
+            grounded: true,
+          },
+          review: { counts: { total: 0, error: 0, warn: 0, info: 0 }, findings: [] },
+          style: { id: base.styleId, name: '', auto: false, platform: base.platform },
+        } as unknown as ComposeResult;
+        const next = await postRevise({
+          topic: base.topics,
+          instruction: clean,
+          article: composed.article,
+          sources: base.sources,
+          rules: base.rules,
+          style: base.styleId,
+          platform: base.platform,
+        });
+        const versions = [...base.versions, next].slice(-MAX_VERSIONS);
+        // 草稿同步为最新版本：优先按 draftId 定位，其次按选题
+        const list = loadDrafts();
+        const idx = base.draftId ? list.findIndex((d) => d.id === base.draftId) : -1;
+        const target = idx >= 0 ? idx : list.findIndex((d) => d.topic === base.query);
+        if (target >= 0) {
+          persistDrafts(list.map((d, i) => (i === target ? { ...d, at: now(), result: next } : d)));
+        }
+        window.dispatchEvent(new Event('campus:drafts-changed'));
+        patch(id, {
+          result: next,
+          versions,
+          versionIndex: versions.length - 1,
+          styleInfo: {
+            id: next.style.id,
+            name: next.style.name,
+            auto: false,
+            platform: next.style.platform,
+          },
+          pending: false,
+          collapsed: false,
+          draftId: base.draftId,
+        });
+        window.dispatchEvent(new Event('campus:drafts-changed'));
+      } catch (err) {
+        patch(id, {
+          pending: false,
+          error: err instanceof Error ? err.message : '改稿失败，请稍后重试',
+        });
+      }
+    },
+    [patch, turns],
+  );
+
   /** 改稿：保留原回合，把用户的修改要求作为新气泡追加在下方，回复是新版本。 */
   const revise = async (turn: Turn, instruction: string) => {
     const base = turn.result;
     if (!base || !instruction.trim() || turn.pending) return;
-    const clean = instruction.trim();
-    const id = nextId();
-    setTurns((prev) => [
-      ...prev,
-      {
-        id,
-        query: `修改：${clean}`,
-        platform: turn.platform,
-        style: turn.style,
-        instruction: clean,
-        pending: true,
-        versions: [],
-        versionIndex: 0,
-      },
-    ]);
-    try {
-      const next = await postRevise({
-        topic: turn.query,
-        instruction: clean,
-        article: base.article,
-        sources: base.sources,
-        rules: base.rules,
-        style: base.style.id,
-        platform: base.platform?.id ?? turn.platform,
-      });
-      // 返回文章的「版本」是同一篇的后续版本：保留原回合，把新版本挂在新回合里
-      const versions = [...(turn.versions ?? [base]), next].slice(-4);
-      persistDrafts(
-        loadDrafts().map((d) => (d.topic === turn.query ? { ...d, at: now(), result: next } : d)),
-      );
-      window.dispatchEvent(new Event('campus:drafts-changed'));
-      patch(id, {
-        result: next,
-        versions,
-        versionIndex: versions.length - 1,
-        styleInfo: {
-          id: next.style.id,
-          name: next.style.name,
-          auto: false,
-          platform: next.style.platform,
-        },
-        pending: false,
-        collapsed: false,
-      });
-      window.dispatchEvent(new Event('campus:drafts-changed'));
-    } catch (err) {
-      patch(id, {
-        pending: false,
-        error: err instanceof Error ? err.message : '改稿失败，请稍后重试',
-      });
-    }
+    await reviseFrom({
+      articleText: articleToText(base.article),
+      title: base.article.title,
+      topics: turn.query,
+      sources: base.sources,
+      rules: base.rules,
+      styleId: base.style.id,
+      platform: base.platform?.id ?? turn.platform,
+      query: turn.query,
+      instruction,
+      versions: turn.versions ?? [base],
+      draftId: turn.draftId,
+    });
   };
 
   const busy = turns.some((t) => t.pending);
+
+  // 校稿台回写改稿：从校稿台带着选中的问题跳回来，直接对那篇稿生成新版本。
+  // 先载入原稿回合（用户立刻能看到稿件），再自动发起改稿；找不到草稿时先 hydrate 再试。
+  const reviewBackHandled = useRef(false);
+  const pendingBack = useRef<{
+    id: number;
+    instruction: string;
+    target: { id: string; topic: string; result: ComposeResult };
+  } | null>(null);
+
+  /** 用回写数据把原稿载入成回合，并发起改稿。 */
+  const startReviewBack = useCallback(
+    (back: ReviewBack, target: Draft) => {
+      const articleText = back.text.trim() || articleToText(target.result.article);
+      const instruction = back.instruction.trim();
+      if (!articleText || !instruction) return;
+      const openingId = nextId();
+      pendingBack.current = { id: openingId, instruction, target };
+      const timer = window.setTimeout(() => {
+        const job = pendingBack.current;
+        pendingBack.current = null;
+        if (!job) return;
+        setTurns(() => [
+          {
+            id: job.id,
+            query: job.target.topic,
+            platform: job.target.result.platform?.id ?? 'wechat',
+            style: job.target.result.style.id as ComposeStyleId,
+            result: job.target.result,
+            versions: [job.target.result],
+            versionIndex: 0,
+            draftId: job.target.id,
+            collapsed: false,
+          },
+        ]);
+        // 通知外壳把侧栏草稿箱的选中态切到这一篇
+        window.dispatchEvent(
+          new CustomEvent('campus:active-draft', { detail: { id: job.target.id } }),
+        );
+        void reviseFrom({
+          turnId: job.id,
+          articleText,
+          title: job.target.result.article.title,
+          topics: job.target.topic,
+          sources: job.target.result.sources,
+          rules: job.target.result.rules,
+          styleId: job.target.result.style.id,
+          platform: job.target.result.platform?.id ?? 'wechat',
+          query: job.target.topic,
+          instruction: job.instruction,
+          versions: [job.target.result],
+          draftId: job.target.id,
+        });
+      }, 0);
+      return timer;
+    },
+    [reviseFrom],
+  );
+
+  useEffect(() => {
+    if (reviewBackHandled.current) return;
+    reviewBackHandled.current = true;
+    const back = takeReviewBack();
+    if (!back) return;
+    const findTarget = () => {
+      const list = loadDrafts();
+      const byId = back.draftId ? list.find((d) => d.id === back.draftId) : undefined;
+      if (byId) return byId;
+      // 没有 id 或 id 对不上：按标题、再按选题匹配（校稿台顶部显示的就是标题）
+      return (
+        list.find((d) => d.result.article.title === back.name) ??
+        list.find((d) => d.topic === back.name)
+      );
+    };
+    const target = findTarget();
+    if (target) {
+      void startReviewBack(back, target);
+      return;
+    }
+    // 本地没有这篇（换设备 / 清缓存 / 后端刚恢复）：先向后端拉一次草稿再试
+    void hydrateDrafts().then(() => {
+      const again = findTarget();
+      if (!again) return;
+      // 校验后仍在挂载期之外，直接用新回合接管当前对话
+      window.dispatchEvent(
+        new CustomEvent('campus:review-back-ready', { detail: { back, target: again } }),
+      );
+    });
+    const onReady = (e: Event) => {
+      const { back: b, target: t } = (e as CustomEvent<{ back: ReviewBack; target: Draft }>).detail;
+      if (b && t) void startReviewBack(b, t);
+    };
+    window.addEventListener('campus:review-back-ready', onReady);
+    return () => window.removeEventListener('campus:review-back-ready', onReady);
+  }, [startReviewBack]);
 
   return (
     <div className={s.page} data-focus={focused ? 'true' : 'false'}>
@@ -394,14 +599,9 @@ export default function ComposeChat() {
                       className={s.actPrimary}
                       onClick={() =>
                         handoffToDesk(
-                          t
-                            .result!.article.sections.map((sec) =>
-                              [sec.heading, ...sec.paragraphs.map((p) => p.text)]
-                                .filter(Boolean)
-                                .join('\n'),
-                            )
-                            .join('\n\n'),
+                          articleToText(t.result!.article),
                           t.result!.article.title || t.query,
+                          t.draftId,
                         )
                       }
                     >

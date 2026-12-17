@@ -2,12 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RULES } from '../data/content';
 import { buildIssueMap } from '../lib/review';
 import { exportDocx } from '../lib/api';
+import { sendBackToCompose } from '../lib/reviewHandoff';
 import { useReview } from '../hooks/useReview';
 import { useReviewRequest } from '../hooks/useReviewRequest';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { MobileTabs, StatusBar } from '../components/Shell';
 import { AppRail } from '../components/AppRail';
-import { loadDrafts, persistDrafts, type Draft } from '../lib/drafts';
+import {
+  deleteDraftRemote,
+  hydrateDrafts,
+  loadDrafts,
+  persistDrafts,
+  type Draft,
+} from '../lib/drafts';
 import shell from '../styles/railShell.module.css';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import { SubmitDialog } from '../components/SubmitDialog';
@@ -18,11 +25,21 @@ import s from '../styles/desk.module.css';
 import type { Issue } from '../types';
 
 const NO_ISSUES: readonly Issue[] = [];
+
+/** 把选中的校稿问题拼成一段改稿指令：逐条给出规则、行号、问题与修改建议。 */
+function buildReviseInstruction(issues: readonly Issue[]): string {
+  if (issues.length === 0) return '';
+  const lines = issues
+    .slice(0, 12)
+    .map((it) => `- 第 ${it.line} 行 [${it.ruleId}] ${it.message}（建议：${it.fix}）`);
+  const more = issues.length > 12 ? `\n- …另有 ${issues.length - 12} 条` : '';
+  return `按校稿台发现的以下问题修改这篇稿子，保持原文结构，只改需要改的地方：\n${lines.join('\n')}${more}`;
+}
 const RULE_MAP = new Map(RULES.map((r) => [r.id, r]));
 
 /** 校稿台三栏工作台：沿用首页的柔和氛围层与圆角语汇，布局仍是满屏 grid */
 export default function Desk() {
-  const { phase, sourceKind, displayName, draft, content, submit, submitFile, retry } =
+  const { phase, sourceKind, displayName, draft, content, draftId, submit, submitFile, retry } =
     useReviewRequest();
   const issues = phase.kind === 'ready' ? phase.result.issues : NO_ISSUES;
   const issueMap = useMemo(() => buildIssueMap(issues), [issues]);
@@ -41,6 +58,7 @@ export default function Desk() {
   useEffect(() => {
     const sync = () => setDrafts(loadDrafts());
     window.addEventListener('campus:drafts-changed', sync);
+    void hydrateDrafts();
     return () => window.removeEventListener('campus:drafts-changed', sync);
   }, []);
 
@@ -56,6 +74,32 @@ export default function Desk() {
     },
     [],
   );
+
+  // 勾选的问题：勾上后「回写改稿」把它们拼成改稿指令带回调文章页
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const togglePick = useCallback((key: string) => {
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  /** 回写改稿：把选中的问题拼成指令，连同当前稿子带回调文章页，让它直接生成新版本。
+   *  没有选中问题时，默认取当前「待处理」的问题（排除已忽略的）。 */
+  const backToCompose = () => {
+    const pickedIssues = issues.filter((it) => picked.has(it.key));
+    const source = pickedIssues.length > 0 ? pickedIssues : visible.length > 0 ? visible : issues;
+    const instruction = buildReviseInstruction(source);
+    if (!instruction) return;
+    sendBackToCompose({
+      text: content,
+      instruction,
+      draftId,
+      name: displayName,
+    });
+  };
 
   const goStep = useCallback(
     (dir: 1 | -1) => {
@@ -148,6 +192,8 @@ export default function Desk() {
         if (compact) setTab('doc');
       }}
       onDismiss={(key) => dispatch({ type: 'toggle', key })}
+      picked={picked}
+      onTogglePick={togglePick}
     />
   );
 
@@ -168,6 +214,7 @@ export default function Desk() {
         }}
         onRemoveDraft={(id) => {
           setDrafts(persistDrafts(loadDrafts().filter((d) => d.id !== id)));
+          void deleteDraftRemote(id);
         }}
       />
       <div className={shell.editor}>
@@ -221,6 +268,14 @@ export default function Desk() {
             </button>
             <button className={s.btn} onClick={onRerun} type="button">
               重新校验
+            </button>
+            <button
+              className={s.btn}
+              onClick={backToCompose}
+              type="button"
+              title="把选中的问题带回写文章页，让模型按这些问题改一版"
+            >
+              回写改稿{picked.size > 0 ? ` · ${picked.size}` : ''}
             </button>
             <button
               className={`${s.btn} ${s.btnPrimary}`}

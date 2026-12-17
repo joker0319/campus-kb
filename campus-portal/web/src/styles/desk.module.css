@@ -927,3 +927,32 @@
 .toolbarSpacer {
   flex: 1;
 }
+
+/* 问题清单勾选框：选中后回写改稿 */
+.issuePick {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 14px 0 0 10px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: transparent;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+.issuePick:hover {
+  border-color: var(--brand);
+}
+.issuePickOn {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}

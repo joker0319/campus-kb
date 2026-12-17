@@ -13,7 +13,13 @@ import { ComposeComposer } from '../components/ComposeComposer';
 import cs from '../styles/composeChat.module.css';
 import { ComposeReply } from '../components/ComposeReply';
 import { stepToComposeResult } from '../lib/composeReply';
-import { loadDrafts, persistDrafts, type Draft } from '../lib/drafts';
+import {
+  deleteDraftRemote,
+  hydrateDrafts,
+  loadDrafts,
+  persistDrafts,
+  type Draft,
+} from '../lib/drafts';
 import shell from '../styles/railShell.module.css';
 import s from '../styles/assistant.module.css';
 import { createTypewriter } from '../lib/typewriter';
@@ -238,6 +244,7 @@ export default function Assistant() {
   useEffect(() => {
     const sync = () => setDrafts(loadDrafts());
     window.addEventListener('campus:drafts-changed', sync);
+    void hydrateDrafts();
     return () => window.removeEventListener('campus:drafts-changed', sync);
   }, []);
 
@@ -248,6 +255,7 @@ export default function Assistant() {
 
   const removeDraft = (id: string) => {
     setDrafts(persistDrafts(loadDrafts().filter((d) => d.id !== id)));
+    void deleteDraftRemote(id);
   };
 
   const patch = (id: number, next: Partial<Turn>) =>

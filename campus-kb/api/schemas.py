@@ -373,3 +373,26 @@ class ExportDocxRequest(BaseModel):
 
     content: str = Field(min_length=1, max_length=200_000, description="稿件正文")
     title: str = Field(default="", max_length=200, description="可选标题，写到文档开头")
+
+
+# ---------- 草稿（按登录用户隔离持久化） ----------
+
+
+class DraftItem(BaseModel):
+    """一篇草稿：id / 时间戳 / 选题 / 完整成稿结果（与前端 ComposeResult 同构）。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    at: int = Field(default=0, ge=0)
+    topic: str = Field(default="", max_length=400)
+    result: dict = Field(description="成稿结果（ComposeResult 结构，原样存取）")
+
+
+class DraftListResponse(BaseModel):
+    total: int
+    items: list[DraftItem]
+
+
+class DraftsSaveRequest(BaseModel):
+    """整份覆盖该用户的草稿列表（前端以「本地列表 ± 本次改动」整体提交）。"""
+
+    drafts: list[DraftItem] = Field(default_factory=list, max_length=20)

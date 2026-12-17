@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import ComposeChat from './ComposeChat';
 import { AppRail } from '../components/AppRail';
-import { loadDrafts, persistDrafts, type Draft } from '../lib/drafts';
+import {
+  deleteDraftRemote,
+  hydrateDrafts,
+  loadDrafts,
+  persistDrafts,
+  type Draft,
+} from '../lib/drafts';
 import s from '../styles/railShell.module.css';
 
 /** 编辑器写盘后派发，侧栏监听刷新列表，不依赖轮询。 */
@@ -19,8 +25,18 @@ export default function ComposeWrapped() {
 
   useEffect(() => {
     const sync = () => setDrafts(loadDrafts());
+    const onActive = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) setActiveId(id);
+    };
     window.addEventListener(DRAFTS_CHANGED, sync);
-    return () => window.removeEventListener(DRAFTS_CHANGED, sync);
+    window.addEventListener('campus:active-draft', onActive);
+    // 首屏先用本地快照，再拉后端覆盖（换设备 / 清缓存后草稿能回来）
+    void hydrateDrafts();
+    return () => {
+      window.removeEventListener(DRAFTS_CHANGED, sync);
+      window.removeEventListener('campus:active-draft', onActive);
+    };
   }, []);
 
   // 从助手页带着 ?draft=<id> 跳来时，自动打开那一篇（只触发一次）
@@ -50,6 +66,7 @@ export default function ComposeWrapped() {
 
   const removeDraft = (id: string) => {
     const next = persistDrafts(loadDrafts().filter((d) => d.id !== id));
+    void deleteDraftRemote(id);
     setDrafts(next);
     if (activeId === id) setActiveId(undefined);
   };

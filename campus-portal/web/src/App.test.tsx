@@ -77,7 +77,8 @@ describe('校稿台（接真实 /api/review）', () => {
     await ready();
     const item = screen.getByText(/中、港、台.*并列提法/).closest('[role="listitem"]');
     expect(item).not.toBeNull();
-    fireEvent.click(within(item as HTMLElement).getByRole('button', { pressed: false }));
+    // 第 1 个按钮是「选中后带回复改稿」的勾选框，第 2 个才是问题正文按钮
+    fireEvent.click(within(item as HTMLElement).getAllByRole('button')[1]!);
 
     const pane = evidence();
     expect(within(pane).getByText('SOEV-002')).toBeTruthy();

@@ -65,7 +65,13 @@ function controlledStream() {
   });
   vi.stubGlobal(
     'fetch',
-    vi.fn(() => Promise.resolve(new Response(body, { status: 200 }))),
+    vi.fn((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/drafts')) {
+        return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+      }
+      return Promise.resolve(new Response(body, { status: 200 }));
+    }),
   );
   return { push, close };
 }
@@ -95,6 +101,10 @@ describe('助手页 Agent 模式', () => {
         }
         if (url.includes('/api/agent/memory/')) {
           return Promise.resolve(new Response('{"ok":true}', { status: 200 }));
+        }
+        // 挂载时的草稿 hydrate：空列表
+        if (url.includes('/api/drafts')) {
+          return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
         }
         throw new Error(`unexpected url ${url}`);
       }),
