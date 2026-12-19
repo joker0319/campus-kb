@@ -47,3 +47,5 @@ campus-kb/inbox.txt
 
 # 页面截图（含真实师生影像，仅本机留档）
 .workbuddy/screenshots/
+campus-kb/data/traces/
+campus-kb/data/eval-reports/

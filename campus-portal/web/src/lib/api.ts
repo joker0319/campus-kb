@@ -423,6 +423,69 @@ export interface ComposeResult {
   readonly pipeline?: PipelineTrace;
 }
 
+export interface TraceBoardTask {
+  readonly id: string;
+  readonly label: string;
+  readonly status: string;
+  readonly detail: string;
+  readonly by: string;
+}
+
+export interface TraceBoardEvent {
+  readonly type: string;
+  readonly actor: string;
+  readonly taskId?: string | null;
+  readonly message: string;
+  readonly at: number;
+}
+
+export interface PipelineBoard {
+  readonly tasks: readonly TraceBoardTask[];
+  readonly events: readonly TraceBoardEvent[];
+  readonly artifactNames: readonly string[];
+}
+
+/** 一次运行的 trace 记录（GET /api/traces/{runId} 与 /api/traces 列表）。 */
+export interface TraceStep {
+  readonly id: string;
+  readonly label: string;
+  readonly detail: string;
+  readonly at?: number;
+  readonly ms?: number;
+}
+
+export interface TraceRunDetail {
+  readonly runId: string;
+  readonly at?: number;
+  readonly topic?: string;
+  readonly platform?: string;
+  readonly style?: string;
+  readonly ok: boolean;
+  readonly error?: string | null;
+  readonly steps: readonly TraceStep[];
+  readonly totalMs?: number;
+  readonly finalCounts?: ComposeResult['review']['counts'] | null;
+  readonly board?: PipelineBoard | null;
+}
+
+export interface TraceRunSummary {
+  readonly runId: string;
+  readonly at: number;
+  readonly topic: string;
+  readonly platform: string;
+  readonly style: string;
+  readonly ok: boolean;
+  readonly error?: string | null;
+  readonly stepCount: number;
+  readonly totalMs: number;
+  readonly finalCounts?: ComposeResult['review']['counts'] | null;
+}
+
+export interface TraceListResponse {
+  readonly total: number;
+  readonly items: readonly TraceRunSummary[];
+}
+
 export interface PipelineTrace {
   readonly autoRevise: boolean;
   readonly revisions: readonly {
@@ -430,6 +493,8 @@ export interface PipelineTrace {
     readonly before: { readonly error: number; readonly warn: number };
     readonly after: { readonly error: number; readonly warn: number };
   }[];
+  /** 黑板快照（任务状态 + 事件 + 产物名） */
+  readonly board?: PipelineBoard;
   readonly finalCounts: {
     readonly total: number;
     readonly error: number;
@@ -557,6 +622,8 @@ export async function streamCompose(
 export interface PipelineStreamHandlers {
   /** 首帧：文体、计划步骤、检索到的素材数 */
   onMeta?: (style: ComposeStyle, steps: readonly PipelineStepDef[], sourceCount: number) => void;
+  /** 首帧附带的运行 id（有服务端 trace 时才有） */
+  onRunId?: (runId: string) => void;
   /** 某一步完成（含详情；review 步带完整校验结果） */
   onStep?: (step: PipelineStepEvent) => void;
   /** 成稿模型原文增量 */
@@ -565,6 +632,7 @@ export interface PipelineStreamHandlers {
 
 type PipelineStreamEvent = {
   type?: string;
+  runId?: string;
   style?: ComposeStyle;
   steps?: readonly PipelineStepDef[];
   sourceCount?: number;
@@ -614,8 +682,20 @@ export async function streamPipeline(
     }
     if (event.type === 'meta' && event.style) {
       handlers.onMeta?.(event.style, event.steps ?? [], event.sourceCount ?? 0);
-    } else if (event.type === 'step' && event.step) {
-      handlers.onStep?.(event.step);
+      if (event.runId) handlers.onRunId?.(event.runId);
+    } else if (event.type === 'step') {
+      // 后端 step 事件把 id/label/detail 放在顶层（不是嵌套 step 字段）
+      const s = event as PipelineStreamEvent & { id?: string; label?: string; detail?: string };
+      if (s.id) {
+        handlers.onStep?.({
+          id: s.id,
+          label: s.label ?? '',
+          detail: s.detail ?? '',
+          review: (s as PipelineStreamEvent & { review?: PipelineStepEvent['review'] }).review,
+        });
+      } else if (event.step) {
+        handlers.onStep?.(event.step);
+      }
     } else if (event.type === 'delta' && event.text) {
       handlers.onDelta?.(event.text);
     } else if (event.type === 'done' && event.result) {
@@ -869,4 +949,24 @@ export async function exportDocx(content: string, title = ''): Promise<Blob> {
     throw new Error(detail?.detail || `导出 docx 失败：${r.status}`);
   }
   return r.blob();
+}
+
+/** 读取一次运行的完整运行轨迹（步骤 + 黑板快照）。 */
+export async function getTrace(runId: string): Promise<TraceRunDetail> {
+  const r = await authFetch(`/api/traces/${encodeURIComponent(runId)}`);
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `运行轨迹接口返回 ${r.status}`);
+  }
+  return (await r.json()) as TraceRunDetail;
+}
+
+/** 列出最近的运行（摘要，按时间倒序）。 */
+export async function listTraces(limit = 20): Promise<TraceListResponse> {
+  const r = await authFetch(`/api/traces?limit=${limit}`);
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `运行轨迹列表返回 ${r.status}`);
+  }
+  return (await r.json()) as TraceListResponse;
 }

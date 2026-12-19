@@ -23,10 +23,11 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from . import compose, deepseek, export_html, styles
+from . import blackboard, compose, deepseek, export_html, risk, styles, trace as trace_mod
 
 # 计划步骤：revise 是条件步骤，触发时即时插入，不预先写进 planned
 PLANNED_STEPS: list[dict[str, str]] = [
+    {"id": "risk", "label": "输入风险检查"},
     {"id": "retrieve", "label": "检索语料"},
     {"id": "compose", "label": "Agent 成稿"},
     {"id": "review", "label": "发前检查"},
@@ -58,20 +59,55 @@ def _strip_internal_fields(result: dict) -> dict:
     return out
 
 
-async def run_pipeline_stream(
+# ---------- 输入侧风险闸门 ----------
+
+
+async def _stage_risk(board: blackboard.RunBoard, topic: str) -> AsyncIterator[dict]:
+    """阶段 0：输入侧风险闸门——选题本身越界则直接拦截，不进入检索与成稿。
+
+    命中即抛 RiskBlocked（由调用方转 422 事件），同时把原因写进黑板与 trace。
+    """
+    board.claim("risk", actor="gatekeeper")
+    result = risk.check_topic(topic)
+    board.put("risk", result.summary())
+    if result.blocked:
+        board.fail("risk", detail="; ".join(h.message for h in result.hits))
+        raise RiskBlocked(result)
+    board.done("risk", detail="输入选题通过风险校验")
+    yield {
+        "type": "step",
+        "id": "risk",
+        "label": "输入风险检查",
+        "detail": "通过",
+    }
+
+
+class RiskBlocked(Exception):
+    """选题被风险闸门拦截；携带命中项供接口层转成 422。"""
+
+    def __init__(self, result: "risk.RiskResult") -> None:
+        self.result = result
+        super().__init__("; ".join(h.message for h in result.hits))
+
+
+# ---------- 黑板驱动：五个阶段各自只依赖黑板与参数 ----------
+
+
+async def _stage_retrieve(
+    board: blackboard.RunBoard,
     topic: str,
     rules: list[dict],
-    settings: deepseek.Settings | None = None,
-    client: httpx.AsyncClient | None = None,
-    style: str = "auto",
-    auto_revise: bool = True,
-    platform: str = styles.DEFAULT_PLATFORM,
+    settings: deepseek.Settings | None,
+    style: str,
+    platform: str,
 ) -> AsyncIterator[dict]:
-    """端到端成稿，逐步发步骤事件；最终 done 的 result 可直接下发前端。"""
-    # 1. 检索（确定性）：定平台与文体 + 混合检索素材 + 拼提示
+    """阶段 1：检索（确定性）——定平台与文体 + 混合检索素材 + 拼提示。"""
+    board.claim("retrieve", actor="retriever")
     ctx = compose._prepare(topic, rules, style, settings, platform)
     mode = ctx.get("mode", compose.MODE_GROUNDED)
-    yield {
+    board.put("ctx", ctx)
+    board.put("mode", mode)
+    meta_event: dict[str, Any] = {
         "type": "meta",
         "style": styles.style_meta(ctx["spec"], style),
         "platform": ctx["platform"],
@@ -79,20 +115,25 @@ async def run_pipeline_stream(
         "sourceCount": len(ctx["blocks"]),
         "mode": mode,
     }
+    yield meta_event
     terms = "、".join(ctx["meta"].get("terms") or [])[:60]
     detail = (
         f"语料未覆盖该选题 · 通识兜底（检索词 {terms}）"
         if mode == compose.MODE_GENERAL
         else f"命中 {len(ctx['blocks'])} 条候选素材，成稿后将逐段核对出处（检索词 {terms}）"
     )
-    yield {
-        "type": "step",
-        "id": "retrieve",
-        "label": "检索语料",
-        "detail": detail,
-    }
+    board.done("retrieve", detail=detail)
+    yield {"type": "step", "id": "retrieve", "label": "检索语料", "detail": detail}
 
-    # 2. 成稿（模型）：复用流式调用，逐字吐原始 JSON 片段
+
+async def _stage_compose(
+    board: blackboard.RunBoard,
+    client: httpx.AsyncClient | None,
+) -> AsyncIterator[dict]:
+    """阶段 2：成稿（模型）——逐字吐原始 JSON 片段，解析后写回黑板。"""
+    ctx = board.get("ctx")
+    mode = board.get("mode")
+    board.claim("compose", actor="writer")
     buf: list[str] = []
     async for delta in compose._stream_model_raw(
         ctx["cfg"], ctx["system_prompt"], ctx["user_prompt"], client
@@ -104,79 +145,176 @@ async def run_pipeline_stream(
     if not article.get("sections"):
         raise deepseek.DeepSeekUnavailable("模型返回内容不完整，请重试")
     prepared = compose.check_citations(article, ctx["blocks"], mode)
+    board.put("article", article)
+    board.put("prepared", prepared)
     paragraph_count = prepared.get("paragraphCount", 0)
     general_count = prepared.get("generalParagraphs", 0)
-    # 用成稿后的最终模式，不用检索预判：弱相关素材命中不少也会写出通识段
     compose_detail = (
         f"完成 {paragraph_count} 段（{general_count} 段通识撰写，需核对）"
         if general_count
         else f"完成 {paragraph_count} 个有据段落"
     )
-    yield {
-        "type": "step",
-        "id": "compose",
-        "label": "Agent 成稿",
-        "detail": compose_detail,
-    }
+    board.done("compose", detail=compose_detail)
+    yield {"type": "step", "id": "compose", "label": "Agent 成稿", "detail": compose_detail}
 
-    # 3. 发前检查（确定性规则引擎）：先组装一次，拿到 review 再决定是否修订
-    result = compose._assemble(topic, article, ctx, rules, style)
+
+async def _stage_review(
+    board: blackboard.RunBoard,
+    topic: str,
+    rules: list[dict],
+    style: str,
+) -> AsyncIterator[dict]:
+    """阶段 3：发前检查（确定性规则引擎）——先组装一次，拿到 review 再决定是否修订。"""
+    board.claim("review", actor="checker")
+    result = compose._assemble(topic, board.get("article"), board.get("ctx"), rules, style)
+    board.put("result", result)
     initial_counts = dict(result["review"]["counts"])
+    board.put("initialCounts", initial_counts)
+    review_detail = f"{initial_counts.get('error', 0)} 错 / {initial_counts.get('warn', 0)} 警"
+    board.done("review", detail=review_detail)
     yield {
         "type": "step",
         "id": "review",
         "label": "发前检查",
-        "detail": f"{initial_counts.get('error', 0)} 错 / {initial_counts.get('warn', 0)} 警",
+        "detail": review_detail,
         "review": result["review"],
     }
 
-    # 4. 自动修订（模型）：只在 error 级命中时转一轮，避免把 warn 也当错误改
-    trace: list[dict[str, Any]] = []
-    if auto_revise and initial_counts.get("error", 0) > 0:
-        instruction = revise_instruction(result["review"])
-        if instruction:
-            yield {
-                "type": "step",
-                "id": "revise",
-                "label": "自动修订",
-                "detail": f"修正 {initial_counts['error']} 项规范问题",
-            }
-            for _ in range(MAX_REVISIONS):
-                revised = await compose.revise_article(
-                    topic,
-                    result["article"],
-                    instruction,
-                    ctx["blocks"],
-                    ctx["rule_items"],
-                    rules,
-                    settings=ctx["cfg"],
-                    client=client,
-                    style=style,
-                    platform=ctx["platform"]["id"],
-                )
-                result = revised
-                trace.append({
-                    "instruction": instruction,
-                    "before": initial_counts,
-                    "after": dict(revised["review"]["counts"]),
-                })
 
-    # 5. 导出：公众号出内联样式 HTML，小红书出可直接粘贴的纯文本
+async def _stage_revise(
+    board: blackboard.RunBoard,
+    topic: str,
+    rules: list[dict],
+    client: httpx.AsyncClient | None,
+    style: str,
+    auto_revise: bool,
+) -> AsyncIterator[dict]:
+    """阶段 4：自动修订（条件）——只在 error 级命中时转一轮，避免把 warn 也当错误改。"""
+    initial_counts = board.get("initialCounts")
+    result = board.get("result")
+    if not (auto_revise and initial_counts.get("error", 0) > 0):
+        board.skip("revise", reason="没有需要修订的 error")
+        return
+    instruction = revise_instruction(result["review"])
+    if not instruction:
+        board.skip("revise", reason="没有可执行的改稿指令")
+        return
+    board.claim("revise", actor="reviser")
+    detail = f"修正 {initial_counts['error']} 项规范问题"
+    yield {"type": "step", "id": "revise", "label": "自动修订", "detail": detail}
+    trace: list[dict[str, Any]] = []
+    for _ in range(MAX_REVISIONS):
+        revised = await compose.revise_article(
+            topic,
+            result["article"],
+            instruction,
+            board.get("ctx")["blocks"],
+            board.get("ctx")["rule_items"],
+            rules,
+            settings=board.get("ctx")["cfg"],
+            client=client,
+            style=style,
+            platform=board.get("ctx")["platform"]["id"],
+        )
+        result = revised
+        trace.append(
+            {
+                "instruction": instruction,
+                "before": initial_counts,
+                "after": dict(revised["review"]["counts"]),
+            }
+        )
+    board.put("result", result)
+    board.put("revisions", trace)
+    board.done("revise", detail=detail)
+
+
+def _stage_export(board: blackboard.RunBoard) -> dict[str, Any]:
+    """阶段 5：导出——公众号出内联样式 HTML，小红书出可直接粘贴的纯文本。"""
+    board.claim("export", actor="exporter")
+    result = board.get("result")
     if result.get("plain"):
         detail = f"小红书纯文本已就绪 · {len(result['plain'])} 字符"
     else:
         detail = f"内联样式 HTML 已就绪 · {len(result.get('html', ''))} 字符"
-    yield {
-        "type": "step",
-        "id": "export",
-        "label": "排版导出",
-        "detail": detail,
-    }
+    board.done("export", detail=detail)
+    return {"type": "step", "id": "export", "label": "排版导出", "detail": detail}
 
+
+async def run_pipeline_stream(
+    topic: str,
+    rules: list[dict],
+    settings: deepseek.Settings | None = None,
+    client: httpx.AsyncClient | None = None,
+    style: str = "auto",
+    auto_revise: bool = True,
+    platform: str = styles.DEFAULT_PLATFORM,
+    recorder: "trace_mod.RunRecorder | None" = None,
+) -> AsyncIterator[dict]:
+    """端到端成稿，逐步发步骤事件；最终 done 的 result 可直接下发前端。
+
+    内部由黑板（RunBoard）驱动：五个阶段各自「认领任务 → 读产物 → 写产物」，
+    阶段之间不互相调用；以后换编排（多 Agent 并发/条件跳转）只换调度，不动阶段实现。
+    """
+    board = blackboard.RunBoard(
+        run_id=recorder.run_id if recorder is not None else blackboard.new_board_id(),
+        topic=topic,
+        platform=platform,
+        style=style,
+    )
+    board.plan(PLANNED_STEPS)
+
+    def _record(step_event: dict[str, Any]) -> None:
+        if recorder is not None:
+            recorder.step(
+                {"id": step_event.get("id"), "label": step_event.get("label"), "detail": step_event.get("detail")}
+            )
+
+    # 0. 输入侧风险闸门：命中则抛 RiskBlocked，由调用方转 422 / error 事件
+    async for event in _stage_risk(board, topic):
+        if event["type"] == "step":
+            _record(event)
+        yield event
+
+    # 1. 检索
+    async for event in _stage_retrieve(board, topic, rules, settings, style, platform):
+        if event["type"] == "meta" and recorder is not None:
+            event["runId"] = recorder.run_id
+        if event["type"] == "step":
+            _record(event)
+        yield event
+
+    # 2. 成稿
+    async for event in _stage_compose(board, client):
+        if event["type"] == "step":
+            _record(event)
+        yield event
+
+    # 3. 发前检查
+    async for event in _stage_review(board, topic, rules, style):
+        if event["type"] == "step":
+            _record(event)
+        yield event
+
+    # 4. 自动修订（条件）
+    async for event in _stage_revise(board, topic, rules, client, style, auto_revise):
+        if event["type"] == "step":
+            _record(event)
+        yield event
+
+    # 5. 导出
+    export_event = _stage_export(board)
+    _record(export_event)
+    yield export_event
+
+    result = board.get("result")
     final = _strip_internal_fields(result)
     final["pipeline"] = {
         "autoRevise": auto_revise,
-        "revisions": trace,
+        "revisions": board.get("revisions") or [],
         "finalCounts": result["review"]["counts"],
+        "board": board.summary(),
     }
+    if recorder is not None:
+        recorder.finish(final)
     yield {"type": "done", "result": final}

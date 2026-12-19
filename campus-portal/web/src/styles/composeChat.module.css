@@ -187,6 +187,9 @@
   gap: 10px;
   margin-bottom: 12px;
 }
+.replySpacer {
+  flex: 1 1 auto;
+}
 .replyBadge {
   font-family: var(--mono);
   font-size: 11px;

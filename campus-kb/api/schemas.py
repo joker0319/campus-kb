@@ -396,3 +396,34 @@ class DraftsSaveRequest(BaseModel):
     """整份覆盖该用户的草稿列表（前端以「本地列表 ± 本次改动」整体提交）。"""
 
     drafts: list[DraftItem] = Field(default_factory=list, max_length=20)
+
+
+# ---------- 运行追踪（Run / Step Trace） ----------
+
+
+class TraceStep(BaseModel):
+    id: str = ""
+    label: str = ""
+    detail: str = ""
+    at: int = 0
+    ms: int = 0
+
+
+class TraceRun(BaseModel):
+    """一次流水线运行的摘要（列表页用）。"""
+
+    runId: str
+    at: int = 0
+    topic: str = ""
+    platform: str = "wechat"
+    style: str = "auto"
+    ok: bool = False
+    error: str | None = None
+    stepCount: int = 0
+    totalMs: int = 0
+    finalCounts: dict | None = None
+
+
+class TraceListResponse(BaseModel):
+    total: int
+    items: list[TraceRun]

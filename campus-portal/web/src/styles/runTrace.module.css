@@ -1,0 +1,183 @@
+/* 运行轨迹面板：折叠在成稿操作条下方，展开显示步骤耗时与黑板任务 */
+.wrap {
+  width: 100%;
+}
+/* 放在回复头右侧：本身只是一个元信息小入口，不抢操作条 */
+.wrapHead {
+  position: relative;
+  width: auto;
+}
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background 140ms ease;
+}
+.toggle:hover {
+  color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 8%, transparent);
+}
+.toggle:hover {
+  color: var(--brand);
+  border-color: var(--brand);
+  background: var(--paper);
+}
+.chevron {
+  font-size: 10px;
+  color: var(--ink-4);
+}
+.panel {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sunk) 55%, var(--surface));
+}
+.muted {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-4);
+  font-family: var(--mono);
+}
+.error {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--brand);
+}
+.block + .block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 60%, transparent);
+}
+.heading {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-family: var(--mono);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+.steps,
+.tasks,
+.events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.stepLabel {
+  font-weight: 600;
+}
+.ms {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-4);
+}
+.stepDetail {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+}
+.done {
+  background: var(--brand-tint);
+  border-color: color-mix(in srgb, var(--brand) 40%, transparent);
+  color: var(--brand);
+}
+.skipped {
+  color: var(--ink-4);
+  background: var(--sunk);
+}
+.failed {
+  color: #b3261e;
+  border-color: color-mix(in srgb, #b3261e 40%, transparent);
+  background: color-mix(in srgb, #b3261e 8%, var(--surface));
+}
+.running {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+.pending {
+  color: var(--ink-3);
+}
+.taskLabel {
+  font-weight: 600;
+  color: var(--ink);
+}
+.by {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+.taskDetail {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.eventType {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.eventTask {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--brand);
+}
+.eventActor {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.eventAt {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+.eventMsg {
+  color: var(--ink-2);
+  font-size: 11.5px;
+}

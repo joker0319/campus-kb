@@ -34,6 +34,7 @@ from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import pipeline  # noqa: E402
 from . import search as corpus_search  # noqa: E402
+from . import trace as trace_store  # noqa: E402
 
 from .schemas import (  # noqa: E402
     AgentRequest,
@@ -63,6 +64,8 @@ from .schemas import (  # noqa: E402
     SaveFinalRequest,
     Finding,
     PipelineRequest,
+    TraceListResponse,
+    TraceRun,
     ReviewFileResponse,
     ReviewRequest,
     ReviewResponse,
@@ -471,13 +474,30 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
             detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥",
         )
 
+    recorder = trace_store.RunRecorder(
+        topic=req.topic,
+        platform=req.platform,
+        style=req.style,
+        auto_revise=req.autoRevise,
+    )
+
     async def frames():
         try:
             async for event in pipeline.run_pipeline_stream(
                 req.topic, engine[0], style=req.style, auto_revise=req.autoRevise,
-                platform=req.platform,
+                platform=req.platform, recorder=recorder,
             ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except pipeline.RiskBlocked as exc:
+            recorder.fail("; ".join(h.message for h in exc.result.hits))
+            payload = {
+                "type": "error",
+                "code": "risk_blocked",
+                "message": "选题未通过输入风险检查：" + "；".join(h.message for h in exc.result.hits),
+                "risk": exc.result.summary(),
+                "runId": recorder.run_id,
+            }
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
         except (
             deepseek.DeepSeekUnavailable,
             deepseek.DeepSeekNotConfigured,
@@ -486,7 +506,8 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
             TypeError,
             ValueError,
         ) as exc:
-            payload = {"type": "error", "message": str(exc)}
+            recorder.fail(str(exc))
+            payload = {"type": "error", "message": str(exc), "runId": recorder.run_id}
             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
@@ -498,6 +519,28 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ---------- 运行追踪（Run / Step Trace）----------
+
+
+@app.get("/api/traces", response_model=TraceListResponse)
+def list_traces(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> TraceListResponse:
+    """最近 N 次成稿流水线运行（摘要，按时间倒序）。"""
+    runs = [TraceRun(**x) for x in trace_store.list_runs(limit=limit)]
+    return TraceListResponse(total=len(runs), items=runs)
+
+
+@app.get("/api/traces/{run_id}")
+def get_trace(run_id: str, user: UserDep) -> dict:
+    """一次运行的完整步骤（含每步耗时与摘要）。"""
+    try:
+        record = trace_store.load_run(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    return record
 
 
 @app.post("/api/compose/revise")

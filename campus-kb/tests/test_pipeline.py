@@ -97,12 +97,13 @@ def test_pipeline_event_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
     events = _collect()
 
     types = [e["type"] for e in events]
-    assert types[0] == "meta"
-    assert [s["id"] for s in events[0]["steps"]] == ["retrieve", "compose", "review", "export"]
-    assert events[1]["id"] == "retrieve"
+    # 风险闸门先过：第一个事件是 risk step，然后才是 meta（步骤清单）
+    assert types[0] == "step" and events[0]["id"] == "risk"
+    meta = next(e for e in events if e["type"] == "meta")
+    assert [s["id"] for s in meta["steps"]] == ["risk", "retrieve", "compose", "review", "export"]
     # delta 夹在 retrieve / compose 两个 step 之间
     step_ids = [e.get("id") for e in events if e["type"] == "step"]
-    assert step_ids == ["retrieve", "compose", "review", "export"]
+    assert step_ids == ["risk", "retrieve", "compose", "review", "export"]
     assert any(e["type"] == "delta" for e in events)
     assert events[-1]["type"] == "done"
     result = events[-1]["result"]

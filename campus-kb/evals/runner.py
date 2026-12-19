@@ -1,0 +1,221 @@
+"""评测总入口：一条命令跑完成稿 / 检索两类评测，输出汇总与报告。
+
+平台化第三步：把散落的两个评测脚本（compose_eval / rag_eval）收进统一 runner。
+
+设计取舍：
+- 只做「编排 + 汇总 + 落报告」，评测逻辑仍由 compose_eval / rag_eval 负责，
+  避免把两套判定规则复制一份漂移。
+- 检索评测在没有语料时（CI 干净检出）自动跳过；成稿评测在未配置 DEEPSEEK_API_KEY
+  时跳过（与 compose_eval 原有行为一致）。
+- 报告写到 data/eval-reports/<时间戳>.json，便于和历史对比；gitignore 已忽略 data/。
+- evaluate_* 接受传进来的行结果，便于单测不调真实模型/语料。
+
+用法：
+    cd campus-kb
+    python -m evals.runner                    # 跑所有可跑的
+    python -m evals.runner --only compose     # 只跑成稿
+    python -m evals.runner --only rag --mode keyword
+    python -m evals.runner --json             # 输出机器可读
+    python -m evals.runner --fail-under 0.7   # 任一项低于阈值退出码 1
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from evals import compose_eval, rag_eval
+
+CASES = ("compose", "rag")
+
+
+def reports_dir() -> Path:
+    base = os.environ.get("CAMPUS_DATA_DIR")
+    return (Path(base) if base else Path(__file__).resolve().parent.parent / "data") / "eval-reports"
+
+
+def list_cases(suite: str) -> list[dict[str, Any]]:
+    """读评测集元信息（不跑模型/检索），用于汇报与空集判断。"""
+    if suite == "compose":
+        return compose_eval.load_cases()
+    if suite == "rag":
+        return rag_eval.load_cases()
+    raise ValueError(f"未知评测套件：{suite}")
+
+
+def summarize_compose(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """成稿评测汇总：通过率 + 常见失败项统计（失败原因归因）。"""
+    total = len(rows)
+    passed = sum(1 for r in rows if r.get("passed"))
+    fail_reasons: dict[str, int] = {}
+    for r in rows:
+        for name, ok in (r.get("checks") or {}).items():
+            if not ok:
+                fail_reasons[name] = fail_reasons.get(name, 0) + 1
+    return {
+        "suite": "compose",
+        "cases": total,
+        "passed": passed,
+        "failed": total - passed,
+        "passRate": round(passed / total, 3) if total else 0.0,
+        "failReasons": fail_reasons,
+    }
+
+
+def summarize_rag(report: dict[str, Any]) -> dict[str, Any]:
+    s = report.get("summary") or {}
+    return {
+        "suite": "rag",
+        "cases": s.get("cases", 0),
+        "hits": s.get("hits", 0),
+        "hit_at_k": s.get("hit_at_k", 0.0),
+        "mrr": s.get("mrr", 0.0),
+        "degraded": s.get("degraded", True),
+        "mode": s.get("mode", ""),
+    }
+
+
+def _run_compose(topic: str = "") -> dict[str, Any]:
+    """跑成稿评测；缺密钥返回 skipped 说明而不是失败。"""
+    from api import deepseek
+
+    settings = deepseek.get_settings()
+    if not settings.configured:
+        return {"suite": "compose", "status": "skipped", "reason": "未配置 DEEPSEEK_API_KEY"}
+    cases = compose_eval.load_cases()
+    import checker
+
+    rules, _ = checker.load_rules()
+    rows: list[dict[str, Any]] = []
+    for case in cases:
+        print(f"→ compose/{case['id']} …", flush=True)
+        try:
+            rows.append(asyncio.run(compose_eval.run_case(case, rules, settings)))
+        except Exception as exc:  # 单条失败不中断整轮
+            rows.append({"id": case["id"], "passed": False, "checks": {"执行": False}, "error": str(exc)})
+    summary = summarize_compose(rows)
+    return {"suite": "compose", "status": "ran", "summary": summary, "rows": rows}
+
+
+def _run_rag(mode: str = "keyword", k: int = 5) -> dict[str, Any]:
+    """跑检索评测；没有语料时跳过（CI 干净检出）。"""
+    from api.search import SCOPE_PUBLIC, corpus_dir, load_corpus
+
+    try:
+        docs = load_corpus(str(corpus_dir()), SCOPE_PUBLIC)
+    except Exception:
+        docs = []
+    if not docs:
+        return {"suite": "rag", "status": "skipped", "reason": "本地无语料（CI 干净检出）"}
+    cases = rag_eval.load_cases()
+    rag_eval.validate_cases(cases)
+    report = rag_eval.evaluate(cases, mode=mode, k=k)
+    return {"suite": "rag", "status": "ran", "summary": summarize_rag(report), "rows": report.get("rows", [])}
+
+
+def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
+              run_rag: Callable[..., dict] = _run_rag, mode: str = "keyword") -> dict[str, Any]:
+    """执行一个套件；函数可注入便于单测。"""
+    if suite == "compose":
+        return run_compose()
+    if suite == "rag":
+        return run_rag(mode=mode)
+    raise ValueError(f"未知评测套件：{suite}")
+
+
+def build_report(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """汇总总报告：各套件结果 + 总判定（可跑项都通过）。"""
+    ran = [r for r in results if r.get("status") == "ran"]
+    skipped = [r for r in results if r.get("status") == "skipped"]
+    overall = {
+        "ran": [r["suite"] for r in ran],
+        "skipped": [r["suite"] for r in skipped],
+        "composePassRate": next(
+            (r["summary"]["passRate"] for r in ran if r["suite"] == "compose"), None
+        ),
+        "ragHitAtK": next((r["summary"]["hit_at_k"] for r in ran if r["suite"] == "rag"), None),
+    }
+    return {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "results": results,
+        "overall": overall,
+    }
+
+
+def print_summary(report: dict[str, Any]) -> None:
+    print("\n=== 评测汇总 ===")
+    for r in report["results"]:
+        if r.get("status") == "skipped":
+            print(f"- {r['suite']}: 跳过（{r.get('reason', '')}）")
+            continue
+        s = r.get("summary") or {}
+        if r["suite"] == "compose":
+            print(
+                f"- compose: 通过 {s.get('passed')}/{s.get('cases')}"
+                f"（{s.get('passRate', 0):.0%}）"
+                + (f"｜失败项 {s['failReasons']}" if s.get("failReasons") else "")
+            )
+        else:
+            print(
+                f"- rag: hit@k={s.get('hit_at_k', 0):.1%} MRR={s.get('mrr', 0):.4f}"
+                f"（{s.get('hits')}/{s.get('cases')}，模式 {s.get('mode')}）"
+            )
+
+
+def write_report(report: dict[str, Any], at: datetime | None = None) -> Path:
+    d = reports_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    stamp = (at or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%S")
+    path = d / f"{stamp}.json"
+    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def below_threshold(report: dict[str, Any], fail_under: float | None) -> bool:
+    if fail_under is None:
+        return False
+    o = report.get("overall") or {}
+    if o.get("composePassRate") is not None and o["composePassRate"] < fail_under:
+        return True
+    if o.get("ragHitAtK") is not None and o["ragHitAtK"] < fail_under:
+        return True
+    return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="评测总入口（compose + rag）")
+    parser.add_argument("--only", choices=CASES, help="只跑某一套件")
+    parser.add_argument("--mode", default="keyword", choices=["hybrid", "keyword", "semantic"])
+    parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    parser.add_argument("--fail-under", type=float, help="任一套件指标低于此值时退出码 1")
+    parser.add_argument("--no-report", action="store_true", help="不写报告文件")
+    args = parser.parse_args(argv)
+
+    suites = [args.only] if args.only else list(CASES)
+    results: list[dict[str, Any]] = []
+    for suite in suites:
+        print(f"\n### {suite} ###", flush=True)
+        results.append(run_suite(suite, mode=args.mode))
+
+    report = build_report(results)
+    if not args.json:
+        print_summary(report)
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    if not args.no_report:
+        path = write_report(report)
+        if not args.json:
+            print(f"报告已写入 {path}")
+    if below_threshold(report, args.fail_under):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

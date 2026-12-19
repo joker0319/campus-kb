@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { postAgent, postChat, postReview, reviewFile, toIssue, toSeverity } from './api';
+import {
+  getTrace,
+  listTraces,
+  postAgent,
+  postChat,
+  postReview,
+  reviewFile,
+  streamPipeline,
+  toIssue,
+  toSeverity,
+} from './api';
 import fixture from '../test/fixtures/review.json';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -162,5 +172,126 @@ describe('API 映射层', () => {
       }),
     );
     await expect(postAgent('你好')).rejects.toThrow('DeepSeek Agent 调用失败');
+  });
+});
+
+describe('streamPipeline 事件解析', () => {
+  const sse = (events: unknown[]) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder();
+          for (const e of events)
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(e)}\n\n`));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    );
+
+  it('解析顶层 step 事件并回调 onStep，done 返回结果', async () => {
+    const steps: { id: string; label: string; detail: string }[] = [];
+    const done = { topic: 't', article: { title: '标题' } };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          sse([
+            {
+              type: 'meta',
+              style: { id: 'news', name: '新闻动态', auto: true },
+              steps: [{ id: 'risk', label: '输入风险检查' }],
+              sourceCount: 1,
+            },
+            { type: 'step', id: 'risk', label: '输入风险检查', detail: '通过' },
+            { type: 'step', id: 'retrieve', label: '检索语料', detail: '命中 1 条' },
+            { type: 'done', result: done },
+          ]),
+        ),
+      ),
+    );
+
+    const result = await streamPipeline('选题', 'auto', {
+      onMeta: (_style, planned) => {
+        expect(planned.map((p) => p.id)).toEqual(['risk']);
+      },
+      onStep: (s) => steps.push({ id: s.id, label: s.label, detail: s.detail }),
+    });
+
+    expect(steps).toEqual([
+      { id: 'risk', label: '输入风险检查', detail: '通过' },
+      { id: 'retrieve', label: '检索语料', detail: '命中 1 条' },
+    ]);
+    expect(result).toEqual(done);
+  });
+
+  it('error 事件（如输入风险拦截）转成抛出错误', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          sse([
+            {
+              type: 'error',
+              code: 'risk_blocked',
+              message: '选题未通过输入风险检查：选题包含高风险词「邪教」',
+            },
+          ]),
+        ),
+      ),
+    );
+
+    await expect(streamPipeline('选题', 'auto', {})).rejects.toThrow(/未通过输入风险检查/);
+  });
+});
+
+describe('运行轨迹接口', () => {
+  it('getTrace 解析步骤与黑板', async () => {
+    const detail = {
+      runId: 'tr-1',
+      ok: true,
+      steps: [{ id: 'risk', label: '输入风险检查', detail: '通过', ms: 4 }],
+      board: { tasks: [], events: [], artifactNames: [] },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify(detail), { status: 200 }))),
+    );
+    const got = await getTrace('tr-1');
+    expect(got.runId).toBe('tr-1');
+    expect(got.steps[0]?.id).toBe('risk');
+  });
+
+  it('getTrace 404 时抛出后端 detail', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response('{"detail":"运行记录不存在"}', { status: 404 }))),
+    );
+    await expect(getTrace('tr-missing')).rejects.toThrow('运行记录不存在');
+  });
+
+  it('listTraces 返回摘要列表', async () => {
+    const payload = {
+      total: 1,
+      items: [
+        {
+          runId: 'tr-1',
+          at: 1,
+          topic: '选题',
+          platform: 'wechat',
+          style: 'auto',
+          ok: true,
+          stepCount: 5,
+          totalMs: 20,
+        },
+      ],
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }))),
+    );
+    const got = await listTraces(5);
+    expect(got.total).toBe(1);
+    expect(got.items[0]?.runId).toBe('tr-1');
   });
 });

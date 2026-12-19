@@ -41,6 +41,14 @@ jobs:
           DEEPSEEK_API_KEY: ""
         run: uv run pytest -q
 
+      - name: 评测 runner（无密钥/无语料自动跳过）
+        env:
+          CAMPUS_EMBEDDING: "off"
+          DEEPSEEK_API_KEY: ""
+        run: |
+          # 干净检出没有真实语料、也没有密钥：runner 会把两个套件标为 skipped 并退出 0
+          uv run python -m evals.runner --json --fail-under 0.7 --no-report
+
   frontend:
     name: 前端类型检查、代码检查与测试
     runs-on: ubuntu-latest

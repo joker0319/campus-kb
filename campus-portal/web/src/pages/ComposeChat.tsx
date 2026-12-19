@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  getTrace,
   postRevise,
   streamPipeline,
   type ComposePlatformId,
@@ -25,6 +26,7 @@ import { DRAFT_OPEN } from './ComposeWrapped';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import { ComposeAvatar, ComposeTitle } from '../components/ComposeAvatar';
 import { ComposeComposer } from '../components/ComposeComposer';
+import { RunTracePanel } from '../components/RunTracePanel';
 import s from '../styles/composeChat.module.css';
 
 const PLATFORMS: readonly { id: ComposePlatformId; name: string }[] = [
@@ -53,6 +55,8 @@ type Turn = {
   readonly collapsed?: boolean;
   /** 这篇成稿在草稿箱里的 id（校稿台回写改稿时据此定位） */
   readonly draftId?: string;
+  /** 服务端运行轨迹 id（meta 事件携带，用于「运行轨迹」面板拉完整记录） */
+  readonly runId?: string;
 };
 
 /** 把文章结构拼回纯文本（改稿基准正文）。 */
@@ -147,6 +151,7 @@ export default function ComposeChat() {
             metaStyle = meta;
             patch(id, { styleInfo: meta, planned });
           },
+          onRunId: (runId) => patch(id, { runId }),
           onStep: (step) =>
             setTurns((prev) =>
               prev.map((t) => (t.id === id ? { ...t, steps: [...(t.steps ?? []), step] } : t)),
@@ -532,6 +537,13 @@ export default function ComposeChat() {
                           : '部分通识'}
                       </span>
                     )}
+                    <span className={s.replySpacer} />
+                    <RunTracePanel
+                      runId={t.runId}
+                      board={t.result.pipeline?.board}
+                      steps={t.steps}
+                      onLoadDetail={getTrace}
+                    />
                   </div>
                   <h2 className={s.articleTitle}>{t.result.article.title}</h2>
                   {t.result.article.lead && <p className={s.lead}>{t.result.article.lead}</p>}
