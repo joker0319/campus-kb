@@ -29,6 +29,7 @@ from . import blackboard, compose, deepseek, export_html, risk, styles, trace as
 PLANNED_STEPS: list[dict[str, str]] = [
     {"id": "risk", "label": "输入风险检查"},
     {"id": "retrieve", "label": "检索语料"},
+    {"id": "plan", "label": "大纲规划"},
     {"id": "compose", "label": "Agent 成稿"},
     {"id": "review", "label": "发前检查"},
     {"id": "export", "label": "排版导出"},
@@ -126,6 +127,33 @@ async def _stage_retrieve(
     yield {"type": "step", "id": "retrieve", "label": "检索语料", "detail": detail}
 
 
+async def _stage_plan(
+    board: blackboard.RunBoard,
+    client: httpx.AsyncClient | None,
+    enabled: bool,
+) -> AsyncIterator[dict]:
+    """阶段 1.5：规划——先用大纲定结构（标题/导语/小节要点），成稿按大纲写。
+
+    预览版开关：enabled=False 时直接跳过，流水线与之前完全一致。
+    大纲失败不阻断成稿：标记 skipped，由 compose 按原策略一次成稿。
+    """
+    if not enabled:
+        board.skip("plan", reason="未开启大纲规划")
+        return
+    board.claim("plan", actor="planner")
+    try:
+        outline = await compose.plan_outline(board.get("ctx"), client, topic=board.topic)
+    except Exception as exc:  # 规划失败降级为一次成稿
+        board.skip("plan", reason=f"大纲生成失败：{exc}")
+        yield {"type": "step", "id": "plan", "label": "大纲规划", "detail": f"跳过（{exc}）"}
+        return
+    board.put("outline", outline)
+    n = len(outline.get("sections") or [])
+    detail = f"已规划 {n} 节：{outline.get('title') or '（未命名）'}"
+    board.done("plan", detail=detail)
+    yield {"type": "step", "id": "plan", "label": "大纲规划", "detail": detail}
+
+
 async def _stage_compose(
     board: blackboard.RunBoard,
     client: httpx.AsyncClient | None,
@@ -133,10 +161,15 @@ async def _stage_compose(
     """阶段 2：成稿（模型）——逐字吐原始 JSON 片段，解析后写回黑板。"""
     ctx = board.get("ctx")
     mode = board.get("mode")
+    outline = board.get("outline")
+    user_prompt = ctx["user_prompt"]
+    if outline:
+        # 大纲存在：把「按此大纲写」追加到用户提示末尾
+        user_prompt = f"{user_prompt}\n\n{compose.outline_prompt_block(outline)}"
     board.claim("compose", actor="writer")
     buf: list[str] = []
     async for delta in compose._stream_model_raw(
-        ctx["cfg"], ctx["system_prompt"], ctx["user_prompt"], client
+        ctx["cfg"], ctx["system_prompt"], user_prompt, client
     ):
         buf.append(delta)
         yield {"type": "delta", "text": delta}
@@ -250,6 +283,7 @@ async def run_pipeline_stream(
     auto_revise: bool = True,
     platform: str = styles.DEFAULT_PLATFORM,
     recorder: "trace_mod.RunRecorder | None" = None,
+    use_outline: bool = False,
 ) -> AsyncIterator[dict]:
     """端到端成稿，逐步发步骤事件；最终 done 的 result 可直接下发前端。
 
@@ -284,7 +318,14 @@ async def run_pipeline_stream(
             _record(event)
         yield event
 
-    # 2. 成稿
+    # 1.5 规划（预览开关）：定大纲，成稿按大纲写；失败自动降级
+    if use_outline:
+        async for event in _stage_plan(board, client, use_outline):
+            if event["type"] == "step":
+                _record(event)
+            yield event
+
+    # 2. 成稿（若有大纲，拼进 user_prompt）
     async for event in _stage_compose(board, client):
         if event["type"] == "step":
             _record(event)

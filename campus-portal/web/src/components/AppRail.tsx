@@ -23,6 +23,7 @@ export function AppRail({
   onOpenDraft,
   onRemoveDraft,
   onNew,
+  onBatch,
 }: {
   active: RailTab;
   drafts: readonly RailDraft[];
@@ -30,6 +31,8 @@ export function AppRail({
   onOpenDraft: (id: string) => void;
   onRemoveDraft: (id: string) => void;
   onNew?: () => void;
+  /** 打开「批量成稿」弹层（写文章页才提供） */
+  onBatch?: () => void;
 }) {
   const [user, setUser] = useState<string | null>(() => loadSession()?.email ?? null);
   const [open, setOpen] = useState(false);
@@ -93,6 +96,12 @@ export function AppRail({
             {item.label}
           </a>
         ))}
+        {onBatch && (
+          <button type="button" className={`${s.navItem} ${s.navItemAction}`} onClick={onBatch}>
+            批量成稿
+            <span className={s.badge}>批</span>
+          </button>
+        )}
       </nav>
 
       {/* 草稿箱入口：点开后在侧栏右侧浮出小方块 */}

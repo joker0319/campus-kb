@@ -1,0 +1,198 @@
+"""规划 + 按大纲成稿（预览版）：大纲提示、plan 阶段、按大纲写、失败降级。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from api import compose, deepseek, pipeline
+from api.deepseek import Settings
+
+OUTLINE = {
+    "title": "科研新突破",
+    "lead": "学校在科研平台建设上取得新进展。",
+    "sections": [
+        {"heading": "平台建设", "points": ["新增两个省级平台", "与三家企业签约"], "src": ["A1"]},
+        {"heading": "人才培养", "points": ["博士生入选计划"], "src": ["A2"]},
+    ],
+}
+
+ARTICLE_JSON = json.dumps(
+    {
+        "title": "科研新突破",
+        "lead": "导语",
+        "sections": [
+            {"heading": "平台建设", "paragraphs": [{"text": "新增两个省级平台。", "cites": ["A1"]}]},
+            {"heading": "人才培养", "paragraphs": [{"text": "博士生入选计划。", "cites": ["A2"]}]},
+        ],
+    },
+    ensure_ascii=False,
+)
+
+
+def _ctx() -> dict[str, Any]:
+    return {
+        "cfg": Settings(deepseek_api_key="sk-test", deepseek_model="test-model"),
+        "spec": {"id": "news", "name": "新闻动态", "platform": "wechat"},
+        "platform": {"id": "wechat", "name": "公众号"},
+        "blocks": [
+            {"ref": "A1", "text": "新增两个省级平台", "file": "a.txt", "line": 1},
+            {"ref": "A2", "text": "博士生入选计划", "file": "b.txt", "line": 1},
+        ],
+        "rule_items": [],
+        "meta": {"terms": ["科研"], "scanned": 2},
+        "mode": "grounded",
+        "user_prompt": "请围绕选题写公众号文章草稿。\n选题：科研突破\n\n素材",
+        "system_prompt": "sys",
+        "word_limit": None,
+    }
+
+
+def test_outline_prompt_block_contains_structure() -> None:
+    block = compose.outline_prompt_block(OUTLINE)
+    assert "【已定大纲】" in block
+    assert "科研新突破" in block
+    assert "1. 平台建设" in block and "新增两个省级平台" in block
+    assert "（素材：A1）" in block
+    assert "2. 人才培养" in block
+
+
+def test_plan_prompts_platform_specific() -> None:
+    system, user = compose.plan_prompts(_ctx(), "科研突破")
+    assert "大纲" in system and "只输出 JSON" in system
+    assert "公众号文章" in user and "科研" in user
+
+    xhs_ctx = _ctx()
+    xhs_ctx["platform"] = {"id": "xhs", "name": "小红书"}
+    system2, user2 = compose.plan_prompts(xhs_ctx, "校园开放日")
+    assert "小红书" in user2
+    assert "不分节" in system2
+
+
+def test_plan_outline_parses_model_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Resp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": json.dumps(OUTLINE, ensure_ascii=False)}}]}
+
+    class FakeHttp:
+        async def post(self, *a: Any, **k: Any) -> Resp:
+            return Resp()
+
+        async def aclose(self) -> None:
+            return None
+
+    out = asyncio.run(compose.plan_outline(_ctx(), client=FakeHttp()))  # type: ignore[arg-type]
+    assert out["title"] == "科研新突破"
+    assert [s["heading"] for s in out["sections"]] == ["平台建设", "人才培养"]
+    assert out["sections"][0]["src"] == ["A1"]
+
+
+def test_plan_outline_bad_json_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Resp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": "not json"}}]}
+
+    class FakeHttp:
+        async def post(self, *a: Any, **k: Any) -> Resp:
+            return Resp()
+
+        async def aclose(self) -> None:
+            return None
+
+    with pytest.raises(deepseek.DeepSeekUnavailable):
+        asyncio.run(compose.plan_outline(_ctx(), client=FakeHttp()))  # type: ignore[arg-type]
+
+
+def _patch_pipeline(monkeypatch: pytest.MonkeyPatch, plan_fails: bool = False) -> list[str]:
+    """替掉流水线依赖；返回成稿时收到的 user_prompt 列表（检查是否带大纲）。"""
+    seen_prompts: list[str] = []
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx())
+
+    async def fake_plan(ctx: dict, client: Any = None, topic: str = "") -> dict:
+        if plan_fails:
+            raise deepseek.DeepSeekUnavailable("大纲超时")
+        return OUTLINE
+
+    monkeypatch.setattr(compose, "plan_outline", fake_plan)
+
+    async def fake_raw(cfg, system_prompt, user_prompt, client):  # noqa: ANN001
+        seen_prompts.append(user_prompt)
+        yield ARTICLE_JSON
+
+    monkeypatch.setattr(compose, "_stream_model_raw", fake_raw)
+
+    def fake_assemble(topic, article, ctx, rules, style) -> dict:
+        return {
+            "topic": topic,
+            "article": article,
+            "markdown": "# x",
+            "html": "",
+            "sources": [],
+            "rules": [],
+            "meta": {},
+            "citations": {"grounded": True, "paragraphCount": 2},
+            "review": {"counts": {"total": 0, "error": 0, "warn": 0, "info": 0}, "findings": []},
+            "style": {"id": "news", "name": "新闻动态", "auto": True},
+            "model": "test-model",
+        }
+
+    monkeypatch.setattr(compose, "_assemble", fake_assemble)
+    return seen_prompts
+
+
+def test_pipeline_use_outline_runs_plan_and_writes_by_outline(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("科研突破", [], use_outline=True)]
+
+    events = asyncio.run(run())
+    steps = [e for e in events if e["type"] == "step"]
+    assert "plan" in [s["id"] for s in steps]
+    plan_step = next(s for s in steps if s["id"] == "plan")
+    assert "已规划 2 节" in plan_step["detail"]
+    # 成稿的 user_prompt 里带了大纲
+    assert prompts and "【已定大纲】" in prompts[0]
+    assert "平台建设" in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    board = done["result"]["pipeline"]["board"]
+    statuses = {t["id"]: t["status"] for t in board["tasks"]}
+    assert statuses["plan"] == "done"
+    # dashboard 的 state.artifacts 里没有产物名（trace 不含产物）；黑板事件里有 plan 认领/完成
+    types = [(e["type"], e["taskId"]) for e in board["events"]]
+    assert ("task_claimed", "plan") in types and ("task_done", "plan") in types
+
+
+def test_pipeline_plan_failure_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch, plan_fails=True)
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("科研突破", [], use_outline=True)]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "跳过" in plan_step["detail"]
+    # 大纲没生成 → 成稿 prompt 不带大纲，仍能正常出稿
+    assert prompts and "【已定大纲】" not in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    board = done["result"]["pipeline"]["board"]
+    assert {t["id"]: t["status"] for t in board["tasks"]}["plan"] == "skipped"
+
+
+def test_pipeline_without_outline_has_no_plan_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_pipeline(monkeypatch)
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("科研突破", [], use_outline=False)]
+
+    events = asyncio.run(run())
+    assert not any(e.get("id") == "plan" for e in events if e.get("type") == "step")

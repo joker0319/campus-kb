@@ -616,3 +616,18 @@
   border-color: var(--brand);
   transform: translateY(-1px);
 }
+
+/* 「先列大纲再成稿」预览开关：小号勾选，放在平台芯片下方 */
+.outlineToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  cursor: pointer;
+  user-select: none;
+}
+.outlineToggle input {
+  accent-color: var(--brand);
+}

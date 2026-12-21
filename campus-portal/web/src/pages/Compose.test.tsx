@@ -225,6 +225,7 @@ describe('写文章页', () => {
       style: 'auto',
       autoRevise: true,
       platform: 'wechat',
+      useOutline: false,
     });
   });
 
@@ -684,6 +685,7 @@ describe('写文章页 — 一键流水线', () => {
       style: 'auto',
       autoRevise: true,
       platform: 'wechat',
+      useOutline: false,
     });
   });
 

@@ -282,3 +282,22 @@
   font-family: var(--sans);
   font-size: 9.5px;
 }
+
+/* 「批量成稿」入口：按钮形态的导航项，带一个「批」角标 */
+.navItemAction {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--brand-tint);
+  color: var(--brand);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}

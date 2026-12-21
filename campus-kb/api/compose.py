@@ -1005,3 +1005,122 @@ async def revise_article(
         "figures": figs,
         "model": cfg.deepseek_model,
     }
+
+
+# ---------- 规划 + 按大纲成稿（预览版，开关开启时才走） ----------
+
+_PLAN_SYSTEM = """你是公众号/小红书内容策划。根据选题与检索到的素材，先给出一份文章大纲，
+只输出 JSON，不要 markdown 代码块，不要写正文。
+
+{
+  "title": "文章标题",
+  "lead": "导语要点，一两句",
+  "sections": [
+    {"heading": "小标题（小红书留空）", "points": ["这一节要讲清的事实/要点，2-4 条"], "src": ["A1"]}
+  ]
+}
+
+要求：
+- 小节 3–5 个（小红书可不分节，给 1 节即可），每节要点必须能落到素材编号上；
+- 标题、要点不要杜撰素材里没有的数字与人名；
+- 用户给的字数要求优先，大纲的详略按字数来定。"""
+
+_PLAN_JSON = """【输出结构】大纲 JSON（只给框架，不写正文）
+{
+  "title": "文章标题",
+  "lead": "导语要点，一两句",
+  "sections": [
+    {"heading": "小标题", "points": ["事实或要点 1", "要点 2"], "src": ["A1"]}
+  ]
+}"""
+
+
+def outline_prompt_block(outline: dict) -> str:
+    """把大纲写成附加到成稿 user_prompt 的「按此大纲写」段落。"""
+    lines = ["【已定大纲】按下面的大纲写正文，保持小节标题与顺序，每节把要点展开成段落并标注引用来源："]
+    if outline.get("title"):
+        lines.append(f"标题：{outline['title']}")
+    if outline.get("lead"):
+        lines.append(f"导语要点：{outline['lead']}")
+    for i, sec in enumerate(outline.get("sections") or [], 1):
+        heading = sec.get("heading") or f"第 {i} 节"
+        points = "；".join(str(p) for p in (sec.get("points") or []))
+        src = "、".join(str(s) for s in (sec.get("src") or []))
+        tail = f"（素材：{src}）" if src else ""
+        lines.append(f"{i}. {heading}：{points}{tail}")
+    return "\n".join(lines)
+
+
+def plan_prompts(ctx: dict, topic: str = "") -> tuple[str, str]:
+    """规划阶段的两份提示：系统提示（大纲结构）+ 用户提示（选题 + 素材 + 风格/字数）。"""
+    topic = topic or str(ctx.get("topic") or "")
+    system_prompt = _PLAN_SYSTEM
+    if ctx.get("platform", {}).get("id") == "xhs":
+        system_prompt = system_prompt.replace(
+            '{"heading": "小标题（小红书留空）", "points": ["这一节要讲清的事实/要点，2-4 条"], "src": ["A1"]}',
+            '{"heading": "", "points": ["这一段要讲清的事实/要点，2-4 条"], "src": ["A1"]}',
+        ).replace("小节 3–5 个（小红书可不分节，给 1 节即可）", "小红书不分节：给 1 节，points 列 4–6 条")
+    spec = ctx.get("spec") or {}
+    style_name = spec.get("name") or "auto"
+    word_limit = ctx.get("word_limit")
+    word_note = f"\n用户要求字数：{word_limit} 字左右（大纲按此控制详略）。" if word_limit else ""
+    subject = "小红书笔记" if ctx.get("platform", {}).get("id") == "xhs" else "公众号文章"
+    context = build_context(ctx.get("blocks") or [], ctx.get("rule_items") or [])
+    user_prompt = (
+        f"请为下面的选题写{subject}大纲（文体：{style_name}）。{word_note}\n"
+        f"选题：{topic}\n\n{context}"
+    )
+    return system_prompt, user_prompt
+
+
+async def plan_outline(
+    ctx: dict,
+    client: httpx.AsyncClient | None = None,
+    topic: str = "",
+) -> dict:
+    """调模型生成大纲（一次 JSON 调用）；返回 {title, lead, sections:[{heading,points,src}]}。"""
+    system_prompt, user_prompt = plan_prompts(ctx, topic)
+    url = f"{ctx['cfg'].deepseek_base_url.rstrip('/')}/chat/completions"
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=120)
+    try:
+        response = await http.post(
+            url,
+            headers={"Authorization": f"Bearer {ctx['cfg'].deepseek_api_key}", "Content-Type": "application/json"},
+            json={
+                "model": ctx["cfg"].deepseek_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.3,
+                "stream": False,
+                "response_format": {"type": "json_object"},
+            },
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"].get("content") or ""
+        data = json.loads(_strip_code_fence(content))
+        if not isinstance(data, dict):
+            raise ValueError("大纲不是 JSON 对象")
+        sections = data.get("sections") or []
+        if not sections:
+            raise ValueError("大纲缺少小节")
+        return {
+            "title": str(data.get("title") or ""),
+            "lead": str(data.get("lead") or ""),
+            "sections": [
+                {
+                    "heading": str(s.get("heading") or ""),
+                    "points": [str(p) for p in (s.get("points") or []) if str(p).strip()],
+                    "src": [str(s2) for s2 in (s.get("src") or [])],
+                }
+                for s in sections
+                if isinstance(s, dict)
+            ],
+        }
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise deepseek.DeepSeekUnavailable(f"大纲生成失败：{exc}") from exc
+    finally:
+        if owns_client:
+            await http.aclose()

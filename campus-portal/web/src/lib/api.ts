@@ -653,11 +653,12 @@ export async function streamPipeline(
   autoRevise = true,
   platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
+  useOutline = false,
 ): Promise<ComposeResult> {
   const r = await authFetch('/api/pipeline/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ topic, style, autoRevise, platform }),
+    body: JSON.stringify({ topic, style, autoRevise, platform, useOutline }),
     signal,
   });
   if (!r.ok) {
@@ -969,4 +970,76 @@ export async function listTraces(limit = 20): Promise<TraceListResponse> {
     throw new Error(detail?.detail || `运行轨迹列表返回 ${r.status}`);
   }
   return (await r.json()) as TraceListResponse;
+}
+
+// ---------- 任务队列（批量成稿） ----------
+
+export interface JobItem {
+  readonly topic: string;
+  readonly status: 'pending' | 'running' | 'done' | 'failed';
+  readonly runId?: string | null;
+  readonly draftId?: string | null;
+  readonly title?: string;
+  readonly error?: string | null;
+}
+
+export interface JobDetail {
+  readonly id: string;
+  readonly platform: string;
+  readonly style: string;
+  readonly status: string;
+  readonly createdAt: string;
+  readonly items: readonly JobItem[];
+}
+
+export interface JobSummary {
+  readonly id: string;
+  readonly topics: number;
+  readonly platform: string;
+  readonly status: string;
+  readonly counts: {
+    readonly pending: number;
+    readonly running: number;
+    readonly done: number;
+    readonly failed: number;
+  };
+  readonly createdAt: string;
+}
+
+/** 提交一批选题后台排队成稿。 */
+export async function createJob(
+  topics: readonly string[],
+  platform: ComposePlatformId = 'wechat',
+  style: ComposeStyleId = 'auto',
+): Promise<JobDetail> {
+  const r = await authFetch('/api/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ topics, platform, style }),
+  });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `提交任务失败（${r.status}）`);
+  }
+  return (await r.json()) as JobDetail;
+}
+
+export async function getJob(jobId: string): Promise<JobDetail> {
+  const r = await authFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `任务查询失败（${r.status}）`);
+  }
+  return (await r.json()) as JobDetail;
+}
+
+export async function listJobs(
+  limit = 20,
+): Promise<{ total: number; items: readonly JobSummary[] }> {
+  const r = await authFetch(`/api/jobs?limit=${limit}`);
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `任务列表失败（${r.status}）`);
+  }
+  return (await r.json()) as { total: number; items: readonly JobSummary[] };
 }

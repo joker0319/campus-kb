@@ -78,6 +78,8 @@ export default function ComposeChat() {
   const [platform, setPlatform] = useState<ComposePlatformId>('wechat');
   const [focused, setFocused] = useState(false);
   const [style] = useState<ComposeStyleId>('auto');
+  // 预览开关：先规划大纲再成稿（实测无稳定收益、耗时约 +1 倍，默认关，可手动开启对比）
+  const [useOutline, setUseOutline] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   // 草稿栏点击草稿 → 还原成一条已完成的回合
@@ -160,6 +162,8 @@ export default function ComposeChat() {
         },
         true,
         platform,
+        undefined,
+        useOutline,
       );
       typer.stop();
       const draftId = newDraftId();
@@ -456,6 +460,14 @@ export default function ComposeChat() {
                   </button>
                 ))}
               </div>
+              <label className={s.outlineToggle}>
+                <input
+                  type="checkbox"
+                  checked={useOutline}
+                  onChange={(e) => setUseOutline(e.target.checked)}
+                />
+                先列大纲再成稿（预览）
+              </label>
               <div className={s.suggestList} role="group" aria-label="示例提问">
                 {['写一篇介绍学校最新科研进展的推文', '写一篇校园开放日的小红书笔记'].map((q) => (
                   <button

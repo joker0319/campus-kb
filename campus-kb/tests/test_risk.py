@@ -101,4 +101,4 @@ def test_pipeline_risk_step_in_meta_and_done() -> None:
     board = __import__("api.blackboard", fromlist=["RunBoard"]).RunBoard(run_id="b", topic="新生报到")
     board.plan(pipeline.PLANNED_STEPS)
     assert [t.id for t in board.tasks][0] == "risk"
-    assert [t.id for t in board.tasks] == ["risk", "retrieve", "compose", "review", "export"]
+    assert [t.id for t in board.tasks] == ["risk", "retrieve", "plan", "compose", "review", "export"]

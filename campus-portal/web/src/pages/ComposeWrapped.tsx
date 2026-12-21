@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import ComposeChat from './ComposeChat';
 import { AppRail } from '../components/AppRail';
+import { BatchJobs } from '../components/BatchJobs';
 import {
   deleteDraftRemote,
   hydrateDrafts,
@@ -22,6 +23,7 @@ export const DRAFT_OPEN = 'campus:open-draft';
 export default function ComposeWrapped() {
   const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [batchOpen, setBatchOpen] = useState(false);
 
   useEffect(() => {
     const sync = () => setDrafts(loadDrafts());
@@ -88,10 +90,12 @@ export default function ComposeWrapped() {
         }}
         onRemoveDraft={removeDraft}
         onNew={newArticle}
+        onBatch={() => setBatchOpen(true)}
       />
       <div className={s.editor}>
         <ComposeChat />
       </div>
+      {batchOpen && <BatchJobs onClose={() => setBatchOpen(false)} />}
     </div>
   );
 }

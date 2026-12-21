@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
@@ -29,6 +29,7 @@ from . import deepseek  # noqa: E402
 from .compose import compose_article, compose_article_stream, revise_article  # noqa: E402
 from . import docx_io  # noqa: E402
 from . import drafts as drafts_store  # noqa: E402
+from . import jobs as jobs_store  # noqa: E402
 from . import feedback  # noqa: E402
 from . import figures  # noqa: E402
 from . import memory  # noqa: E402
@@ -53,6 +54,11 @@ from .schemas import (  # noqa: E402
     Counts,
     DraftItem,
     DraftListResponse,
+    JobCreateRequest,
+    JobCreateResponse,
+    JobDetail,
+    JobListResponse,
+    JobSummary,
     DraftsSaveRequest,
     ExportDocxRequest,
     FeedbackRequest,
@@ -485,7 +491,7 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
         try:
             async for event in pipeline.run_pipeline_stream(
                 req.topic, engine[0], style=req.style, auto_revise=req.autoRevise,
-                platform=req.platform, recorder=recorder,
+                platform=req.platform, recorder=recorder, use_outline=req.useOutline,
             ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except pipeline.RiskBlocked as exc:
@@ -688,3 +694,51 @@ def delete_draft(draft_id: str, user: UserDep) -> DraftListResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     items = [DraftItem(**d) for d in remaining]
     return DraftListResponse(total=len(items), items=items)
+
+
+# ---------- 任务队列（批量成稿） ----------
+
+
+@app.post("/api/jobs", response_model=JobCreateResponse)
+async def create_job(req: JobCreateRequest, engine: EngineDep, user: UserDep, background_tasks: BackgroundTasks) -> JobCreateResponse:
+    """提交一批选题，后台逐个排队成稿；立即返回 jobId，进度用 GET /api/jobs/{id} 查。"""
+    if not deepseek.get_settings().configured:
+        raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+    try:
+        job = jobs_store.create_job(
+            req.topics, platform=req.platform, style=req.style, auto_revise=req.autoRevise
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    async def _run() -> None:
+        await jobs_store.run_job(job["id"], engine[0], email=user)
+
+    background_tasks.add_task(_run)
+    return JobCreateResponse(id=job["id"], status=job["status"], items=job["items"])
+
+
+@app.get("/api/jobs", response_model=JobListResponse)
+def list_jobs(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> JobListResponse:
+    """最近任务列表（摘要，按创建时间倒序）。"""
+    items = [JobSummary(**x) for x in jobs_store.list_jobs(limit=limit)]
+    return JobListResponse(total=len(items), items=items)
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobDetail)
+def get_job(job_id: str, user: UserDep) -> JobDetail:
+    """任务详情：每条选题的状态、runId、结果摘要。"""
+    try:
+        job = jobs_store.load_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return JobDetail(
+        id=job["id"],
+        platform=job.get("platform", "wechat"),
+        style=job.get("style", "auto"),
+        status=job.get("status", "pending"),
+        createdAt=job.get("createdAt", ""),
+        items=job.get("items", []),
+    )

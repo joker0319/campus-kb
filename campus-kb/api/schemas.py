@@ -236,6 +236,12 @@ class PipelineRequest(ComposeRequest):
     autoRevise: bool = Field(
         default=True, description="发前检查有 error 时是否自动修订一轮"
     )
+    useOutline: bool = Field(
+        default=False, description="预览开关：先规划大纲，再按大纲成稿（失败自动降级）"
+    )
+    useOutline: bool = Field(
+        default=False, description="预览开关：先规划大纲，再按大纲成稿（失败自动降级）"
+    )
 
 
 class ArchiveArticle(BaseModel):
@@ -427,3 +433,51 @@ class TraceRun(BaseModel):
 class TraceListResponse(BaseModel):
     total: int
     items: list[TraceRun]
+
+
+# ---------- 任务队列（批量成稿） ----------
+
+
+class JobCreateRequest(BaseModel):
+    """一次提交一批选题后台排队成稿。"""
+
+    topics: list[str] = Field(min_length=1, max_length=10, description="选题列表，1–10 条")
+    platform: str = Field(default="wechat", description="发布平台：wechat / xhs")
+    style: str = Field(default="auto", description="文体，默认 auto")
+    autoRevise: bool = Field(default=True, description="发前检查有 error 时是否自动修订一轮")
+
+
+class JobCreateResponse(BaseModel):
+    id: str
+    status: str
+    items: list[dict] = Field(default_factory=list)
+
+
+class JobItem(BaseModel):
+    topic: str
+    status: str
+    runId: str | None = None
+    draftId: str | None = None
+
+
+class JobSummary(BaseModel):
+    id: str
+    topics: int
+    platform: str
+    status: str
+    counts: dict = Field(default_factory=dict)
+    createdAt: str = ""
+
+
+class JobDetail(BaseModel):
+    id: str
+    platform: str = "wechat"
+    style: str = "auto"
+    status: str
+    createdAt: str = ""
+    items: list[dict] = Field(default_factory=list)
+
+
+class JobListResponse(BaseModel):
+    total: int
+    items: list[JobSummary]
