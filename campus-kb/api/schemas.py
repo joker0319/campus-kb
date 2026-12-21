@@ -136,6 +136,10 @@ class ComposeRequest(BaseModel):
             " / 小红书 note 校园笔记、flash 成果速报"
         ),
     )
+    wordLimit: int | None = Field(
+        default=None, ge=20, le=2000,
+        description="可选：用户要求的正文字数（如对话页的字数输入框）；不传则从选题文案里解析",
+    )
 
 
 class ComposeArticle(BaseModel):
@@ -239,8 +243,9 @@ class PipelineRequest(ComposeRequest):
     useOutline: bool = Field(
         default=False, description="预览开关：先规划大纲，再按大纲成稿（失败自动降级）"
     )
-    useOutline: bool = Field(
-        default=False, description="预览开关：先规划大纲，再按大纲成稿（失败自动降级）"
+    outlineAboveChars: int | None = Field(
+        default=None, ge=0,
+        description="按字数阈值自动启用大纲：公众号且字数要求 > 该值时启用（null 关闭）；显式 useOutline=true 时始终启用",
     )
 
 
@@ -445,6 +450,10 @@ class JobCreateRequest(BaseModel):
     platform: str = Field(default="wechat", description="发布平台：wechat / xhs")
     style: str = Field(default="auto", description="文体，默认 auto")
     autoRevise: bool = Field(default=True, description="发前检查有 error 时是否自动修订一轮")
+    wordLimit: int | None = Field(
+        default=None, ge=20, le=2000,
+        description="可选：整批统一的字数要求（不传则每条从选题文案解析）",
+    )
 
 
 class JobCreateResponse(BaseModel):

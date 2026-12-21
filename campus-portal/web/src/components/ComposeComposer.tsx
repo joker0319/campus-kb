@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import s from '../styles/composeChat.module.css';
 
 /**
@@ -15,6 +16,7 @@ export function ComposeComposer({
   sendLabel = '发送',
   minLength = 1,
   onFocusChange,
+  trailing,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -26,6 +28,8 @@ export function ComposeComposer({
   sendLabel?: string;
   minLength?: number;
   onFocusChange?: (focused: boolean) => void;
+  /** 输入框底部栏右侧的附加控件（如字数输入），放在发送按钮左边 */
+  trailing?: ReactNode;
 }) {
   return (
     <div className={s.composerWrap}>
@@ -49,6 +53,7 @@ export function ComposeComposer({
         <div className={s.composerBar}>
           <span className={s.hint}>{hint}</span>
           <span className={s.spacer} />
+          {trailing}
           <button
             type="button"
             className={s.send}

@@ -654,11 +654,14 @@ export async function streamPipeline(
   platform: ComposePlatformId = 'wechat',
   signal?: AbortSignal,
   useOutline = false,
+  wordLimit?: number,
 ): Promise<ComposeResult> {
+  const payload: Record<string, unknown> = { topic, style, autoRevise, platform, useOutline };
+  if (wordLimit !== undefined) payload.wordLimit = wordLimit;
   const r = await authFetch('/api/pipeline/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ topic, style, autoRevise, platform, useOutline }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!r.ok) {

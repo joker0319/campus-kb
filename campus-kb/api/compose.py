@@ -743,6 +743,7 @@ def _prepare(
     style: str,
     settings: deepseek.Settings | None = None,
     platform: str = styles.DEFAULT_PLATFORM,
+    word_limit: int | None = None,
 ) -> dict:
     """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。"""
     cfg = settings or deepseek.get_settings()
@@ -763,7 +764,8 @@ def _prepare(
     meta["sourceCount"] = len(blocks)
     context = build_context(blocks, rule_items)
     subject = "小红书笔记" if plat["id"] == "xhs" else "公众号文章"
-    word_limit = requested_word_limit(topic)
+    # 字数要求：请求里显式给的优先（对话页字数输入框），否则从选题文案里解析（「用 100 字写」）
+    word_limit = word_limit or requested_word_limit(topic)
     word_note = (
         f"\n【用户字数要求】用户明确要求控制字数：全文正文控制在 {word_limit} 字左右（不得超过 {int(word_limit * 1.2)} 字），此要求优先于上面的篇幅说明。\n"
         if word_limit
@@ -882,9 +884,10 @@ async def compose_article(
     client: httpx.AsyncClient | None = None,
     style: str = "auto",
     platform: str = styles.DEFAULT_PLATFORM,
+    word_limit: int | None = None,
 ) -> dict:
     """主流程：定平台与文体 → 检索 → 成稿 → 校验出处与规范。返回可直接下发前端的结构。"""
-    ctx = _prepare(topic, rules, style, settings, platform)
+    ctx = _prepare(topic, rules, style, settings, platform, word_limit)
     article = await _call_model_json(ctx["cfg"], ctx["system_prompt"], ctx["user_prompt"], client)
     return _assemble(topic, article, ctx, rules, style)
 
@@ -896,13 +899,14 @@ async def compose_article_stream(
     client: httpx.AsyncClient | None = None,
     style: str = "auto",
     platform: str = styles.DEFAULT_PLATFORM,
+    word_limit: int | None = None,
 ) -> AsyncIterator[dict]:
     """流式成稿：先吐模型原始增量，收尾时再给完整结果。
 
     事件：`meta`（平台 + 文体）→ 若干 `delta`（JSON 片段）→ `done`（完整结果，同 /api/compose）。
     检索与提示准备发生在第一个事件之前，所以首帧前会有一两秒静默。
     """
-    ctx = _prepare(topic, rules, style, settings, platform)
+    ctx = _prepare(topic, rules, style, settings, platform, word_limit)
     yield {
         "type": "meta",
         "style": styles.style_meta(ctx["spec"], style),

@@ -265,4 +265,69 @@ describe('写文章页（对话版）', () => {
     expect(reviseTag.parentElement?.textContent).toContain('标题再短一点');
     expect(screen.getByText('修改版 · v2')).toBeTruthy();
   });
+
+  it('字数输入框：填 1500 时请求体带 wordLimit，留空则不传', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/pipeline/stream')) {
+        return Promise.resolve(
+          new Response(frames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      if (url.includes('/api/drafts')) {
+        return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const streamCalls = () =>
+      fetchMock.mock.calls.filter(([input]) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        return u.includes('/pipeline/stream');
+      });
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('文章选题输入框')).toBeTruthy());
+    await user.type(screen.getByLabelText('目标字数（可选）'), '1500');
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(streamCalls().length).toBe(1));
+    expect(streamCalls()[0]?.[1]?.body as string).toContain('"wordLimit":1500');
+  });
+
+  it('字数输入框留空：请求体不带 wordLimit', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/pipeline/stream')) {
+        return Promise.resolve(
+          new Response(frames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      if (url.includes('/api/drafts')) {
+        return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('文章选题输入框')).toBeTruthy());
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
+    await user.keyboard('{Enter}');
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) => {
+          const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          return u.includes('/pipeline/stream');
+        }),
+      ).toBe(true),
+    );
+    const call = fetchMock.mock.calls.find(([input]) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return u.includes('/pipeline/stream');
+    });
+    expect(call?.[1]?.body as string).not.toContain('wordLimit');
+  });
 });

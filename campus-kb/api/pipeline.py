@@ -38,6 +38,30 @@ PLANNED_STEPS: list[dict[str, str]] = [
 MAX_REVISIONS = 1
 MAX_ISSUES_IN_INSTRUCTION = 5
 
+# 长文阈值（按平台的字数要求判断）：公众号用户要求 >1000 字时自动启用大纲规划，
+# 短稿 / 小红书照旧一次成稿。A/B 实测大纲对中短稿无稳定收益、耗时约 +1 倍，
+# 只对长文启用（长文一次成稿最易结构松散）。
+OUTLINE_ABOVE_CHARS: dict[str, int] = {"wechat": 1000}
+
+
+def should_plan(ctx: dict, use_outline: bool = False, outline_above: int | None = None) -> bool:
+    """是否为本次成稿启用大纲规划。
+
+    - 显式 use_outline=True：始终启用（手动勾选/调试）；
+    - outline_above 为 None：不自动启用；
+    - 否则：公众号且用户字数要求 > 阈值时启用，平台阈值（长文默认 1000）优先。
+    """
+    if use_outline:
+        return True
+    if outline_above is None:
+        return False
+    platform_id = (ctx.get("platform") or {}).get("id", "")
+    if platform_id != "wechat":
+        return False
+    threshold = OUTLINE_ABOVE_CHARS.get(platform_id, outline_above)
+    word_limit = ctx.get("word_limit")
+    return bool(word_limit and word_limit > threshold)
+
 
 def revise_instruction(review: dict, max_items: int = MAX_ISSUES_IN_INSTRUCTION) -> str:
     """把 error 级命中转成改稿指令；没有 error 时返回空串，不触发修订。"""
@@ -101,10 +125,11 @@ async def _stage_retrieve(
     settings: deepseek.Settings | None,
     style: str,
     platform: str,
+    word_limit: int | None = None,
 ) -> AsyncIterator[dict]:
     """阶段 1：检索（确定性）——定平台与文体 + 混合检索素材 + 拼提示。"""
     board.claim("retrieve", actor="retriever")
-    ctx = compose._prepare(topic, rules, style, settings, platform)
+    ctx = compose._prepare(topic, rules, style, settings, platform, word_limit)
     mode = ctx.get("mode", compose.MODE_GROUNDED)
     board.put("ctx", ctx)
     board.put("mode", mode)
@@ -284,6 +309,8 @@ async def run_pipeline_stream(
     platform: str = styles.DEFAULT_PLATFORM,
     recorder: "trace_mod.RunRecorder | None" = None,
     use_outline: bool = False,
+    outline_above: int | None = None,
+    word_limit: int | None = None,
 ) -> AsyncIterator[dict]:
     """端到端成稿，逐步发步骤事件；最终 done 的 result 可直接下发前端。
 
@@ -311,16 +338,32 @@ async def run_pipeline_stream(
         yield event
 
     # 1. 检索
-    async for event in _stage_retrieve(board, topic, rules, settings, style, platform):
+    async for event in _stage_retrieve(board, topic, rules, settings, style, platform, word_limit):
         if event["type"] == "meta" and recorder is not None:
             event["runId"] = recorder.run_id
         if event["type"] == "step":
             _record(event)
         yield event
 
-    # 1.5 规划（预览开关）：定大纲，成稿按大纲写；失败自动降级
-    if use_outline:
-        async for event in _stage_plan(board, client, use_outline):
+    # 1.5 规划（预览开关 / 长文阈值）：定大纲，成稿按大纲写；失败自动降级
+    # 需要在 retrieve 之后判断：字数要求是从选题里解析出来的（ctx["word_limit"]）。
+    plan = should_plan(board.get("ctx") or {}, use_outline, outline_above)
+    if not plan:
+        # 两种未启用：显式关闭、或阈值自动模式但字数没到/不是公众号。
+        # 都记一条跳过原因，轨迹里能看出「为什么没规划」。
+        ctx = board.get("ctx") or {}
+        limit = ctx.get("word_limit")
+        platform_id = (ctx.get("platform") or {}).get("id", "")
+        if outline_above is None:
+            reason = "未开启大纲规划"
+        elif platform_id != "wechat":
+            reason = "小红书不启用大纲规划"
+        else:
+            threshold = OUTLINE_ABOVE_CHARS.get(platform_id, outline_above)
+            reason = f"字数要求 {limit or '未指定'} ≤ {threshold} 字，未启用大纲规划"
+        board.skip("plan", reason=reason)
+    else:
+        async for event in _stage_plan(board, client, True):
             if event["type"] == "step":
                 _record(event)
             yield event

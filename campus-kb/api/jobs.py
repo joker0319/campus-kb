@@ -120,6 +120,7 @@ def create_job(
     platform: str = styles.DEFAULT_PLATFORM,
     style: str = "auto",
     auto_revise: bool = True,
+    word_limit: int | None = None,
 ) -> dict[str, Any]:
     """登记一批任务；校验选题数量与长度。"""
     clean = [t.strip() for t in topics if t and t.strip()]
@@ -136,6 +137,7 @@ def create_job(
         "platform": platform,
         "style": style,
         "autoRevise": auto_revise,
+        "wordLimit": word_limit,
         "status": "pending",
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "items": [
@@ -205,6 +207,10 @@ async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") 
                 auto_revise=bool(job.get("autoRevise", True)),
                 platform=job.get("platform") or styles.DEFAULT_PLATFORM,
                 recorder=recorder,
+                outline_above=pipeline.OUTLINE_ABOVE_CHARS.get(
+                    job.get("platform") or styles.DEFAULT_PLATFORM
+                ),
+                word_limit=job.get("wordLimit"),
             ):
                 if event.get("type") == "done":
                     result = event.get("result")

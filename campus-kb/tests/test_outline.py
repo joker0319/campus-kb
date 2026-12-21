@@ -196,3 +196,223 @@ def test_pipeline_without_outline_has_no_plan_step(monkeypatch: pytest.MonkeyPat
 
     events = asyncio.run(run())
     assert not any(e.get("id") == "plan" for e in events if e.get("type") == "step")
+
+
+# ---- 长文阈值：公众号字数要求 > 1000 字才自动启用大纲 ----
+
+def _ctx_with(word_limit: int | None, platform_id: str = "wechat") -> dict[str, Any]:
+    ctx = _ctx()
+    ctx["word_limit"] = word_limit
+    ctx["platform"] = {"id": platform_id, "name": "公众号" if platform_id == "wechat" else "小红书"}
+    return ctx
+
+
+@pytest.mark.parametrize(
+    ("word_limit", "platform_id", "expected"),
+    [
+        (1500, "wechat", True),
+        (1001, "wechat", True),
+        (1000, "wechat", False),
+        (800, "wechat", False),
+        (None, "wechat", False),
+        (1500, "xhs", False),
+        (None, "xhs", False),
+    ],
+)
+def test_should_plan_threshold(word_limit: int | None, platform_id: str, expected: bool) -> None:
+    assert pipeline.should_plan(_ctx_with(word_limit, platform_id), outline_above=1000) is expected
+
+
+def test_should_plan_explicit_switch_always_wins() -> None:
+    assert pipeline.should_plan(_ctx_with(None), use_outline=True, outline_above=1000) is True
+    assert pipeline.should_plan(_ctx_with(500), use_outline=True, outline_above=None) is True
+    assert pipeline.should_plan(_ctx_with(1500), use_outline=False, outline_above=None) is False
+
+
+def test_pipeline_long_wechat_auto_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx_with(1500))
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("长文选题", [], outline_above=1000)]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "已规划 2 节" in plan_step["detail"]
+    assert prompts and "【已定大纲】" in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    board = done["result"]["pipeline"]["board"]
+    assert {t["id"]: t["status"] for t in board["tasks"]}["plan"] == "done"
+
+
+def test_pipeline_threshold_skip_records_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx_with(800))
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("短文选题", [], outline_above=1000)]
+
+    events = asyncio.run(run())
+    assert not any(e.get("id") == "plan" for e in events if e.get("type") == "step")
+    assert prompts and "【已定大纲】" not in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    board = done["result"]["pipeline"]["board"]
+    task = next(t for t in board["tasks"] if t["id"] == "plan")
+    assert task["status"] == "skipped"
+    assert "未启用大纲规划" in (task.get("detail") or "")
+    assert "800" in (task.get("detail") or "")
+
+
+def test_pipeline_xhs_never_auto_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx_with(1500, "xhs"))
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("小红书选题", [], platform="xhs", outline_above=1000)]
+
+    events = asyncio.run(run())
+    assert not any(e.get("id") == "plan" for e in events if e.get("type") == "step")
+
+
+# ---- 长文阈值：公众号字数要求 > 1000 字才自动启用大纲 ----
+
+def _ctx_with(word_limit: int | None, platform_id: str = "wechat") -> dict[str, Any]:
+    ctx = _ctx()
+    ctx["word_limit"] = word_limit
+    ctx["platform"] = {"id": platform_id, "name": "公众号" if platform_id == "wechat" else "小红书"}
+    return ctx
+
+
+@pytest.mark.parametrize(
+    ("word_limit", "platform_id", "expected"),
+    [
+        (1500, "wechat", True),
+        (1001, "wechat", True),
+        (1000, "wechat", False),
+        (800, "wechat", False),
+        (None, "wechat", False),
+        (1500, "xhs", False),
+        (None, "xhs", False),
+    ],
+)
+def test_should_plan_threshold(word_limit: int | None, platform_id: str, expected: bool) -> None:
+    assert pipeline.should_plan(_ctx_with(word_limit, platform_id), outline_above=1000) is expected
+
+
+def test_should_plan_explicit_switch_always_wins() -> None:
+    assert pipeline.should_plan(_ctx_with(None), use_outline=True, outline_above=1000) is True
+    assert pipeline.should_plan(_ctx_with(500), use_outline=True, outline_above=None) is True
+    assert pipeline.should_plan(_ctx_with(1500), use_outline=False, outline_above=None) is False
+
+
+def test_pipeline_long_wechat_auto_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx_with(1500))
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("长文选题", [], outline_above=1000)]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "已规划 2 节" in plan_step["detail"]
+    assert prompts and "【已定大纲】" in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    board = done["result"]["pipeline"]["board"]
+    assert {t["id"]: t["status"] for t in board["tasks"]}["plan"] == "done"
+
+
+def test_pipeline_threshold_skip_records_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx_with(800))
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("短文选题", [], outline_above=1000)]
+
+    events = asyncio.run(run())
+    assert not any(e.get("id") == "plan" for e in events if e.get("type") == "step")
+    assert prompts and "【已定大纲】" not in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    board = done["result"]["pipeline"]["board"]
+    task = next(t for t in board["tasks"] if t["id"] == "plan")
+    assert task["status"] == "skipped"
+    assert "未启用大纲规划" in (task.get("detail") or "")
+    assert "800" in (task.get("detail") or "")
+
+
+def test_pipeline_xhs_never_auto_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", lambda *a, **k: _ctx_with(1500, "xhs"))
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("小红书选题", [], platform="xhs", outline_above=1000)]
+
+    events = asyncio.run(run())
+    assert not any(e.get("id") == "plan" for e in events if e.get("type") == "step")
+
+
+# ---- 显式字数：wordLimit 优先于选题文案解析 ----
+
+def test_prepare_explicit_word_limit_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compose, "gather_material", lambda *a, **k: ([], [], {"terms": []}))
+    settings = Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+    ctx = compose._prepare("写一篇推文，用 100 字写", [], "auto", settings, "wechat", word_limit=1500)
+    assert ctx["word_limit"] == 1500
+    assert "1500 字左右" in ctx["system_prompt"]
+
+    ctx2 = compose._prepare("写一篇推文，用 100 字写", [], "auto", settings, "wechat")
+    assert ctx2["word_limit"] == 100
+
+
+def test_pipeline_explicit_word_limit_triggers_outline(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    from api import pipeline as pl
+
+    orig_prepare = compose._prepare
+
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None):
+        return _ctx_with(word_limit or 1500)
+
+    monkeypatch.setattr(compose, "_prepare", fake_prepare)
+
+    async def run() -> list[dict]:
+        return [e async for e in pl.run_pipeline_stream("长文选题", [], outline_above=1000, word_limit=1500)]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "已规划 2 节" in plan_step["detail"]
+    assert prompts and "【已定大纲】" in prompts[0]
+    assert orig_prepare is not None
+
+
+# ---- 显式字数：wordLimit 优先于选题文案解析 ----
+
+def test_prepare_explicit_word_limit_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compose, "gather_material", lambda *a, **k: ([], [], {"terms": []}))
+    settings = Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+    ctx = compose._prepare("写一篇推文，用 100 字写", [], "auto", settings, "wechat", word_limit=1500)
+    assert ctx["word_limit"] == 1500
+    assert "1500 字左右" in ctx["system_prompt"]
+
+    ctx2 = compose._prepare("写一篇推文，用 100 字写", [], "auto", settings, "wechat")
+    assert ctx2["word_limit"] == 100
+
+
+def test_pipeline_explicit_word_limit_triggers_outline(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    from api import pipeline as pl
+
+    orig_prepare = compose._prepare
+
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None):
+        return _ctx_with(word_limit or 1500)
+
+    monkeypatch.setattr(compose, "_prepare", fake_prepare)
+
+    async def run() -> list[dict]:
+        return [e async for e in pl.run_pipeline_stream("长文选题", [], outline_above=1000, word_limit=1500)]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "已规划 2 节" in plan_step["detail"]
+    assert prompts and "【已定大纲】" in prompts[0]
+    assert orig_prepare is not None
