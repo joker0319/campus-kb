@@ -343,4 +343,62 @@ describe('写文章页（对话版）', () => {
     expect(body).toContain('科研进展');
     expect(body).toContain('学生生源新突破');
   });
+
+  it('卡片里把小标题改成方向词（学生生源）失焦后自动整份重写大纲', async () => {
+    const outline = {
+      title: '科研新进展',
+      lead: '',
+      sections: [{ heading: '科研进展', points: ['学校取得进展'], src: ['A1'] }],
+    };
+    const revised = {
+      title: '学生生源质量跃升',
+      lead: '',
+      sections: [
+        { heading: '录取分数再创新高', points: [], src: ['A1'] },
+        { heading: '奥赛学子加盟', points: [], src: ['A2'] },
+      ],
+    };
+    let reviseBody = '';
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/pipeline/outline/revise')) {
+        reviseBody = typeof _init?.body === 'string' ? _init.body : '';
+        return Promise.resolve(new Response(JSON.stringify({ outline: revised }), { status: 200 }));
+      }
+      if (url.endsWith('/api/pipeline/outline')) {
+        return Promise.resolve(new Response(JSON.stringify({ outline }), { status: 200 }));
+      }
+      if (url.includes('/api/drafts')) {
+        return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('文章选题输入框')).toBeTruthy());
+    await user.click(screen.getByRole('checkbox', { name: /先列大纲再成稿/ }));
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByLabelText('第 1 节小标题')).toBeTruthy());
+    const headingInput = screen.getByLabelText<HTMLInputElement>('第 1 节小标题');
+    await user.clear(headingInput);
+    await user.type(headingInput, '学生生源');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(reviseBody).toContain('"instruction":"学生生源"'));
+    await waitFor(() =>
+      expect(screen.getByLabelText<HTMLInputElement>('第 1 节小标题').value).toBe('录取分数再创新高'),
+    );
+    // 重写后仍停在待确认，没有直接成稿
+    expect(screen.getByText('确认成稿')).toBeTruthy();
+    expect(
+      fetchMock.mock.calls.filter(([i]) => {
+        const u = typeof i === 'string' ? i : i instanceof URL ? i.href : i.url;
+        return u.includes('/pipeline/stream');
+      }).length,
+    ).toBe(0);
+  });
 });
