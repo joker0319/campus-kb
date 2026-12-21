@@ -83,9 +83,12 @@ function OutlineCard({
   const sections = outline.sections ?? [];
   if (sections.length === 0) return null;
   const review = stage === 'review';
-  const updateSection = (i: number, patch: Partial<PipelineOutline['sections'][number]>) => {
+  const updateSection = (i: number, heading: string) => {
     if (!onChange) return;
-    onChange({ ...outline, sections: sections.map((sec, idx) => (idx === i ? { ...sec, ...patch } : sec)) });
+    onChange({
+      ...outline,
+      sections: sections.map((sec, idx) => (idx === i ? { ...sec, heading } : sec)),
+    });
   };
   return (
     <div className={s.outlineCard} role="note" aria-label="文章大纲">
@@ -103,7 +106,6 @@ function OutlineCard({
           outline.title && <span className={s.outlineTitle}>{outline.title}</span>
         )}
       </div>
-      {outline.lead && <p className={s.outlineLead}>{outline.lead}</p>}
       <ol className={s.outlineList}>
         {sections.map((sec, i) => (
           <li className={s.outlineSec} key={i}>
@@ -113,29 +115,13 @@ function OutlineCard({
                 <input
                   className={s.outlineHeadingInput}
                   value={sec.heading}
-                  onChange={(e) => updateSection(i, { heading: e.target.value })}
+                  onChange={(e) => updateSection(i, e.target.value)}
                   placeholder="小节标题"
                   aria-label={`第 ${i + 1} 节小标题`}
                 />
-                <input
-                  className={s.outlinePointsInput}
-                  value={(sec.points ?? []).join('；')}
-                  onChange={(e) =>
-                    updateSection(i, {
-                      points: e.target.value.split(/[；;\n]/).map((x) => x.trim()).filter(Boolean),
-                    })
-                  }
-                  placeholder="要点，用；分隔"
-                  aria-label={`第 ${i + 1} 节要点`}
-                />
               </div>
             ) : (
-              <>
-                {sec.heading && <strong>{sec.heading}</strong>}
-                {sec.points && sec.points.length > 0 && (
-                  <span>{sec.heading ? '：' : ''}{sec.points.join('；')}</span>
-                )}
-              </>
+              <>{sec.heading && <strong>{sec.heading}</strong>}</>
             )}
           </li>
         ))}
@@ -150,11 +136,11 @@ function OutlineCard({
           >
             确认成稿
           </button>
-          <span className={s.outlineHint}>可直接改上面的标题和小节，或在下面输入框说「改大纲」</span>
+          <span className={s.outlineHint}>可直接改标题和小标题，或在下面输入框说「改大纲」</span>
         </div>
       ) : (
         <p className={s.outlineCondense}>
-          {stage === 'generating' ? '正在生成大纲…' : stage === 'done' ? '已按此大纲成稿' : '成稿按此大纲展开'}
+          {stage === 'generating' ? '正在生成大纲…' : stage === 'done' ? '已按此大纲成稿（按新大纲关键词重新检索素材）' : '成稿按此大纲展开'}
         </p>
       )}
     </div>

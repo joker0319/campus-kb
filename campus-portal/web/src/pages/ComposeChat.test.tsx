@@ -312,6 +312,13 @@ describe('写文章页（对话版）', () => {
     // 先看到大纲、停在待确认：此时还没有调用成稿流水线
     await waitFor(() => expect(screen.getByLabelText('文章大纲')).toBeTruthy());
     expect(screen.getByText('确认成稿')).toBeTruthy();
+    // 卡片只显示骨架：不显示每节要点小字
+    expect(screen.queryByText(/学校取得进展/)).toBeNull();
+
+    // 改标题：确认时带的是改后的标题
+    const titleInput = screen.getByLabelText<HTMLInputElement>('大纲标题');
+    await user.clear(titleInput);
+    await user.type(titleInput, '学生生源新突破');
     const streamBefore = fetchMock.mock.calls.filter(([i]) =>
       typeof i === 'string' && i.includes('/pipeline/stream'),
     );
@@ -334,5 +341,6 @@ describe('写文章页（对话版）', () => {
     const body = String(streamCall?.[1]?.body as string);
     expect(body).toContain('"confirmedOutline"');
     expect(body).toContain('科研进展');
+    expect(body).toContain('学生生源新突破');
   });
 });

@@ -164,3 +164,33 @@
 - 真实端到端：`/outline` 4 节 → `/outline/revise` 改第一节标题为「科研平台建设」→ 确认成稿，`plan` 步骤为
   「已确认大纲 4 节」，成稿按改后大纲写（标题采用了新大纲）。
 - 8000 后端已重启；`/api/pipeline/outline`、`/outline/revise`、`/stream`（带 `confirmedOutline`）均可用。
+
+
+## 10. 大纲确认后的三个修正（改标题没生效 / 卡片字多 / 素材对不上）
+
+### 10.1 问题
+
+1. 大纲卡片把每节 `points` 整段拼进去，字数多；用户改了标题，下面要点还是旧的，自相矛盾；
+2. 改了标题后成稿标题仍是旧大纲标题——确认大纲时把旧的 lead/points 也拼进 prompt，模型听到的是矛盾信息；
+3. 改了大纲（如改成「学生生源」），素材库还是按原选题检索的，成稿内容与大纲对不上。
+
+### 10.2 改法
+
+- **卡片只显示骨架**：`OutlineCard` 去掉每节要点与导语，只留「文章标题 + 各节小标题」可编辑；
+- **确认大纲后按新关键词重新检索**：
+  - `compose.outline_search_terms(outline)`：取标题 + 各节小标题拼成的文本做分词，作为新检索词；
+  - `pipeline` 在 `plan` 之后、`compose` 之前，若 `confirmed_outline` 存在且能提出检索词，就再跑一次
+    `_stage_retrieve(..., search_query=...)`（用新关键词覆盖素材并重建 ctx）；轨迹里会看到
+    「按大纲关键词重新检索：命中 N 条候选素材（检索词 学生、生源…）」；
+  - `compose._prepare(..., search_query=None)`：`gather_material(search_query or topic)`，首次检索不变。
+- **确认大纲只按骨架约束成稿**：
+  - `compose.outline_prompt_block(outline, include_points=False)` 增加参数：确认过的大纲（`board["outlineConfirmed"]`）
+    只把「标题 + 各节小标题（要求逐字一致）」拼进 prompt，不再拼旧的 lead/points；
+  - 未确认的自动大纲仍按 `include_points=True` 带要点（保持原行为）。
+
+### 10.3 验证
+
+- 后端测试 **492 项**（新增：`outline_search_terms`、确认大纲触发重检索、确认大纲 prompt 只含骨架）；前端 **161 项**（卡片不显示要点、改标题后确认请求带新标题）。
+- 真实端到端：`/outline` → 改成「学生生源质量再创新高」+ 第一节「学生生源：录取分数与位次双升」→ 确认成稿：
+  - `retrieve`（首次，按选题）→ `plan`（已确认大纲 2 节）→ `retrieve`（**按大纲关键词重新检索**，检索词 学生、生源、质量…）
+    → `compose`（12 段）→ 成稿标题与第一节小标题正是改后的内容。

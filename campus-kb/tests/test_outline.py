@@ -52,12 +52,16 @@ def _ctx() -> dict[str, Any]:
 
 
 def test_outline_prompt_block_contains_structure() -> None:
-    block = compose.outline_prompt_block(OUTLINE)
-    assert "【已定大纲】" in block
-    assert "科研新突破" in block
-    assert "1. 平台建设" in block and "新增两个省级平台" in block
-    assert "（素材：A1）" in block
-    assert "2. 人才培养" in block
+    # 默认只给骨架（标题 + 各节小标题），不拼旧要点
+    skeleton = compose.outline_prompt_block(OUTLINE)
+    assert "【已定大纲】" in skeleton
+    assert "科研新突破" in skeleton
+    assert "1. 平台建设" in skeleton and "2. 人才培养" in skeleton
+    assert "新增两个省级平台" not in skeleton
+
+    # include_points=True 时才带要点（非确认场景 / 兼容调用）
+    block = compose.outline_prompt_block(OUTLINE, include_points=True)
+    assert "新增两个省级平台" in block and "（素材：A1）" in block
 
 
 def test_plan_prompts_platform_specific() -> None:
@@ -369,7 +373,7 @@ def test_pipeline_explicit_word_limit_triggers_outline(monkeypatch: pytest.Monke
 
     orig_prepare = compose._prepare
 
-    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None):
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None):
         return _ctx_with(word_limit or 1500)
 
     monkeypatch.setattr(compose, "_prepare", fake_prepare)
@@ -403,7 +407,7 @@ def test_pipeline_explicit_word_limit_triggers_outline(monkeypatch: pytest.Monke
 
     orig_prepare = compose._prepare
 
-    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None):
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None):
         return _ctx_with(word_limit or 1500)
 
     monkeypatch.setattr(compose, "_prepare", fake_prepare)
@@ -558,3 +562,97 @@ def test_pipeline_uses_confirmed_outline_without_calling_planner(monkeypatch: py
     assert prompts and "【已定大纲】" in prompts[0] and "平台建设" in prompts[0]
     done = next(e for e in events if e["type"] == "done")
     assert {t["id"]: t["status"] for t in done["result"]["pipeline"]["board"]["tasks"]}["plan"] == "done"
+
+
+# ---- 确认大纲后重新检索 + 骨架 prompt ----
+
+
+def test_outline_search_terms_from_title_and_headings() -> None:
+    terms = compose.outline_search_terms({"title": "学生生源质量提升", "sections": [{"heading": "录取分数再创新高"}, {"heading": "奥赛学子加盟"}]})
+    joined = " ".join(terms)
+    assert terms and ("生源" in joined or "录取" in joined or "奥赛" in joined)
+    assert compose.outline_search_terms({}) == []
+
+
+def test_pipeline_confirmed_outline_reretrieves_by_outline_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str | None] = []
+
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None):
+        calls.append(search_query)
+        return _ctx()
+
+    _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", fake_prepare)
+
+    outline = {"title": "学生生源质量提升", "sections": [{"heading": "录取分数再创新高"}]}
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("写一篇招生推文", [], confirmed_outline=outline)]
+
+    events = asyncio.run(run())
+    retrieve_steps = [e for e in events if e.get("type") == "step" and e.get("id") == "retrieve"]
+    # 首次检索 + 确认后按大纲关键词重检索
+    assert len(calls) == 2 and calls[0] is None
+    assert calls[1] and ("生源" in calls[1] or "录取" in calls[1])
+    assert len(retrieve_steps) == 2
+    assert "按大纲关键词重新检索" in retrieve_steps[-1]["detail"]
+
+
+def test_pipeline_confirmed_outline_prompt_is_skeleton_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("写一篇招生推文", [], confirmed_outline=OUTLINE)]
+
+    asyncio.run(run())
+    assert prompts and "【已定大纲】" in prompts[0]
+    assert "平台建设" in prompts[0]
+    # 确认过的大纲只用骨架：旧 points 文案不拼进 prompt
+    assert "新增两个省级平台" not in prompts[0]
+
+
+# ---- 确认大纲后重新检索 + 骨架 prompt ----
+
+
+def test_outline_search_terms_from_title_and_headings() -> None:
+    terms = compose.outline_search_terms({"title": "学生生源质量提升", "sections": [{"heading": "录取分数再创新高"}, {"heading": "奥赛学子加盟"}]})
+    joined = " ".join(terms)
+    assert terms and ("生源" in joined or "录取" in joined or "奥赛" in joined)
+    assert compose.outline_search_terms({}) == []
+
+
+def test_pipeline_confirmed_outline_reretrieves_by_outline_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str | None] = []
+
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None):
+        calls.append(search_query)
+        return _ctx()
+
+    _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(compose, "_prepare", fake_prepare)
+
+    outline = {"title": "学生生源质量提升", "sections": [{"heading": "录取分数再创新高"}]}
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("写一篇招生推文", [], confirmed_outline=outline)]
+
+    events = asyncio.run(run())
+    retrieve_steps = [e for e in events if e.get("type") == "step" and e.get("id") == "retrieve"]
+    # 首次检索 + 确认后按大纲关键词重检索
+    assert len(calls) == 2 and calls[0] is None
+    assert calls[1] and ("生源" in calls[1] or "录取" in calls[1])
+    assert len(retrieve_steps) == 2
+    assert "按大纲关键词重新检索" in retrieve_steps[-1]["detail"]
+
+
+def test_pipeline_confirmed_outline_prompt_is_skeleton_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("写一篇招生推文", [], confirmed_outline=OUTLINE)]
+
+    asyncio.run(run())
+    assert prompts and "【已定大纲】" in prompts[0]
+    assert "平台建设" in prompts[0]
+    # 确认过的大纲只用骨架：旧 points 文案不拼进 prompt
+    assert "新增两个省级平台" not in prompts[0]

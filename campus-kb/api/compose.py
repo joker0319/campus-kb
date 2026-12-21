@@ -744,15 +744,19 @@ def _prepare(
     settings: deepseek.Settings | None = None,
     platform: str = styles.DEFAULT_PLATFORM,
     word_limit: int | None = None,
+    search_query: str | None = None,
 ) -> dict:
-    """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。"""
+    """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。
+
+    search_query：确认大纲后按大纲关键词重新检索时传入（默认用选题全句检索）。
+    """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
     plat = styles.resolve_platform(platform)
     spec = styles.resolve_style(style, topic, plat["id"])
-    blocks, rule_items, meta = gather_material(topic, rules)
+    blocks, rule_items, meta = gather_material(search_query or topic, rules)
     # 素材命中太少时走「通识兜底」：仍能出完整文章，但无据段落要被前端标出来。
     # 只用命中数量判模式不可靠：噪音词也能召回一堆弱相关块（如「元旦」命中有「活动」的旧文）。
     # 真正决定是否冒充有据的是成稿后「每段有无引用」，故模式在 _assemble 里按引用结果最终判定；
@@ -1073,19 +1077,44 @@ _PLAN_JSON = """【输出结构】大纲 JSON（只给框架，不写正文）
 }"""
 
 
-def outline_prompt_block(outline: dict) -> str:
-    """把大纲写成附加到成稿 user_prompt 的「按此大纲写」段落。"""
-    lines = ["【已定大纲】按下面的大纲写正文，保持小节标题与顺序，每节把要点展开成段落并标注引用来源："]
+def outline_search_terms(outline: dict, limit: int = 8) -> list[str]:
+    """从（确认后的）大纲提取重新检索用的关键词：标题 + 各节小标题拼接后分词。
+
+    用户改了大纲标题/小标题后，素材库也要按新主题重检索——否则成稿素材还是旧选题的。
+    只取标题与小标题，不取旧 points（改了标题之后 points 已经对不上）。
+    """
+    parts = [str(outline.get("title") or "")]
+    for sec in outline.get("sections") or []:
+        parts.append(str(sec.get("heading") or ""))
+    text = " ".join(p for p in parts if p.strip())
+    if not text.strip():
+        return []
+    return deepseek._terms(text, limit=limit)
+
+
+def outline_prompt_block(outline: dict, include_points: bool = False) -> str:
+    """把大纲写成附加到成稿 user_prompt 的「按此大纲写」段落。
+
+    确认环节里大纲卡片只保留骨架（标题 + 各节小标题），默认 include_points=False：
+    - 标题、各节小标题、顺序是硬约束（用户确认过的就是最终结构）；
+    - 不把旧的 lead/points 拼进来——用户可能改过标题却没改要点，拼进来会自相矛盾，
+      而且小节正文本来就该由模型按新素材展开。
+    """
+    lines = ["【已定大纲】严格按下面的标题与小节写正文，保持小节标题与顺序（不要改名、不要增删节），每节展开成段落并标注引用来源："]
     if outline.get("title"):
         lines.append(f"标题：{outline['title']}")
-    if outline.get("lead"):
+    if include_points and outline.get("lead"):
         lines.append(f"导语要点：{outline['lead']}")
     for i, sec in enumerate(outline.get("sections") or [], 1):
         heading = sec.get("heading") or f"第 {i} 节"
-        points = "；".join(str(p) for p in (sec.get("points") or []))
-        src = "、".join(str(s) for s in (sec.get("src") or []))
-        tail = f"（素材：{src}）" if src else ""
-        lines.append(f"{i}. {heading}：{points}{tail}")
+        if include_points:
+            points = "；".join(str(p) for p in (sec.get("points") or []))
+            src = "、".join(str(s) for s in (sec.get("src") or []))
+            tail = f"（素材：{src}）" if src else ""
+            lines.append(f"{i}. {heading}：{points}{tail}")
+        else:
+            lines.append(f"{i}. {heading}")
+    lines.append("标题与各节小标题必须与上面逐字一致；正文内容以【素材库】为准，不要编造素材外的数字与人名。")
     return "\n".join(lines)
 
 

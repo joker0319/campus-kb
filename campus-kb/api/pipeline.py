@@ -126,10 +126,14 @@ async def _stage_retrieve(
     style: str,
     platform: str,
     word_limit: int | None = None,
+    search_query: str | None = None,
 ) -> AsyncIterator[dict]:
-    """阶段 1：检索（确定性）——定平台与文体 + 混合检索素材 + 拼提示。"""
+    """阶段 1：检索（确定性）——定平台与文体 + 混合检索素材 + 拼提示。
+
+    search_query：确认大纲后按大纲关键词重新检索时传入（首次检索不传，用选题全句）。
+    """
     board.claim("retrieve", actor="retriever")
-    ctx = compose._prepare(topic, rules, style, settings, platform, word_limit)
+    ctx = compose._prepare(topic, rules, style, settings, platform, word_limit, search_query=search_query)
     mode = ctx.get("mode", compose.MODE_GROUNDED)
     board.put("ctx", ctx)
     board.put("mode", mode)
@@ -143,10 +147,11 @@ async def _stage_retrieve(
     }
     yield meta_event
     terms = "、".join(ctx["meta"].get("terms") or [])[:60]
+    prefix = "按大纲关键词重新检索：" if search_query else ""
     detail = (
-        f"语料未覆盖该选题 · 通识兜底（检索词 {terms}）"
+        f"{prefix}语料未覆盖该选题 · 通识兜底（检索词 {terms}）"
         if mode == compose.MODE_GENERAL
-        else f"命中 {len(ctx['blocks'])} 条候选素材，成稿后将逐段核对出处（检索词 {terms}）"
+        else f"{prefix}命中 {len(ctx['blocks'])} 条候选素材，成稿后将逐段核对出处（检索词 {terms}）"
     )
     board.done("retrieve", detail=detail)
     yield {"type": "step", "id": "retrieve", "label": "检索语料", "detail": detail}
@@ -169,6 +174,7 @@ async def _stage_plan(
     if confirmed:
         board.claim("plan", actor="planner")
         board.put("outline", confirmed)
+        board.put("outlineConfirmed", True)
         n = len(confirmed.get("sections") or [])
         detail = f"已确认大纲 {n} 节：{confirmed.get('title') or '（未命名）'}"
         board.done("plan", detail=detail)
@@ -202,8 +208,10 @@ async def _stage_compose(
     outline = board.get("outline")
     user_prompt = ctx["user_prompt"]
     if outline:
-        # 大纲存在：把「按此大纲写」追加到用户提示末尾
-        user_prompt = f"{user_prompt}\n\n{compose.outline_prompt_block(outline)}"
+        # 大纲存在：追加到用户提示末尾。确认过的大纲只用骨架（标题 + 各节小标题），
+        # 不拼旧的 lead/points——用户可能改过标题，旧要点会自相矛盾。
+        confirmed = bool(board.get("outlineConfirmed"))
+        user_prompt = f"{user_prompt}\n\n{compose.outline_prompt_block(outline, include_points=not confirmed)}"
     board.claim("compose", actor="writer")
     buf: list[str] = []
     async for delta in compose._stream_model_raw(
@@ -382,7 +390,18 @@ async def run_pipeline_stream(
                 _record(event)
             yield event
 
-    # 2. 成稿（若有大纲，拼进 user_prompt）
+    # 1.6 确认大纲后按大纲关键词重新检索：用户改了标题/小标题，素材库也要按新主题来
+    if confirmed_outline:
+        terms = compose.outline_search_terms(confirmed_outline)
+        if terms:
+            async for event in _stage_retrieve(
+                board, topic, rules, settings, style, platform, word_limit, search_query=" ".join(terms)
+            ):
+                if event["type"] == "step":
+                    _record(event)
+                yield event
+
+    # 2. 成稿（若有大纲，拼进 user_prompt；确认过的大纲只按骨架约束，不拼旧要点）
     async for event in _stage_compose(board, client):
         if event["type"] == "step":
             _record(event)
