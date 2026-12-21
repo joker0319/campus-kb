@@ -1,0 +1,184 @@
+{
+  "platforms": {
+    "wechat": {
+      "platform": "wechat",
+      "label": "公众号账号",
+      "source": "corpus/text 往期推文统计",
+      "handle": "香港城市大学（东莞）",
+      "banned": [],
+      "persona": "写法上多用短句分行、感叹号与引号制造节奏，标题偏“实力圈粉”“必看”“报名开启”等号召式措辞；正文常以场景或事件切入，再落到办学理念与招生信息，报道口吻与人味口吻交替，穿插学生引语和寄语式收尾；人称以“学校”“同学们”为主，慎用空泛口号，强调具体机会与真实体验。",
+      "status": "active",
+      "stats": {
+        "sampleSize": 119,
+        "chars": {
+          "p25": 1054,
+          "median": 1508,
+          "p75": 2302
+        },
+        "hanChars": {
+          "p25": 805,
+          "median": 1119,
+          "p75": 1620
+        },
+        "sentences": {
+          "count": 2726,
+          "avgLength": 83.6,
+          "shortRatio": 0.09,
+          "longRatio": 0.66
+        },
+        "title": {
+          "length": {
+            "p25": 21,
+            "median": 24,
+            "p75": 28
+          },
+          "withExclamation": 0.39,
+          "withVerticalBar": 0.1,
+          "withNumber": 0.39
+        },
+        "sourceLineRate": 0.86,
+        "ruleFindings": {
+          "total": 173,
+          "error": 75,
+          "warn": 82,
+          "info": 16,
+          "perArticle": 1.45
+        },
+        "topWords": [
+          "东莞",
+          "香港城市",
+          "大学",
+          "港城大",
+          "长按扫码",
+          "查看长按",
+          "扫码查看",
+          "港城市大",
+          "城市大学",
+          "数据科学",
+          "两校一质",
+          "市大学",
+          "材料科学",
+          "专业",
+          "计算机科"
+        ]
+      },
+      "statsAt": "2026-12-21",
+      "generatedAt": "2026-12-21T06:52:35.253450+00:00",
+      "personaAt": "2026-12-21",
+      "approvedAt": "2026-12-21"
+    },
+    "xhs": {
+      "platform": "xhs",
+      "label": "小红书账号",
+      "source": "xhs_account.json 迁移 + 语料统计",
+      "handle": "港城莞校园日记",
+      "region": "广东东莞",
+      "fixedTags": [
+        "#香港城市大学东莞",
+        "#港城大东莞",
+        "#港城莞"
+      ],
+      "defaultTags": [
+        "#小红书高校YOUNG计划"
+      ],
+      "banned": [
+        "yyds",
+        "绝绝子",
+        "天花板",
+        "吊打",
+        "史上最强",
+        "最牛",
+        "保证",
+        "100%"
+      ],
+      "tagCount": {
+        "min": 7,
+        "max": 10
+      },
+      "titleLength": {
+        "min": 8,
+        "max": 20
+      },
+      "emojiRange": {
+        "min": 2,
+        "max": 4
+      },
+      "maxParagraphs": 8,
+      "persona": "校园小编带逛视角：用第一人称「我」带读者逛，直接对「你」说话，全篇保持同一视角；句子短（15–25 字），先写看到的、听到的具体画面，再补背景；多用动作和细节（走进去、凑近看、排队试），少用概括句；不写「举行」「召开」「出席」这类通稿动词。",
+      "status": "active",
+      "stats": {
+        "sampleSize": 21,
+        "chars": {
+          "p25": 267,
+          "median": 401,
+          "p75": 505
+        },
+        "hanChars": {
+          "p25": 192,
+          "median": 314,
+          "p75": 344
+        },
+        "sentences": {
+          "count": 108,
+          "avgLength": 72.3,
+          "shortRatio": 0.08,
+          "longRatio": 0.76
+        },
+        "title": {
+          "length": {
+            "p25": 16,
+            "median": 19,
+            "p75": 20
+          },
+          "withExclamation": 0.1,
+          "withVerticalBar": 0.05,
+          "withNumber": 0.05
+        },
+        "sourceLineRate": 1.0,
+        "ruleFindings": {
+          "total": 26,
+          "error": 14,
+          "warn": 12,
+          "info": 0,
+          "perArticle": 1.24
+        },
+        "topWords": [
+          "香港城市",
+          "东莞",
+          "大学",
+          "港城莞",
+          "大学东莞",
+          "港城大东",
+          "标签",
+          "小红书显",
+          "示月",
+          "年份按",
+          "补全",
+          "小红书高",
+          "时间",
+          "协同育人",
+          "人工智能"
+        ],
+        "tags": {
+          "withHashtag": 1.0,
+          "total": 189,
+          "top": [
+            "#香港城市大学东莞",
+            "#港城大东莞",
+            "#港城莞",
+            "#小红书高校YOUNG计划",
+            "#人才培养",
+            "#校园日常",
+            "#粤港澳大湾区",
+            "#APEC进行时",
+            "#高校生活图鉴",
+            "#校园活动"
+          ]
+        }
+      },
+      "statsAt": "2026-12-21",
+      "generatedAt": "2026-12-21T06:52:35.259915+00:00"
+    }
+  },
+  "updated": "2026-12-21"
+}

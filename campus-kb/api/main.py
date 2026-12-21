@@ -35,6 +35,7 @@ from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import pipeline  # noqa: E402
 from . import search as corpus_search  # noqa: E402
+from . import style_profile  # noqa: E402
 from . import trace as trace_store  # noqa: E402
 
 from .schemas import (  # noqa: E402
@@ -705,6 +706,84 @@ def delete_draft(draft_id: str, user: UserDep) -> DraftListResponse:
 
 
 # ---------- 任务队列（批量成稿） ----------
+
+
+# ---------- 账号风格画像（按平台） ----------
+
+
+@app.get("/api/style-profile")
+def style_profile_list() -> dict:
+    """列出各平台的账号画像摘要（统计约定 + 待确认/已生效的文风）。"""
+    return {
+        "updated": style_profile.load().get("updated", ""),
+        "platforms": {
+            "wechat": style_profile.meta("wechat"),
+            "xhs": style_profile.meta("xhs"),
+        },
+    }
+
+
+@app.post("/api/style-profile/{platform}/approve")
+def style_profile_approve(platform: str, user: UserDep) -> dict:
+    """人工确认待审文风：pending → active，确认后才进提示词。"""
+    if platform not in ("wechat", "xhs"):
+        raise HTTPException(status_code=400, detail="未知平台")
+    try:
+        profile = style_profile.approve(platform)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
+
+
+@app.post("/api/style-profile/{platform}/reject")
+def style_profile_reject(platform: str, user: UserDep, clear: bool = True) -> dict:
+    """驳回待审文风：默认清空 persona；clear=false 只保留待审状态。"""
+    if platform not in ("wechat", "xhs"):
+        raise HTTPException(status_code=400, detail="未知平台")
+    try:
+        profile = style_profile.reject(platform, clear=clear)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
+
+
+# ---------- 账号风格画像（按平台） ----------
+
+
+@app.get("/api/style-profile")
+def style_profile_list() -> dict:
+    """列出各平台的账号画像摘要（统计约定 + 待确认/已生效的文风）。"""
+    return {
+        "updated": style_profile.load().get("updated", ""),
+        "platforms": {
+            "wechat": style_profile.meta("wechat"),
+            "xhs": style_profile.meta("xhs"),
+        },
+    }
+
+
+@app.post("/api/style-profile/{platform}/approve")
+def style_profile_approve(platform: str, user: UserDep) -> dict:
+    """人工确认待审文风：pending → active，确认后才进提示词。"""
+    if platform not in ("wechat", "xhs"):
+        raise HTTPException(status_code=400, detail="未知平台")
+    try:
+        profile = style_profile.approve(platform)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
+
+
+@app.post("/api/style-profile/{platform}/reject")
+def style_profile_reject(platform: str, user: UserDep, clear: bool = True) -> dict:
+    """驳回待审文风：默认清空 persona；clear=false 只保留待审状态。"""
+    if platform not in ("wechat", "xhs"):
+        raise HTTPException(status_code=400, detail="未知平台")
+    try:
+        profile = style_profile.reject(platform, clear=clear)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
 
 
 @app.post("/api/jobs", response_model=JobCreateResponse)

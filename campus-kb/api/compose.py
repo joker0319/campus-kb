@@ -24,7 +24,7 @@ import httpx
 
 import checker
 
-from . import deepseek, export_html, figures, styles, xhs_account, search as corpus_search
+from . import deepseek, export_html, figures, style_profile, styles, xhs_account, search as corpus_search
 
 MAX_CONTEXT_BLOCKS = 24   # 交给模型的素材块上限（控制 token）
 MAX_PER_QUERY = 6         # 每个检索词取多少行
@@ -783,7 +783,7 @@ def _prepare(
         "system_prompt": (
             f"{compose_system_prompt(plat['id'])}\n\n"
             f"{_title_hints(rules)}{styles.style_block(spec)}"
-            + (f"\n{xhs_account.prompt_block()}\n" if plat["id"] == "xhs" else "")
+            + (f"\n{style_profile.prompt_block(plat['id'])}\n" if style_profile.prompt_block(plat["id"]) else "")
             + word_note
         ),
         "word_limit": word_limit,
@@ -877,6 +877,40 @@ def _assemble(
     }
 
 
+async def _call_model_text(
+    cfg: deepseek.Settings,
+    system_prompt: str,
+    user_prompt: str,
+    client: httpx.AsyncClient | None = None,
+) -> str:
+    """一次纯文本调用（非 JSON），用于账号文风画像这类短总结；失败统一转 DeepSeekUnavailable。"""
+    url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=120)
+    try:
+        response = await http.post(
+            url,
+            headers={"Authorization": f"Bearer {cfg.deepseek_api_key}", "Content-Type": "application/json"},
+            json={
+                "model": cfg.deepseek_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.3,
+                "stream": False,
+            },
+        )
+        response.raise_for_status()
+        data = response.json()
+        return (data["choices"][0]["message"].get("content") or "").strip()
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise deepseek.DeepSeekUnavailable(f"文风总结调用失败：{exc}") from exc
+    finally:
+        if owns_client:
+            await http.aclose()
+
+
 async def compose_article(
     topic: str,
     rules: list[dict],
@@ -961,7 +995,7 @@ async def revise_article(
     system_prompt = (
         f"{revise_system_prompt(plat['id'])}\n\n"
         f"{_title_hints(rules)}{styles.style_block(spec)}"
-        + (f"\n{xhs_account.prompt_block()}\n" if plat["id"] == "xhs" else "")
+        + (f"\n{style_profile.prompt_block(plat['id'])}\n" if style_profile.prompt_block(plat["id"]) else "")
         + (
             f"\n【用户字数要求】用户明确要求把正文压缩到 {revise_limit} 字左右（不得超过 {int(revise_limit * 1.2)} 字），优先于原稿篇幅。\n"
             if revise_limit
