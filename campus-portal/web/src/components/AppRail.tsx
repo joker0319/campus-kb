@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { loadSession } from '../lib/auth';
+import { fetchStyleProfiles } from '../lib/api';
+import { StyleProfilePanel } from './StyleProfilePanel';
 import s from '../styles/appRail.module.css';
 
 export type RailTab = 'assistant' | 'compose' | 'desk';
@@ -38,6 +40,8 @@ export function AppRail({
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [pendingProfile, setPendingProfile] = useState(false);
 
   // 登录态变化（登录/退出）时刷新底部账号
   useEffect(() => {
@@ -45,6 +49,25 @@ export function AppRail({
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
   }, []);
+
+  // 账号风格画像是否有待确认项：有则在校准入口亮一个小点
+  useEffect(() => {
+    if (!user) return;
+    let alive = true;
+    void fetchStyleProfiles()
+      .then((res) => {
+        if (!alive) return;
+        setPendingProfile(
+          Object.values(res.platforms).some((p) => p.status === 'pending'),
+        );
+      })
+      .catch(() => {
+        if (alive) setPendingProfile(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [user]);
 
   // 点开时按按钮位置算出弹窗坐标（fixed 定位），窗口变化时跟着重算
   useEffect(() => {
@@ -103,6 +126,18 @@ export function AppRail({
           </button>
         )}
       </nav>
+
+      <div className={s.navSection} aria-label="账号工具">
+        <button
+          type="button"
+          className={`${s.navItem} ${s.navItemAction}`}
+          onClick={() => setProfileOpen(true)}
+          aria-haspopup="dialog"
+        >
+          <span>账号风格</span>
+          {pendingProfile && <span className={s.pendingDot} aria-label="有待确认的文风" />}
+        </button>
+      </div>
 
       {/* 草稿箱入口：点开后在侧栏右侧浮出小方块 */}
       <div className={s.draftAnchor}>
@@ -194,6 +229,8 @@ export function AppRail({
           </>
         )}
       </div>
+
+      {profileOpen && <StyleProfilePanel onClose={() => setProfileOpen(false)} />}
 
       <div className={s.foot}>
         {user ? (

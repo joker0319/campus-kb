@@ -70,6 +70,9 @@ function controlledStream() {
       if (url.includes('/api/drafts')) {
         return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
       }
+      if (url.includes('/api/style-profile')) {
+        return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
+      }
       return Promise.resolve(new Response(body, { status: 200 }));
     }),
   );
@@ -105,6 +108,10 @@ describe('助手页 Agent 模式', () => {
         // 挂载时的草稿 hydrate：空列表
         if (url.includes('/api/drafts')) {
           return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+        }
+        // 侧栏挂载时拉账号画像（判断是否有待确认文风）
+        if (url.includes('/api/style-profile')) {
+          return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
         }
         throw new Error(`unexpected url ${url}`);
       }),

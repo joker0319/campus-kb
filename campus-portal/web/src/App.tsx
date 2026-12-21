@@ -5,9 +5,10 @@ import Assistant from './pages/Assistant';
 import Compose from './pages/ComposeWrapped';
 import Archive from './pages/Archive';
 import Login from './pages/Login';
+import StyleProfile from './pages/StyleProfile';
 import { loadSession, needsLogin, saveSession, type SessionUser } from './lib/auth';
 
-type Route = 'home' | 'desk' | 'assistant' | 'compose' | 'archive' | 'login';
+type Route = 'home' | 'desk' | 'assistant' | 'compose' | 'archive' | 'login' | 'style';
 
 const parse = (): Route => {
   if (window.location.hash.startsWith('#/desk')) return 'desk';
@@ -15,6 +16,7 @@ const parse = (): Route => {
   if (window.location.hash.startsWith('#/compose')) return 'compose';
   if (window.location.hash.startsWith('#/archive')) return 'archive';
   if (window.location.hash.startsWith('#/login')) return 'login';
+  if (window.location.hash.startsWith('#/style')) return 'style';
   return 'home';
 };
 
@@ -62,5 +64,6 @@ export default function App() {
   if (route === 'assistant') return <Assistant />;
   if (route === 'compose') return <Compose />;
   if (route === 'archive') return <Archive />;
+  if (route === 'style') return <StyleProfile />;
   return <Landing />;
 }

@@ -1046,3 +1046,77 @@ export async function listJobs(
   }
   return (await r.json()) as { total: number; items: readonly JobSummary[] };
 }
+
+// ---------------------------------------------------------------- 账号风格画像
+
+export interface StyleProfileStats {
+  readonly sampleSize?: number;
+  readonly chars?: { readonly p25: number; readonly median: number; readonly p75: number };
+  readonly hanChars?: { readonly p25: number; readonly median: number; readonly p75: number };
+  readonly sentences?: {
+    readonly count: number;
+    readonly avgLength: number;
+    readonly shortRatio: number;
+    readonly longRatio: number;
+  };
+  readonly title?: {
+    readonly length: { readonly p25: number; readonly median: number; readonly p75: number };
+    readonly withExclamation: number;
+    readonly withVerticalBar: number;
+    readonly withNumber: number;
+  };
+  readonly sourceLineRate?: number;
+  readonly ruleFindings?: {
+    readonly total: number;
+    readonly error: number;
+    readonly warn: number;
+    readonly info: number;
+    readonly perArticle: number;
+  };
+}
+
+export interface StyleProfilePlatform {
+  readonly platform: string;
+  readonly exists: boolean;
+  readonly label?: string;
+  readonly status?: 'active' | 'pending' | '';
+  readonly persona?: string;
+  readonly statsAt?: string;
+  readonly updated?: string;
+  readonly stats?: StyleProfileStats;
+}
+
+export interface StyleProfileList {
+  readonly updated?: string;
+  readonly platforms: Record<string, StyleProfilePlatform>;
+}
+
+export type StyleProfilePlatformId = 'wechat' | 'xhs';
+
+/** 读取各平台账号画像（统计约定 + 文风状态）。 */
+export async function fetchStyleProfiles(): Promise<StyleProfileList> {
+  const r = await authFetch('/api/style-profile');
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `画像读取失败（${r.status}）`);
+  }
+  return (await r.json()) as StyleProfileList;
+}
+
+/** 人工确认待审文风：pending → active，确认后才进提示词。 */
+export async function approveStyleProfile(platform: StyleProfilePlatformId): Promise<void> {
+  const r = await authFetch(`/api/style-profile/${platform}/approve`, { method: 'POST' });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `确认失败（${r.status}）`);
+  }
+}
+
+/** 驳回待审文风（默认清空 persona）。 */
+export async function rejectStyleProfile(platform: StyleProfilePlatformId): Promise<void> {
+  const r = await authFetch(`/api/style-profile/${platform}/reject`, { method: 'POST' });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `驳回失败（${r.status}）`);
+  }
+}

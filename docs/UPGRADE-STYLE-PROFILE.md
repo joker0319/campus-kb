@@ -86,12 +86,34 @@
   `--ai` 生成公众号 persona → pending → 人工确认 → active。
 - 全量回归：后端测试全过；后端进程重启后 `/api/style-profile` 可访问。
 
-## 6. 后续
+## 6. 前端校准面板
+
+接口之外补了可视化入口，三个页面（写文章 / 内容助手 / 校稿台）共用同一个面板：
+
+- **入口**：左侧栏「账号工具」区的「账号风格」按钮；若有 `pending` 文风，按钮右侧亮一个小圆点。
+- **面板内容**（`components/StyleProfilePanel.tsx`）：
+  - 顶部平台切换（公众号 / 小红书），`pending` 平台带圆点；
+  - 「统计约定」卡片：正文汉字中位、P25–P75、标题中位、标题带「！」/数字比例、平均句长、长句占比、
+    文末「来源：」比例、规范命中/篇、统计样本数；
+  - 「文风（persona）」：状态徽标（待确认 / 已生效 / 未设置）+ 文本；
+  - 仅在 `pending` 时出现「确认生效」「驳回并清空」两个按钮：确认后调 `POST .../approve` 并刷新状态，
+    驳回调 `POST .../reject`；操作结果给一条 `role=status` 提示。
+- **独立页面**：`#/style` 可直接打开同一面板（需要登录），方便把链接发给编辑。
+- 接口：`api.ts` 新增 `fetchStyleProfiles / approveStyleProfile / rejectStyleProfile` 与类型。
+
+### 6.1 验证
+
+- 前端新增 `StyleProfilePanel.test.tsx`（3 项）：统计与 persona 渲染、确认走 `/approve` 并提示生效、
+  切换小红书显示已生效且无操作按钮、驳回走 `/reject`；
+- `Assistant.test.tsx` 的 fetch mock 补上 `/api/style-profile`（侧栏挂载会请求），全量 **162 项**通过；
+- `tsc --noEmit`、`eslint`、`vite build` 通过。
+
+## 7. 后续
 
 - **用 `finals/` 反向校正**：目前只有 3 篇最终版，等积累到 20+ 篇后，把「编辑认可的最终版 vs 机器稿」的差异
   累计成偏好提示，再进 `persona`。
-- **前端展示**：目前只暴露接口；可在「设置/账号」或校稿台加一个只读面板，展示画像并支持一键确认。
 - **语料刷新**：抓完新推文后重跑 `tools/derive_style_profile.py`，统计会随语料更新。
+- **统一入口**：目前三个页面各自挂 `AppRail`，面板由 `AppRail` 自己渲染，新增页面只要挂侧栏即可获得入口。
 
 ## 5.1 A/B 实测与踩到的坑
 
