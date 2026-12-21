@@ -68,34 +68,19 @@ type Turn = {
   readonly runId?: string;
 };
 
-/**
- * 卡片里直接填的方向词（如「学生生源」）：2–6 个字、纯文字、不含改/删/第几节这类局部编辑词。
- * 命中时说明用户不是想改措辞，而是换了个主题方向 → 自动整份重写大纲。
- */
-const OUTLINE_EDIT_HINTS = ['第', '节', '标题', '小标题', '改', '删', '加', '换', '字数'];
-function isDirectionPhrase(text: string): boolean {
-  const t = text.trim();
-  if (!/^[\u4e00-\u9fa5A-Za-z0-9]{2,6}$/.test(t)) return false;
-  return !OUTLINE_EDIT_HINTS.some((k) => t.includes(k));
-}
-
 /** 大纲卡片：确认阶段可原地编辑（标题/各节小标题与要点），确认后才继续写成稿。 */
 function OutlineCard({
   outline,
   stage,
   onChange,
   onConfirm,
-  onDirectionCommit,
 }: {
   outline: PipelineOutline;
   stage?: 'generating' | 'review' | 'done';
   onChange?: (next: PipelineOutline) => void;
   onConfirm?: () => void;
-  /** 卡片里填了 2–6 字新方向词并失焦/回车时回调，由上层自动整份重写大纲 */
-  onDirectionCommit?: (text: string) => void;
 }) {
   const sections = outline.sections ?? [];
-  const focusedValue = useRef('');
   if (sections.length === 0) return null;
   const review = stage === 'review';
   const updateSection = (i: number, heading: string) => {
@@ -104,11 +89,6 @@ function OutlineCard({
       ...outline,
       sections: sections.map((sec, idx) => (idx === i ? { ...sec, heading } : sec)),
     });
-  };
-  const commitField = (value: string) => {
-    const next = value.trim();
-    if (!next || next === focusedValue.current.trim()) return;
-    if (isDirectionPhrase(next)) onDirectionCommit?.(next);
   };
   return (
     <div className={s.outlineCard} role="note" aria-label="文章大纲">
@@ -119,13 +99,6 @@ function OutlineCard({
             className={s.outlineTitleInput}
             value={outline.title ?? ''}
             onChange={(e) => onChange?.({ ...outline, title: e.target.value })}
-            onFocus={(e) => {
-              focusedValue.current = e.currentTarget.value;
-            }}
-            onBlur={(e) => commitField(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') e.currentTarget.blur();
-            }}
             placeholder="文章标题"
             aria-label="大纲标题"
           />
@@ -143,13 +116,6 @@ function OutlineCard({
                   className={s.outlineHeadingInput}
                   value={sec.heading}
                   onChange={(e) => updateSection(i, e.target.value)}
-                  onFocus={(e) => {
-                    focusedValue.current = e.currentTarget.value;
-                  }}
-                  onBlur={(e) => commitField(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') e.currentTarget.blur();
-                  }}
                   placeholder="小节标题"
                   aria-label={`第 ${i + 1} 节小标题`}
                 />
@@ -170,7 +136,7 @@ function OutlineCard({
           >
             确认成稿
           </button>
-          <span className={s.outlineHint}>标题/小标题填入新方向词（如「学生生源」）会自动整份重写；也可在下面输入框说具体要求</span>
+          <span className={s.outlineHint}>可直接改标题或某一节小标题，确认后按各节主题分别检索素材成稿</span>
         </div>
       ) : (
         <p className={s.outlineCondense}>
@@ -203,8 +169,6 @@ export default function ComposeChat() {
   // 预览开关：先规划大纲再成稿（实测无稳定收益、耗时约 +1 倍，默认关，可手动开启对比）
   const [useOutline, setUseOutline] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  /** 卡片里填方向词触发的自动重写进行中：期间点击确认成稿先忽略，等新大纲出来再确认 */
-  const directionRevisingRef = useRef(false);
 
   // 草稿栏点击草稿 → 还原成一条已完成的回合
   useEffect(() => {
@@ -304,22 +268,8 @@ export default function ComposeChat() {
     }
   };
 
-  /** 卡片里直接填了方向词：自动按这个词重检索素材并整份重写大纲（仍停在待确认）。 */
-  const onOutlineDirectionCommit = async (turnId: number, text: string) => {
-    if (directionRevisingRef.current) return;
-    const turn = turns.find((t) => t.id === turnId);
-    if (!turn || turn.outlineStage !== 'review') return;
-    directionRevisingRef.current = true;
-    try {
-      await reviseOutlineTurn(turnId, text);
-    } finally {
-      directionRevisingRef.current = false;
-    }
-  };
-
   /** 用户确认大纲后成稿：带着（可能改过的）大纲走流水线，跳过自动规划。 */
   const confirmOutline = async (turnId: number) => {
-    if (directionRevisingRef.current) return;
     const turn = turns.find((t) => t.id === turnId);
     if (!turn || turn.outlineStage !== 'review') return;
     const outline = turn.outlineDraft ?? turn.outline;
@@ -741,7 +691,6 @@ export default function ComposeChat() {
                   stage={t.outlineStage}
                   onChange={(next) => patch(t.id, { outlineDraft: next })}
                   onConfirm={() => void confirmOutline(t.id)}
-                  onDirectionCommit={(text) => void onOutlineDirectionCommit(t.id, text)}
                 />
               )}
 
@@ -891,7 +840,7 @@ export default function ComposeChat() {
         onSend={() => void send()}
         placeholder={
           outlineReviewTurn
-            ? '输入新方向（如「学生生源」）会整份重写大纲；也可说某处怎么改，如：第二节换成讲招生政策'
+            ? '想改大纲就直说，例如：第二节换成讲招生政策、标题再短一点；只输新主题词会整份重写'
             : revising
               ? '不满意就直说怎么改，例如：标题再短一点、把第二部分展开'
               : '今天想写点什么？一句话就行，Enter 成稿'

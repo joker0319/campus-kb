@@ -59,6 +59,13 @@ def test_outline_prompt_block_contains_structure() -> None:
     assert "1. 平台建设" in skeleton and "2. 人才培养" in skeleton
     assert "新增两个省级平台" not in skeleton
 
+    # 确认态按节标注优先素材，并明确「每节只写本节主题、改一节不改其他节」
+    with_refs = compose.outline_prompt_block(OUTLINE, section_refs=[["A3", "A4"], ["A5"]])
+    assert "1. 平台建设（本节优先用素材：A3、A4）" in with_refs
+    assert "2. 人才培养（本节优先用素材：A5）" in with_refs
+    assert "每节正文只写该节小标题的主题" in with_refs
+    assert "其余小节保持各自原主题" in with_refs
+
     # include_points=True 时才带要点（非确认场景 / 兼容调用）
     block = compose.outline_prompt_block(OUTLINE, include_points=True)
     assert "新增两个省级平台" in block and "（素材：A1）" in block
@@ -296,7 +303,7 @@ def test_pipeline_explicit_word_limit_triggers_outline(monkeypatch: pytest.Monke
 
     orig_prepare = compose._prepare
 
-    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None):
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None, outline=None):
         return _ctx_with(word_limit or 1500)
 
     monkeypatch.setattr(compose, "_prepare", fake_prepare)
@@ -399,27 +406,35 @@ def test_outline_search_terms_from_title_and_headings() -> None:
 
 
 def test_pipeline_confirmed_outline_reretrieves_by_outline_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str | None] = []
+    seen: list[dict[str, Any]] = []
 
-    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None):
-        calls.append(search_query)
+    def fake_prepare(topic, rules, style, settings=None, platform="wechat", word_limit=None, search_query=None, outline=None):
+        seen.append({"search_query": search_query, "outline": outline})
         return _ctx()
 
     _patch_pipeline(monkeypatch)
     monkeypatch.setattr(compose, "_prepare", fake_prepare)
 
-    outline = {"title": "学生生源质量提升", "sections": [{"heading": "录取分数再创新高"}]}
+    outline = {
+        "title": "科研布局再升级",
+        "sections": [
+            {"heading": "战略领航"},
+            {"heading": "学生生源"},
+            {"heading": "育人成效：科研训练赋能学生成长"},
+        ],
+    }
 
     async def run() -> list[dict]:
-        return [e async for e in pipeline.run_pipeline_stream("写一篇招生推文", [], confirmed_outline=outline)]
+        return [e async for e in pipeline.run_pipeline_stream("写一篇介绍学校最新科研进展的推文", [], confirmed_outline=outline)]
 
     events = asyncio.run(run())
     retrieve_steps = [e for e in events if e.get("type") == "step" and e.get("id") == "retrieve"]
-    # 首次检索 + 确认后按大纲关键词重检索
-    assert len(calls) == 2 and calls[0] is None
-    assert calls[1] and ("生源" in calls[1] or "录取" in calls[1])
+    # 首次按选题检索；确认大纲后带着 outline 逐节重检索（不改大纲结构）
+    assert len(seen) == 2
+    assert seen[0]["outline"] is None and seen[0]["search_query"] is None
+    assert seen[1]["outline"] == outline
     assert len(retrieve_steps) == 2
-    assert "按大纲关键词重新检索" in retrieve_steps[-1]["detail"]
+    assert "按大纲逐节检索" in retrieve_steps[-1]["detail"]
 
 
 def test_pipeline_confirmed_outline_prompt_is_skeleton_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -528,3 +543,92 @@ def test_revise_outline_local_edit_keeps_original_material(monkeypatch: pytest.M
     )
     assert calls == []  # 局部修改不重检索
     assert out["title"] == "科研新突破"
+
+
+# ---- 卡片只改某一节（如第 3 节改成「学生生源」）：逐节检索素材，大纲结构不动 ----
+
+
+def test_gather_outline_material_retrieves_per_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    queries: list[str] = []
+
+    def fake_search(query: str, limit: int) -> list[dict]:
+        queries.append(query)
+        return [
+            {
+                "file": f"doc-{abs(hash(query)) % 10000}",
+                "line": 1,
+                "text": f"关于「{query}」的素材",
+                "excerpt": "",
+                "score": 1.0,
+            }
+        ]
+
+    monkeypatch.setattr(compose, "_dedup_search", fake_search)
+    outline = {
+        "title": "科研布局再升级",
+        "sections": [
+            {"heading": "战略领航"},
+            {"heading": "学生生源"},
+            {"heading": "育人成效：科研训练赋能学生成长"},
+        ],
+    }
+    blocks, _rules, meta = compose.gather_outline_material(outline, [])
+    # 标题 + 每一节各检索一次：改过的第 2 节用自己的小标题「学生生源」检索
+    assert queries == ["科研布局再升级", "战略领航", "学生生源", "育人成效：科研训练赋能学生成长"]
+    refs = meta["sectionRefs"]
+    assert len(refs) == 3
+    assert all(len(r) == 1 for r in refs)
+    by_ref = {b["ref"]: b["text"] for b in blocks}
+    # 第 2 节（学生生源）拿到的就是生源素材，而不是标题/其他节的素材
+    assert by_ref[refs[1][0]] == "关于「学生生源」的素材"
+    assert "学生生源" in by_ref[refs[1][0]]
+    assert "战略领航" in by_ref[refs[0][0]]
+    assert "科研布局再升级" in by_ref["A1"]  # 标题检索拿到的整体素材
+    # 每节素材 ref 互不重复
+    assert len({r[0] for r in refs}) == 3
+
+
+def test_prepare_with_outline_uses_section_retrieval(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[str] = []
+    monkeypatch.setattr(
+        compose,
+        "gather_material",
+        lambda *a, **k: called.append("topic") or ([], [], {"terms": []}),  # type: ignore[func-returns-value]
+    )
+    monkeypatch.setattr(
+        compose,
+        "gather_outline_material",
+        lambda outline, rules=None: called.append("outline")
+        or (
+            [{"ref": "A1", "text": "生源素材", "file": "s.txt", "line": 1}],
+            [],
+            {"terms": ["生源"], "sectionRefs": [["A1"]]},
+        ),
+    )
+    settings = Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+    outline = {"title": "科研进展", "sections": [{"heading": "学生生源"}]}
+    ctx = compose._prepare("写一篇科研推文", [], "auto", settings, "wechat", outline=outline)
+    assert called == ["outline"]
+    assert ctx["blocks"][0]["text"] == "生源素材"
+    assert ctx["meta"]["sectionRefs"] == [["A1"]]
+
+
+def test_pipeline_confirmed_outline_prompt_carries_section_refs(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+    monkeypatch.setattr(
+        compose,
+        "_prepare",
+        lambda *a, **k: {
+            **_ctx(),
+            "meta": {"terms": ["科研"], "scanned": 2, "sectionRefs": [["A1"], ["A2"]]},
+        },
+    )
+
+    async def run() -> list[dict]:
+        return [e async for e in pipeline.run_pipeline_stream("科研突破", [], confirmed_outline=OUTLINE)]
+
+    asyncio.run(run())
+    assert prompts
+    assert "1. 平台建设（本节优先用素材：A1）" in prompts[0]
+    assert "2. 人才培养（本节优先用素材：A2）" in prompts[0]
+    assert "每节正文只写该节小标题的主题" in prompts[0]

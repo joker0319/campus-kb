@@ -236,6 +236,87 @@ def gather_material(topic: str, rules: list[dict]) -> tuple[list[dict], list[dic
     }
 
 
+def gather_outline_material(
+    outline: dict, rules: list[dict] | None = None
+) -> tuple[list[dict], list[dict], dict]:
+    """按（确认后的）大纲逐节检索素材：每节用自己的小标题检索，互不覆盖。
+
+    用户可能只把某一节的小标题改成新主题（如第 3 节改成「学生生源」），其余小节保持不变。
+    如果按「标题 + 全部小标题」合并检索，改过的那节会被标题和其他节的关键词淹没，拿不到对应素材；
+    逐节检索才能让该节拿到匹配素材，同时其他节保留各自素材。
+    meta["sectionRefs"] 与 sections 一一对应，供成稿提示词按节指定优先素材。
+    """
+    rules = rules or []
+    per_section = 4
+    title_limit = 4
+    seen: set[tuple[str, int]] = set()
+    key_to_ref: dict[tuple[str, int], str] = {}
+    blocks: list[dict] = []
+
+    def take(results: list[dict], limit: int) -> list[str]:
+        refs: list[str] = []
+        for r in results:
+            if len(refs) >= limit:
+                break
+            key = (r["file"], r["line"])
+            existing = key_to_ref.get(key)
+            if existing:
+                if existing not in refs:
+                    refs.append(existing)
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            ref = f"A{len(blocks) + 1}"
+            key_to_ref[key] = ref
+            is_wx = r["file"].endswith("_WX")
+            blocks.append({
+                "ref": ref,
+                "kind": "wechat" if is_wx else "archive",
+                "text": r.get("text") or r["excerpt"],
+                "file": r["file"] + ".txt",
+                "line": r["line"],
+            })
+            refs.append(ref)
+        return refs
+
+    title = str(outline.get("title") or "").strip()
+    if title:
+        take(_dedup_search(title, title_limit), title_limit)
+
+    section_refs: list[list[str]] = []
+    for i, sec in enumerate(outline.get("sections") or []):
+        heading = str((sec or {}).get("heading") or "").strip()
+        if not heading and i == 0 and title:
+            heading = title
+        refs = take(_dedup_search(heading, per_section * 3), per_section) if heading else []
+        section_refs.append(refs)
+
+    terms = outline_search_terms(outline)
+    scored: list[tuple[int, dict]] = []
+    for rule in rules:
+        hay = " ".join(str(rule.get(k, "")) for k in ("id", "desc", "suggestion", "category"))
+        hit = deepseek._score(hay, terms)
+        if hit:
+            scored.append((hit, rule))
+    scored.sort(key=lambda x: -x[0])
+    rule_items: list[dict] = []
+    for _hit, rule in scored[:6]:
+        rid = f"R{len(rule_items) + 1}"
+        rule_items.append({
+            "ref": rid,
+            "id": rule["id"],
+            "text": rule["desc"] + (f"；建议：{rule['suggestion']}" if rule.get("suggestion") else ""),
+            "source": rule.get("source", ""),
+        })
+
+    return blocks, rule_items, {
+        "terms": terms,
+        "sectionRefs": section_refs,
+        "scanned": len(corpus_search.load_corpus(str(corpus_search.corpus_dir()))),
+    }
+
+
 def build_context(blocks: list[dict], rule_items: list[dict]) -> str:
     lines: list[str] = []
     brief = checker.authority_brief()
@@ -745,10 +826,12 @@ def _prepare(
     platform: str = styles.DEFAULT_PLATFORM,
     word_limit: int | None = None,
     search_query: str | None = None,
+    outline: dict | None = None,
 ) -> dict:
     """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。
 
-    search_query：确认大纲后按大纲关键词重新检索时传入（默认用选题全句检索）。
+    search_query：按指定关键词重检索（默认用选题全句）。
+    outline：确认过的大纲——按每节小标题分别检索素材，改过的那节才能拿到对应素材。
     """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
@@ -756,7 +839,10 @@ def _prepare(
 
     plat = styles.resolve_platform(platform)
     spec = styles.resolve_style(style, topic, plat["id"])
-    blocks, rule_items, meta = gather_material(search_query or topic, rules)
+    if outline:
+        blocks, rule_items, meta = gather_outline_material(outline, rules)
+    else:
+        blocks, rule_items, meta = gather_material(search_query or topic, rules)
     # 素材命中太少时走「通识兜底」：仍能出完整文章，但无据段落要被前端标出来。
     # 只用命中数量判模式不可靠：噪音词也能召回一堆弱相关块（如「元旦」命中有「活动」的旧文）。
     # 真正决定是否冒充有据的是成稿后「每段有无引用」，故模式在 _assemble 里按引用结果最终判定；
@@ -1092,7 +1178,11 @@ def outline_search_terms(outline: dict, limit: int = 8) -> list[str]:
     return deepseek._terms(text, limit=limit)
 
 
-def outline_prompt_block(outline: dict, include_points: bool = False) -> str:
+def outline_prompt_block(
+    outline: dict,
+    include_points: bool = False,
+    section_refs: list[list[str]] | None = None,
+) -> str:
     """把大纲写成附加到成稿 user_prompt 的「按此大纲写」段落。
 
     确认环节里大纲卡片只保留骨架（标题 + 各节小标题），默认 include_points=False：
@@ -1113,8 +1203,20 @@ def outline_prompt_block(outline: dict, include_points: bool = False) -> str:
             tail = f"（素材：{src}）" if src else ""
             lines.append(f"{i}. {heading}：{points}{tail}")
         else:
-            lines.append(f"{i}. {heading}")
-    lines.append("标题与各节小标题必须与上面逐字一致；正文内容以【素材库】为准，不要编造素材外的数字与人名。")
+            refs = section_refs[i - 1] if section_refs and i - 1 < len(section_refs) else []
+            tail = f"（本节优先用素材：{'、'.join(refs)}）" if refs else ""
+            lines.append(f"{i}. {heading}{tail}")
+    if include_points:
+        lines.append("标题与各节小标题必须与上面逐字一致；正文内容以【素材库】为准，不要编造素材外的数字与人名。")
+    else:
+        lines.append(
+            "标题与各节小标题必须与上面逐字一致。每节正文只写该节小标题的主题，不要串到其他小节；"
+            "某节小标题被单独改成新主题时（例如第 3 节改成「学生生源」），这一节就围绕该主题、用该主题素材写，"
+            "其余小节保持各自原主题，不要因此改动其他小节或整份大纲。"
+        )
+        lines.append(
+            "每节标注的「本节优先用素材」是该节最相关的素材，请优先引用；正文内容以【素材库】为准，不要编造素材外的数字与人名。"
+        )
     return "\n".join(lines)
 
 

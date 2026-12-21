@@ -344,30 +344,39 @@ describe('写文章页（对话版）', () => {
     expect(body).toContain('学生生源新突破');
   });
 
-  it('卡片里把小标题改成方向词（学生生源）失焦后自动整份重写大纲', async () => {
+  it('卡片里只改某一节小标题，确认后原样带上大纲（不整份重写）', async () => {
     const outline = {
       title: '科研新进展',
       lead: '',
-      sections: [{ heading: '科研进展', points: ['学校取得进展'], src: ['A1'] }],
-    };
-    const revised = {
-      title: '学生生源质量跃升',
-      lead: '',
       sections: [
-        { heading: '录取分数再创新高', points: [], src: ['A1'] },
-        { heading: '奥赛学子加盟', points: [], src: ['A2'] },
+        { heading: '战略领航', points: [], src: [] },
+        { heading: '科研平台', points: [], src: [] },
+        { heading: '平台与资源', points: [], src: [] },
+        { heading: '育人成效', points: [], src: [] },
+        { heading: '未来展望', points: [], src: [] },
       ],
     };
-    let reviseBody = '';
-    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+    const outlineFrames =
+      `data: ${JSON.stringify({ type: 'meta', style: RESULT.style, steps: [{ id: 'retrieve', label: '检索语料' }, { id: 'plan', label: '大纲规划' }], sourceCount: 1 })}\n\n` +
+      `data: ${JSON.stringify({ type: 'step', id: 'plan', label: '大纲规划', detail: '已确认大纲 5 节：科研新进展', outline })}\n\n` +
+      `data: ${JSON.stringify({ type: 'done', result: RESULT })}\n\n`;
+    let reviseCalls = 0;
+    let streamBody = '';
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('/api/pipeline/outline/revise')) {
-        reviseBody = typeof _init?.body === 'string' ? _init.body : '';
-        return Promise.resolve(new Response(JSON.stringify({ outline: revised }), { status: 200 }));
+        reviseCalls += 1;
+        return Promise.resolve(new Response(JSON.stringify({ outline }), { status: 200 }));
       }
       if (url.endsWith('/api/pipeline/outline')) {
         return Promise.resolve(new Response(JSON.stringify({ outline }), { status: 200 }));
+      }
+      if (url.includes('/pipeline/stream')) {
+        streamBody = typeof init?.body === 'string' ? init.body : '';
+        return Promise.resolve(
+          new Response(outlineFrames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
       }
       if (url.includes('/api/drafts')) {
         return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
@@ -382,23 +391,20 @@ describe('写文章页（对话版）', () => {
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
     await user.keyboard('{Enter}');
 
-    await waitFor(() => expect(screen.getByLabelText('第 1 节小标题')).toBeTruthy());
-    const headingInput = screen.getByLabelText<HTMLInputElement>('第 1 节小标题');
-    await user.clear(headingInput);
-    await user.type(headingInput, '学生生源');
-    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByLabelText('第 3 节小标题')).toBeTruthy());
+    const third = screen.getByLabelText<HTMLInputElement>('第 3 节小标题');
+    await user.clear(third);
+    await user.type(third, '学生生源');
+    // 只改这一节的小标题：不触发整份重写大纲
+    expect(reviseCalls).toBe(0);
 
-    await waitFor(() => expect(reviseBody).toContain('"instruction":"学生生源"'));
-    await waitFor(() =>
-      expect(screen.getByLabelText<HTMLInputElement>('第 1 节小标题').value).toBe('录取分数再创新高'),
-    );
-    // 重写后仍停在待确认，没有直接成稿
-    expect(screen.getByText('确认成稿')).toBeTruthy();
-    expect(
-      fetchMock.mock.calls.filter(([i]) => {
-        const u = typeof i === 'string' ? i : i instanceof URL ? i.href : i.url;
-        return u.includes('/pipeline/stream');
-      }).length,
-    ).toBe(0);
+    await user.click(screen.getByRole('button', { name: '确认成稿' }));
+    await waitFor(() => expect(streamBody).toContain('"confirmedOutline"'));
+    expect(streamBody).toContain('学生生源');
+    // 其余小节保持原样
+    expect(streamBody).toContain('战略领航');
+    expect(streamBody).toContain('育人成效');
+    expect(streamBody).toContain('未来展望');
+    expect(reviseCalls).toBe(0);
   });
 });

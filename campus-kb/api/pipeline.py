@@ -127,13 +127,17 @@ async def _stage_retrieve(
     platform: str,
     word_limit: int | None = None,
     search_query: str | None = None,
+    outline: dict | None = None,
 ) -> AsyncIterator[dict]:
     """阶段 1：检索（确定性）——定平台与文体 + 混合检索素材 + 拼提示。
 
-    search_query：确认大纲后按大纲关键词重新检索时传入（首次检索不传，用选题全句）。
+    search_query：按指定关键词重检索（首次检索不传，用选题全句）。
+    outline：确认过的大纲——按每节小标题逐节检索素材，只改过的那节也能拿到对应素材。
     """
     board.claim("retrieve", actor="retriever")
-    ctx = compose._prepare(topic, rules, style, settings, platform, word_limit, search_query=search_query)
+    ctx = compose._prepare(
+        topic, rules, style, settings, platform, word_limit, search_query=search_query, outline=outline
+    )
     mode = ctx.get("mode", compose.MODE_GROUNDED)
     board.put("ctx", ctx)
     board.put("mode", mode)
@@ -147,7 +151,7 @@ async def _stage_retrieve(
     }
     yield meta_event
     terms = "、".join(ctx["meta"].get("terms") or [])[:60]
-    prefix = "按大纲关键词重新检索：" if search_query else ""
+    prefix = "按大纲逐节检索：" if outline else ("按大纲关键词重新检索：" if search_query else "")
     detail = (
         f"{prefix}语料未覆盖该选题 · 通识兜底（检索词 {terms}）"
         if mode == compose.MODE_GENERAL
@@ -211,7 +215,11 @@ async def _stage_compose(
         # 大纲存在：追加到用户提示末尾。确认过的大纲只用骨架（标题 + 各节小标题），
         # 不拼旧的 lead/points——用户可能改过标题，旧要点会自相矛盾。
         confirmed = bool(board.get("outlineConfirmed"))
-        user_prompt = f"{user_prompt}\n\n{compose.outline_prompt_block(outline, include_points=not confirmed)}"
+        section_refs = ((ctx.get("meta") or {}).get("sectionRefs") or []) if confirmed else []
+        user_prompt = (
+            f"{user_prompt}\n\n"
+            f"{compose.outline_prompt_block(outline, include_points=not confirmed, section_refs=section_refs)}"
+        )
     board.claim("compose", actor="writer")
     buf: list[str] = []
     async for delta in compose._stream_model_raw(
@@ -390,16 +398,15 @@ async def run_pipeline_stream(
                 _record(event)
             yield event
 
-    # 1.6 确认大纲后按大纲关键词重新检索：用户改了标题/小标题，素材库也要按新主题来
+    # 1.6 确认大纲后按每节小标题逐节重新检索：只改某一节（如第 3 节改成「学生生源」）时，
+    # 该节能拿到对应素材，其他节仍用自己的素材，大纲结构与标题不被改动
     if confirmed_outline:
-        terms = compose.outline_search_terms(confirmed_outline)
-        if terms:
-            async for event in _stage_retrieve(
-                board, topic, rules, settings, style, platform, word_limit, search_query=" ".join(terms)
-            ):
-                if event["type"] == "step":
-                    _record(event)
-                yield event
+        async for event in _stage_retrieve(
+            board, topic, rules, settings, style, platform, word_limit, outline=confirmed_outline
+        ):
+            if event["type"] == "step":
+                _record(event)
+            yield event
 
     # 2. 成稿（若有大纲，拼进 user_prompt；确认过的大纲只按骨架约束，不拼旧要点）
     async for event in _stage_compose(board, client):
