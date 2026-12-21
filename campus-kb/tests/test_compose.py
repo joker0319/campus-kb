@@ -541,3 +541,273 @@ class TestWordLimit:
 
         assert compose._word_count(result["article"]) <= 120
         assert "用户字数要求" in fake.calls[0]["json"]["messages"][0]["content"]
+
+
+class TestReviseSection:
+    """成稿后只重写某一节：其余小节、标题、导语原样保留，目标节按新标题补检索素材。"""
+
+    def _article(self) -> dict:
+        return {
+            "title": "原文标题",
+            "lead": "原导语",
+            "sections": [
+                {"heading": "战略领航", "paragraphs": [{"text": "原第一节。", "cites": ["A1"]}]},
+                {"heading": "学生生源", "paragraphs": [{"text": "旧内容。", "cites": ["A1"]}]},
+                {
+                    "heading": "育人成效：科研训练赋能学生成长",
+                    "paragraphs": [{"text": "原第三节。", "cites": ["A1"]}],
+                },
+            ],
+            "imageSuggestions": [],
+        }
+
+    def test_rewrites_only_target_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        model_out = {
+            "sections": [
+                {
+                    "heading": "模型乱改的标题",
+                    "paragraphs": [{"text": "本科录取生源质量持续提升。", "cites": ["A2"]}],
+                }
+            ]
+        }
+        fake = _FakeAgentClient([
+            {"choices": [{"message": {"role": "assistant", "content": json.dumps(model_out, ensure_ascii=False)}}]}
+        ])
+
+        def fake_search(query: str, limit: int) -> list[dict]:
+            assert "学生生源" in query
+            return [
+                {"file": "生源_WX", "line": 9, "text": "本科录取生源质量持续提升", "excerpt": "", "score": 1.0}
+            ]
+
+        monkeypatch.setattr(compose, "_dedup_search", fake_search)
+        rules, _ = checker.load_rules()
+        article = self._article()
+        result = asyncio.run(
+            compose.revise_section(
+                "科研进展", article, 1, "围绕学生生源重写", BLOCKS, [], rules,
+                settings=settings, client=fake,
+            )
+        )
+
+        secs = result["article"]["sections"]
+        # 三个小节标题逐字保留（模型想改标题也不采纳）；其他两节与标题、导语原样不动
+        assert [s["heading"] for s in secs] == ["战略领航", "学生生源", "育人成效：科研训练赋能学生成长"]
+        assert secs[0] == article["sections"][0]
+        assert secs[2] == article["sections"][2]
+        assert result["article"]["title"] == "原文标题"
+        assert result["article"]["lead"] == "原导语"
+        # 目标节被替换为模型新写的内容
+        assert secs[1]["paragraphs"][0]["text"] == "本科录取生源质量持续提升。"
+        assert secs[1]["paragraphs"][0]["cites"] == ["A2"]
+        # 新检索素材接在旧编号后继续编号（旧 A1 不动，新素材是 A2）
+        assert [b["ref"] for b in result["sources"]] == ["A1", "A2"]
+        assert result["sources"][1]["file"] == "生源_WX.txt"
+        assert result["citations"]["grounded"] is True
+        assert result["meta"]["revisedSection"] == 1
+        assert result["meta"]["revised"] is True
+
+        sent = fake.calls[0]["json"]["messages"]
+        assert "只重写文章中的一节" in sent[0]["content"]
+        assert "第 2 节：学生生源" in sent[1]["content"]
+        assert "围绕学生生源重写" in sent[1]["content"]
+        assert "育人成效：科研训练赋能学生成长" in sent[1]["content"]  # 其他小节仅作衔接提示
+        assert "[A2]" in sent[1]["content"]
+
+    def test_empty_model_output_keeps_target_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        fake = _FakeAgentClient([
+            {"choices": [{"message": {"role": "assistant", "content": "抱歉，我无法完成"}}]}
+        ])
+        monkeypatch.setattr(compose, "_dedup_search", lambda q, limit: [])
+        rules, _ = checker.load_rules()
+        article = self._article()
+        result = asyncio.run(
+            compose.revise_section(
+                "科研进展", article, 1, "重写本节", BLOCKS, [], rules,
+                settings=settings, client=fake,
+            )
+        )
+        assert result["article"]["sections"] == article["sections"]
+
+    def test_out_of_range_section_raises(self) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        rules, _ = checker.load_rules()
+        with pytest.raises(ValueError):
+            asyncio.run(
+                compose.revise_section(
+                    "科研进展", self._article(), 9, "重写", BLOCKS, [], rules, settings=settings
+                )
+            )
+
+    def test_merge_search_blocks_skips_existing_and_continues_numbering(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            compose,
+            "_dedup_search",
+            lambda q, limit: [
+                {"file": "x_WX", "line": 3, "text": "已有素材", "excerpt": "", "score": 1.0},
+                {"file": "新_WX", "line": 7, "text": "新素材", "excerpt": "", "score": 0.9},
+            ],
+        )
+        merged = compose._merge_search_blocks(BLOCKS, "学生生源", limit=10)
+        assert [b["ref"] for b in merged] == ["A1", "A2"]
+        assert merged[1]["text"] == "新素材" and merged[1]["file"] == "新_WX.txt"
+
+    def test_endpoint_routes_section_index(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[int] = []
+
+        async def fake_revise_section(topic, article, section_index, *a, **k):
+            seen.append(section_index)
+            raise ValueError("小节序号超出范围")
+
+        monkeypatch.setattr("api.main.revise_section", fake_revise_section)
+        r = client.post(
+            "/api/compose/revise",
+            json={
+                "topic": "科研",
+                "instruction": "重写这一节",
+                "article": _article_payload(),
+                "sources": BLOCKS,
+                "sectionIndex": 0,
+            },
+        )
+        assert seen == [0]
+        assert r.status_code == 422
+
+
+class TestReviseSection:
+    """成稿后只重写某一节：其余小节、标题、导语原样保留，目标节按新标题补检索素材。"""
+
+    def _article(self) -> dict:
+        return {
+            "title": "原文标题",
+            "lead": "原导语",
+            "sections": [
+                {"heading": "战略领航", "paragraphs": [{"text": "原第一节。", "cites": ["A1"]}]},
+                {"heading": "学生生源", "paragraphs": [{"text": "旧内容。", "cites": ["A1"]}]},
+                {
+                    "heading": "育人成效：科研训练赋能学生成长",
+                    "paragraphs": [{"text": "原第三节。", "cites": ["A1"]}],
+                },
+            ],
+            "imageSuggestions": [],
+        }
+
+    def test_rewrites_only_target_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        model_out = {
+            "sections": [
+                {
+                    "heading": "模型乱改的标题",
+                    "paragraphs": [{"text": "本科录取生源质量持续提升。", "cites": ["A2"]}],
+                }
+            ]
+        }
+        fake = _FakeAgentClient([
+            {"choices": [{"message": {"role": "assistant", "content": json.dumps(model_out, ensure_ascii=False)}}]}
+        ])
+
+        def fake_search(query: str, limit: int) -> list[dict]:
+            assert "学生生源" in query
+            return [
+                {"file": "生源_WX", "line": 9, "text": "本科录取生源质量持续提升", "excerpt": "", "score": 1.0}
+            ]
+
+        monkeypatch.setattr(compose, "_dedup_search", fake_search)
+        rules, _ = checker.load_rules()
+        article = self._article()
+        result = asyncio.run(
+            compose.revise_section(
+                "科研进展", article, 1, "围绕学生生源重写", BLOCKS, [], rules,
+                settings=settings, client=fake,
+            )
+        )
+
+        secs = result["article"]["sections"]
+        # 三个小节标题逐字保留（模型想改标题也不采纳）；其他两节与标题、导语原样不动
+        assert [s["heading"] for s in secs] == ["战略领航", "学生生源", "育人成效：科研训练赋能学生成长"]
+        assert secs[0] == article["sections"][0]
+        assert secs[2] == article["sections"][2]
+        assert result["article"]["title"] == "原文标题"
+        assert result["article"]["lead"] == "原导语"
+        # 目标节被替换为模型新写的内容
+        assert secs[1]["paragraphs"][0]["text"] == "本科录取生源质量持续提升。"
+        assert secs[1]["paragraphs"][0]["cites"] == ["A2"]
+        # 新检索素材接在旧编号后继续编号（旧 A1 不动，新素材是 A2）
+        assert [b["ref"] for b in result["sources"]] == ["A1", "A2"]
+        assert result["sources"][1]["file"] == "生源_WX.txt"
+        assert result["citations"]["grounded"] is True
+        assert result["meta"]["revisedSection"] == 1
+        assert result["meta"]["revised"] is True
+
+        sent = fake.calls[0]["json"]["messages"]
+        assert "只重写文章中的一节" in sent[0]["content"]
+        assert "第 2 节：学生生源" in sent[1]["content"]
+        assert "围绕学生生源重写" in sent[1]["content"]
+        assert "育人成效：科研训练赋能学生成长" in sent[1]["content"]  # 其他小节仅作衔接提示
+        assert "[A2]" in sent[1]["content"]
+
+    def test_empty_model_output_keeps_target_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        fake = _FakeAgentClient([
+            {"choices": [{"message": {"role": "assistant", "content": "抱歉，我无法完成"}}]}
+        ])
+        monkeypatch.setattr(compose, "_dedup_search", lambda q, limit: [])
+        rules, _ = checker.load_rules()
+        article = self._article()
+        result = asyncio.run(
+            compose.revise_section(
+                "科研进展", article, 1, "重写本节", BLOCKS, [], rules,
+                settings=settings, client=fake,
+            )
+        )
+        assert result["article"]["sections"] == article["sections"]
+
+    def test_out_of_range_section_raises(self) -> None:
+        settings = deepseek.Settings(deepseek_api_key="sk-test", deepseek_model="test-model")
+        rules, _ = checker.load_rules()
+        with pytest.raises(ValueError):
+            asyncio.run(
+                compose.revise_section(
+                    "科研进展", self._article(), 9, "重写", BLOCKS, [], rules, settings=settings
+                )
+            )
+
+    def test_merge_search_blocks_skips_existing_and_continues_numbering(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            compose,
+            "_dedup_search",
+            lambda q, limit: [
+                {"file": "x_WX", "line": 3, "text": "已有素材", "excerpt": "", "score": 1.0},
+                {"file": "新_WX", "line": 7, "text": "新素材", "excerpt": "", "score": 0.9},
+            ],
+        )
+        merged = compose._merge_search_blocks(BLOCKS, "学生生源", limit=10)
+        assert [b["ref"] for b in merged] == ["A1", "A2"]
+        assert merged[1]["text"] == "新素材" and merged[1]["file"] == "新_WX.txt"
+
+    def test_endpoint_routes_section_index(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: list[int] = []
+
+        async def fake_revise_section(topic, article, section_index, *a, **k):
+            seen.append(section_index)
+            raise ValueError("小节序号超出范围")
+
+        monkeypatch.setattr("api.main.revise_section", fake_revise_section)
+        r = client.post(
+            "/api/compose/revise",
+            json={
+                "topic": "科研",
+                "instruction": "重写这一节",
+                "article": _article_payload(),
+                "sources": BLOCKS,
+                "sectionIndex": 0,
+            },
+        )
+        assert seen == [0]
+        assert r.status_code == 422

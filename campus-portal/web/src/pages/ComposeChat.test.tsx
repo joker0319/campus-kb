@@ -407,4 +407,72 @@ describe('写文章页（对话版）', () => {
     expect(streamBody).toContain('未来展望');
     expect(reviseCalls).toBe(0);
   });
+
+  it('成稿后只重写某一节：请求带 sectionIndex，仅替换该节、其他节不变', async () => {
+    const base = {
+      ...RESULT,
+      article: {
+        ...RESULT.article,
+        sections: [
+          { heading: '战略领航', paragraphs: [{ text: '原来的战略内容。', cites: ['A1'] }] },
+          { heading: '科研平台', paragraphs: [{ text: '原来的平台内容。', cites: ['A1'] }] },
+          { heading: '未来展望', paragraphs: [{ text: '原来的展望内容。', cites: ['A1'] }] },
+        ],
+      },
+    };
+    const after = {
+      ...base,
+      article: {
+        ...base.article,
+        sections: [
+          base.article.sections[0],
+          { heading: '科研平台', paragraphs: [{ text: '重写后的平台内容，补充了平台数据。', cites: ['A2'] }] },
+          base.article.sections[2],
+        ],
+      },
+    };
+    const streamFrames =
+      `data: ${JSON.stringify({ type: 'meta', style: base.style, steps: [{ id: 'retrieve', label: '检索语料' }], sourceCount: 1 })}\n\n` +
+      `data: ${JSON.stringify({ type: 'done', result: base })}\n\n`;
+    let reviseBody = '';
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/compose/revise')) {
+        reviseBody = typeof init?.body === 'string' ? init.body : '';
+        return Promise.resolve(new Response(JSON.stringify(after), { status: 200 }));
+      }
+      if (url.includes('/pipeline/stream')) {
+        return Promise.resolve(
+          new Response(streamFrames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      if (url.includes('/api/drafts')) {
+        return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(base), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('文章选题输入框')).toBeTruthy());
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
+    await user.click(screen.getByRole('button', { name: /展开全文/ }));
+    expect(screen.getByText('原来的平台内容。')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: '重写第 2 节' }));
+    await user.type(screen.getByLabelText('第 2 节重写要求'), '多写平台数据');
+    await user.click(screen.getByRole('button', { name: '开始重写第 2 节' }));
+
+    await waitFor(() => expect(reviseBody).toContain('"sectionIndex":1'));
+    expect(reviseBody).toContain('"instruction":"多写平台数据"');
+    // 只替换了第 2 节：其他小节原样保留
+    await waitFor(() => expect(screen.getByText('重写后的平台内容，补充了平台数据。')).toBeTruthy());
+    expect(screen.getByText('原来的战略内容。')).toBeTruthy();
+    expect(screen.getByText('原来的展望内容。')).toBeTruthy();
+    expect(screen.queryByText('原来的平台内容。')).toBeNull();
+    // 原地更新当前版本，不新增改稿回合
+    expect(screen.getAllByText('港城莞科研新进展').length).toBeGreaterThanOrEqual(1);
+  });
 });

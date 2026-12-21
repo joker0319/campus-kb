@@ -228,6 +228,11 @@ class ReviseRequest(BaseModel):
         default="auto",
         description="沿用成稿时的文体 id（公众号 news/celebration/speech，小红书 note/flash），避免改稿跑文体",
     )
+    sectionIndex: int | None = Field(
+        default=None,
+        ge=0,
+        description="只重写第几节（从 0 开始）；不传则整篇改稿",
+    )
 
 
 class ReviseResponse(ComposeResponse):

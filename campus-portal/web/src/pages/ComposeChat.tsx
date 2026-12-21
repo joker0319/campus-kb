@@ -169,6 +169,14 @@ export default function ComposeChat() {
   // 预览开关：先规划大纲再成稿（实测无稳定收益、耗时约 +1 倍，默认关，可手动开启对比）
   const [useOutline, setUseOutline] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** 成稿后「只重写某一节」：当前展开改写面板的小节 / 正在重写的小节 / 出错信息 */
+  const [sectionEdit, setSectionEdit] = useState<{
+    turnId: number;
+    index: number;
+    instruction: string;
+  } | null>(null);
+  const [sectionBusy, setSectionBusy] = useState<{ turnId: number; index: number } | null>(null);
+  const [sectionError, setSectionError] = useState<string | null>(null);
 
   // 草稿栏点击草稿 → 还原成一条已完成的回合
   useEffect(() => {
@@ -519,6 +527,43 @@ export default function ComposeChat() {
     });
   };
 
+  /** 成稿后只重写某一节：其余小节、标题、导语原样保留，结果直接替换当前版本并同步草稿箱。 */
+  const rewriteSection = async (turn: Turn, index: number, instruction: string) => {
+    const base = turn.result;
+    if (!base || sectionBusy) return;
+    const clean = instruction.trim() || '围绕本节小标题重写这一节，内容更具体充实';
+    setSectionBusy({ turnId: turn.id, index });
+    setSectionError(null);
+    try {
+      const next = await postRevise({
+        topic: turn.query,
+        instruction: clean,
+        article: base.article,
+        sources: base.sources,
+        rules: base.rules,
+        style: base.style.id,
+        platform: turn.platform,
+        sectionIndex: index,
+      });
+      const versions = [...(turn.versions ?? [base]), next].slice(-MAX_VERSIONS);
+      patch(turn.id, { result: next, versions, versionIndex: versions.length - 1, collapsed: false });
+      const list = loadDrafts();
+      const idx = turn.draftId ? list.findIndex((d) => d.id === turn.draftId) : -1;
+      const target = idx >= 0 ? idx : list.findIndex((d) => d.topic === turn.query);
+      if (target >= 0) {
+        persistDrafts(
+          list.map((d, i) => (i === target ? { ...d, at: now(), result: next } : d)),
+        );
+      }
+      window.dispatchEvent(new Event('campus:drafts-changed'));
+      setSectionEdit(null);
+    } catch (err) {
+      setSectionError(err instanceof Error ? err.message : '重写本节失败，请稍后重试');
+    } finally {
+      setSectionBusy(null);
+    }
+  };
+
   const busy = turns.some((t) => t.pending);
 
   // 校稿台回写改稿：从校稿台带着选中的问题跳回来，直接对那篇稿生成新版本。
@@ -758,7 +803,63 @@ export default function ComposeChat() {
                     <>
                       {t.result.article.sections.map((sec, si) => (
                         <section className={s.sec} key={si}>
-                          {sec.heading && <h3 className={s.secHeading}>{sec.heading}</h3>}
+                          <div className={sec.heading ? s.secHead : s.secHeadBare}>
+                            {sec.heading && <h3 className={s.secHeading}>{sec.heading}</h3>}
+                            <button
+                              type="button"
+                              className={s.secRewriteBtn}
+                              aria-label={`重写第 ${si + 1} 节`}
+                              onClick={() => {
+                                setSectionError(null);
+                                setSectionEdit({ turnId: t.id, index: si, instruction: '' });
+                              }}
+                            >
+                              重写本节
+                            </button>
+                          </div>
+                          {sectionEdit?.turnId === t.id && sectionEdit.index === si && (
+                            <div className={s.secRewritePanel}>
+                              <input
+                                className={s.secRewriteInput}
+                                value={sectionEdit.instruction}
+                                onChange={(e) =>
+                                  setSectionEdit({ ...sectionEdit, instruction: e.target.value })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void rewriteSection(t, si, sectionEdit.instruction);
+                                  }
+                                }}
+                                placeholder="输入要求（可留空，直接按本节小标题重写）"
+                                aria-label={`第 ${si + 1} 节重写要求`}
+                              />
+                              <button
+                                type="button"
+                                className={s.secRewriteGo}
+                                aria-label={`开始重写第 ${si + 1} 节`}
+                                disabled={sectionBusy !== null}
+                                onClick={() => void rewriteSection(t, si, sectionEdit.instruction)}
+                              >
+                                {sectionBusy?.turnId === t.id && sectionBusy.index === si ? '重写中…' : '重写'}
+                              </button>
+                              <button
+                                type="button"
+                                className={s.secRewriteCancel}
+                                onClick={() => setSectionEdit(null)}
+                              >
+                                取消
+                              </button>
+                            </div>
+                          )}
+                          {sectionError && sectionEdit?.turnId === t.id && sectionEdit.index === si && (
+                            <p className={s.secRewriteError} role="alert">
+                              {sectionError}
+                            </p>
+                          )}
+                          {sectionBusy?.turnId === t.id && sectionBusy.index === si && (
+                            <p className={s.secRewriting}>正在重写本节，其他小节保持不变…</p>
+                          )}
                           {sec.paragraphs.map((p, pi) => (
                             <p className={s.para} key={pi}>
                               {p.text}

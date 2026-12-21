@@ -33,6 +33,7 @@ from .compose import (
     normalize_outline,
     plan_outline,
     revise_article,
+    revise_section,
     revise_outline,
 )  # noqa: E402
 from . import docx_io  # noqa: E402
@@ -619,19 +620,36 @@ async def revise(req: ReviseRequest, engine: EngineDep, user: UserDep) -> Revise
     无状态设计——上一版 article 与 sources 由前端带回，服务端不缓存草稿。
     未配置密钥 503；上游失败 502。
     """
+    sources = [s.model_dump() for s in req.sources]
     try:
-        result = await revise_article(
-            req.topic,
-            req.article,
-            req.instruction,
-            [s.model_dump() for s in req.sources],
-            req.rules,
-            engine[0],
-            style=req.style,
-            platform=req.platform,
-        )
+        if req.sectionIndex is not None:
+            # 只重写某一节：其余小节、标题、导语原样保留
+            result = await revise_section(
+                req.topic,
+                req.article,
+                req.sectionIndex,
+                req.instruction,
+                sources,
+                req.rules,
+                engine[0],
+                style=req.style,
+                platform=req.platform,
+            )
+        else:
+            result = await revise_article(
+                req.topic,
+                req.article,
+                req.instruction,
+                sources,
+                req.rules,
+                engine[0],
+                style=req.style,
+                platform=req.platform,
+            )
     except deepseek.DeepSeekNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except deepseek.DeepSeekUnavailable as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return ReviseResponse(**result)

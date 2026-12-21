@@ -1135,6 +1135,162 @@ async def revise_article(
     }
 
 
+# ---------- 成稿后只重写某一节（其余小节原样保留） ----------
+
+_SECTION_SYSTEM = """【本次任务：只重写文章中的一节】
+用户只要求重写其中一节，其余小节保持原样。
+只输出被重写的那一节，不要输出其他小节，不要输出文章标题与导语。
+输出 JSON（只含 1 个小节，heading 必须与给定小标题逐字一致）：
+{
+  "sections": [
+    {"heading": "原小标题", "paragraphs": [{"text": "正文段落", "cites": ["A1"]}]}
+  ]
+}
+要求：
+- 正文只围绕这一节的小标题与修改要求展开，不要串到其他小节的主题，也不要重复其他小节的内容；
+- 优先引用【本节相关素材】里给出的编号，不要编造素材外的数字与人名；
+- 每个承载事实的段落都要标注素材编号，互动/情绪句除外。"""
+
+
+def _merge_search_blocks(blocks: list[dict], query: str, limit: int = 10) -> list[dict]:
+    """按新查询补检索素材并并入已有编号素材：已存在的不重复编号，新条目接在末尾继续编号。
+
+    只重写某一节时（例如把第 3 节小标题从科研改成「学生生源」后再重写），
+    原素材里没有该主题的内容，需要按这一节的标题/要求补检索；新素材用新编号，
+    原有编号保持不变，以免正文里的旧引用指错。
+    """
+    merged = [*blocks]
+    existing = {(b.get("file"), b.get("line")) for b in merged}
+    nums: list[int] = []
+    for b in merged:
+        m = re.match(r"A(\d+)$", str(b.get("ref") or ""))
+        if m:
+            nums.append(int(m.group(1)))
+    next_num = max(nums, default=0) + 1
+    added = 0
+    for r in _dedup_search(query, limit):
+        if added >= limit:
+            break
+        file_txt = r["file"] + ".txt"
+        key = (file_txt, r["line"])
+        if key in existing:
+            continue
+        existing.add(key)
+        is_wx = r["file"].endswith("_WX")
+        merged.append({
+            "ref": f"A{next_num}",
+            "kind": "wechat" if is_wx else "archive",
+            "text": r.get("text") or r.get("excerpt") or "",
+            "file": file_txt,
+            "line": r["line"],
+        })
+        next_num += 1
+        added += 1
+    return merged
+
+
+async def revise_section(
+    topic: str,
+    article: dict,
+    section_index: int,
+    instruction: str,
+    blocks: list[dict],
+    rule_items: list[dict],
+    rules: list[dict],
+    settings: deepseek.Settings | None = None,
+    client: httpx.AsyncClient | None = None,
+    style: str = "auto",
+    platform: str = styles.DEFAULT_PLATFORM,
+) -> dict:
+    """成稿后只重写某一节：其余小节、标题、导语原样保留，只替换目标小节。
+
+    与 revise_article 的区别：
+    - 只让模型输出这一节，替换后其他小节逐字不变（避免整篇改稿时模型顺带改别处）；
+    - 按这一节的小标题 + 修改要求补检一次素材（新节换了主题也能拿到对应素材），
+      新素材继续用 A# 编号接在已有编号后，旧引用不失效；
+    - 目标小节小标题保持不变（改小标题由用户在大纲阶段做；这里只重写正文）。
+    """
+    cfg = settings or deepseek.get_settings()
+    if not cfg.configured:
+        raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+
+    sections = list(article.get("sections") or [])
+    if not (0 <= section_index < len(sections)):
+        raise ValueError(f"小节序号超出范围：{section_index}")
+    target = sections[section_index]
+    heading = str(target.get("heading") or "").strip()
+
+    plat = styles.resolve_platform(platform)
+    spec = styles.resolve_style(style, topic or str(article.get("title", "")), plat["id"])
+    query = " ".join(x for x in (heading, instruction) if x).strip() or topic
+    merged_blocks = _merge_search_blocks(blocks, query, limit=10)
+    context = build_context(merged_blocks, rule_items)
+
+    system_prompt = (
+        f"{revise_system_prompt(plat['id'])}\n\n"
+        f"{_SECTION_SYSTEM}\n\n"
+        f"{_title_hints(rules)}{styles.style_block(spec)}"
+        + (f"\n{style_profile.prompt_block(plat['id'])}\n" if style_profile.prompt_block(plat["id"]) else "")
+    )
+    others = "\n".join(
+        f"- 第 {i + 1} 节：{s.get('heading') or '（无小标题）'}"
+        for i, s in enumerate(sections)
+        if i != section_index
+    )
+    user_prompt = (
+        f"【修改指令】{instruction}\n\n"
+        f"【要重写的小节】第 {section_index + 1} 节：{heading or '（无小标题）'}\n"
+        f"【这一节的当前内容】\n{json.dumps(target, ensure_ascii=False)}\n\n"
+        f"【其他小节（不要重写、不要重复其内容）】\n{others or '无'}\n\n"
+        f"{context}"
+    )
+
+    parsed = await _call_model_json(cfg, system_prompt, user_prompt, client)
+    candidates = [sec for sec in (parsed.get("sections") or []) if sec.get("paragraphs")]
+    if candidates:
+        new_section = {"heading": heading, "paragraphs": list(candidates[0]["paragraphs"])}
+    else:
+        # 模型没给出有效内容：保留原小节，不要拿空白覆盖
+        new_section = target
+    revised = {
+        **article,
+        "sections": [*sections[:section_index], new_section, *sections[section_index + 1:]],
+    }
+
+    is_xhs = plat["id"] == "xhs"
+    if is_xhs:
+        revised["tags"] = xhs_account.ensure_tags(
+            list(revised.get("tags") or article.get("tags") or [])
+        )
+        revised = _cap_paragraphs(revised, xhs_account.max_paragraphs())
+
+    retrieval_mode = MODE_GROUNDED if len(merged_blocks) >= MIN_GROUNDED_BLOCKS else MODE_GENERAL
+    cites = check_citations(revised, merged_blocks, retrieval_mode)
+    review = review_article(revised, rules)
+    figs = attach_figures(revised)
+    return {
+        "topic": topic,
+        "instruction": instruction,
+        "article": revised,
+        "markdown": article_to_markdown(revised) + figures_to_markdown(figs),
+        "html": "" if is_xhs else export_html.article_to_html(revised, figs),
+        "plain": article_to_plain(revised) if is_xhs else "",
+        "platform": {"id": plat["id"], "name": plat["name"]},
+        "sources": merged_blocks,
+        "rules": rule_items,
+        "meta": {
+            "terms": [], "scanned": 0, "revised": True, "revisedSection": section_index,
+            "mode": cites["mode"], "retrievalMode": retrieval_mode,
+            "platform": plat["id"],
+        },
+        "citations": cites,
+        "review": review,
+        "style": styles.style_meta(spec, style),
+        "figures": figs,
+        "model": cfg.deepseek_model,
+    }
+
+
 # ---------- 规划 + 按大纲成稿（预览版，开关开启时才走） ----------
 
 _PLAN_SYSTEM = """你是公众号/小红书内容策划。根据选题与检索到的素材，先给出一份文章大纲，

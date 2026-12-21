@@ -795,6 +795,8 @@ export interface RevisePayload {
   readonly style: string;
   /** 沿用成稿时的平台，避免小红书稿被改成公众号长文 */
   readonly platform?: ComposePlatformId;
+  /** 只重写第几节（从 0 开始）；不传则整篇改稿 */
+  readonly sectionIndex?: number;
 }
 
 /**
