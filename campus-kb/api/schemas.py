@@ -234,6 +234,17 @@ class ReviseResponse(ComposeResponse):
     instruction: str
 
 
+class OutlineRequest(ComposeRequest):
+    """只生成大纲（不调成稿模型），用于「先看大纲 → 确认 → 再成稿」。"""
+
+
+class OutlineReviseRequest(ComposeRequest):
+    """按用户要求改大纲（不写正文）。"""
+
+    outline: dict = Field(description="当前大纲")
+    instruction: str = Field(min_length=1, max_length=400, description="修改要求")
+
+
 class PipelineRequest(ComposeRequest):
     """一键流水线请求：比普通成稿多一个「是否自动修订」开关。"""
 
@@ -246,6 +257,10 @@ class PipelineRequest(ComposeRequest):
     outlineAboveChars: int | None = Field(
         default=None, ge=0,
         description="按字数阈值自动启用大纲：公众号且字数要求 > 该值时启用（null 关闭）；显式 useOutline=true 时始终启用",
+    )
+    confirmedOutline: dict | None = Field(
+        default=None,
+        description="用户确认/改过的大纲（{title, lead, sections:[{heading, points, src}]}）：传入后跳过自动规划，按此大纲成稿",
     )
 
 

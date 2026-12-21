@@ -660,6 +660,44 @@ type PipelineStreamEvent = {
  * 一键成稿：检索 → 成稿 → 发前检查 → 自动修订 → 导出，全程 SSE 回调。
  * done 结果与 streamCompose 同结构，额外带 pipeline 轨迹。
  */
+/** 只生成大纲（不调成稿）：给「确认后再成稿」用。 */
+export async function postOutline(
+  topic: string,
+  style: ComposeStyleId = 'auto',
+  platform: ComposePlatformId = 'wechat',
+): Promise<PipelineOutline> {
+  const r = await authFetch('/api/pipeline/outline', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ topic, style, platform }),
+  });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `大纲生成失败（${r.status}）`);
+  }
+  return ((await r.json()) as { outline: PipelineOutline }).outline;
+}
+
+/** 按用户要求改大纲（不写正文），返回修改后的完整大纲。 */
+export async function postOutlineRevise(
+  topic: string,
+  outline: PipelineOutline,
+  instruction: string,
+  style: ComposeStyleId = 'auto',
+  platform: ComposePlatformId = 'wechat',
+): Promise<PipelineOutline> {
+  const r = await authFetch('/api/pipeline/outline/revise', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ topic, style, platform, outline, instruction }),
+  });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `大纲修改失败（${r.status}）`);
+  }
+  return ((await r.json()) as { outline: PipelineOutline }).outline;
+}
+
 export async function streamPipeline(
   topic: string,
   style: ComposeStyleId = 'auto',
@@ -669,9 +707,11 @@ export async function streamPipeline(
   signal?: AbortSignal,
   useOutline = false,
   wordLimit?: number,
+  confirmedOutline?: PipelineOutline,
 ): Promise<ComposeResult> {
   const payload: Record<string, unknown> = { topic, style, autoRevise, platform, useOutline };
   if (wordLimit !== undefined) payload.wordLimit = wordLimit;
+  if (confirmedOutline) payload.confirmedOutline = confirmedOutline;
   const r = await authFetch('/api/pipeline/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },

@@ -26,7 +26,15 @@ from . import agent  # noqa: E402
 from . import archive  # noqa: E402
 from . import auth  # noqa: E402
 from . import deepseek  # noqa: E402
-from .compose import compose_article, compose_article_stream, revise_article  # noqa: E402
+from .compose import (
+    _prepare as compose_prepare,
+    compose_article,
+    compose_article_stream,
+    normalize_outline,
+    plan_outline,
+    revise_article,
+    revise_outline,
+)  # noqa: E402
 from . import docx_io  # noqa: E402
 from . import drafts as drafts_store  # noqa: E402
 from . import jobs as jobs_store  # noqa: E402
@@ -39,6 +47,8 @@ from . import style_profile  # noqa: E402
 from . import trace as trace_store  # noqa: E402
 
 from .schemas import (  # noqa: E402
+    OutlineRequest,
+    OutlineReviseRequest,
     AgentRequest,
     AgentResponse,
     ArchiveArticleResponse,
@@ -468,6 +478,45 @@ async def compose_stream(req: ComposeRequest, engine: EngineDep, user: UserDep) 
     )
 
 
+# ---------- 大纲确认（两段式：先生成大纲 → 用户确认/修改 → 再成稿） ----------
+
+
+@app.post("/api/pipeline/outline")
+async def pipeline_outline(req: OutlineRequest, engine: EngineDep, user: UserDep) -> dict:
+    """只生成大纲（不调成稿模型）：给前端「确认后再输出」用。"""
+    if not deepseek.get_settings().configured:
+        raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+    try:
+        ctx = compose_prepare(
+            req.topic, engine[0], req.style, platform=req.platform, word_limit=req.wordLimit,
+        )
+        outline = await plan_outline(ctx, topic=req.topic)
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"outline": outline}
+
+
+@app.post("/api/pipeline/outline/revise")
+async def pipeline_outline_revise(req: OutlineReviseRequest, engine: EngineDep, user: UserDep) -> dict:
+    """按用户要求改大纲（不写正文），返回修改后的完整大纲。"""
+    if not deepseek.get_settings().configured:
+        raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+    try:
+        outline = normalize_outline(req.outline)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        ctx = compose_prepare(
+            req.topic, engine[0], req.style, platform=req.platform, word_limit=req.wordLimit,
+        )
+        revised = await revise_outline(ctx, outline, req.instruction, topic=req.topic)
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"outline": revised}
+
+
 @app.post("/api/pipeline/stream")
 async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
     """一键成稿（SSE）：检索 → 成稿 → 发前检查 → 自动修订 → 导出，全程可见。
@@ -501,6 +550,11 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
                     else pipeline.OUTLINE_ABOVE_CHARS.get(req.platform)
                 ),
                 word_limit=req.wordLimit,
+                confirmed_outline=(
+                    normalize_outline(req.confirmedOutline)
+                    if req.confirmedOutline
+                    else None
+                ),
             ):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except pipeline.RiskBlocked as exc:

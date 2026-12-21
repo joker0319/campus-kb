@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   getTrace,
+  postOutline,
+  postOutlineRevise,
   postRevise,
   streamPipeline,
   type ComposePlatformId,
@@ -49,6 +51,10 @@ type Turn = {
   readonly steps?: readonly PipelineStepEvent[];
   /** 大纲规划：先规划再成稿时，展示在成稿气泡上方 */
   readonly outline?: PipelineOutline;
+  /** 大纲确认阶段：generating 生成中 / review 待确认 / done 已确认并成稿 */
+  readonly outlineStage?: 'generating' | 'review' | 'done';
+  /** 待确认大纲的用户可编辑草稿（标题/小标题/要点），确认时回传 */
+  readonly outlineDraft?: PipelineOutline;
   readonly raw?: string;
   readonly result?: ComposeResult;
   readonly versions?: readonly ComposeResult[];
@@ -62,30 +68,95 @@ type Turn = {
   readonly runId?: string;
 };
 
-/** 大纲卡片：把 plan 阶段的结构亮出来，让「先规划、再成稿」看得见。 */
-function OutlineCard({ outline, pending }: { outline: PipelineOutline; pending?: boolean }) {
+/** 大纲卡片：确认阶段可原地编辑（标题/各节小标题与要点），确认后才继续写成稿。 */
+function OutlineCard({
+  outline,
+  stage,
+  onChange,
+  onConfirm,
+}: {
+  outline: PipelineOutline;
+  stage?: 'generating' | 'review' | 'done';
+  onChange?: (next: PipelineOutline) => void;
+  onConfirm?: () => void;
+}) {
   const sections = outline.sections ?? [];
   if (sections.length === 0) return null;
+  const review = stage === 'review';
+  const updateSection = (i: number, patch: Partial<PipelineOutline['sections'][number]>) => {
+    if (!onChange) return;
+    onChange({ ...outline, sections: sections.map((sec, idx) => (idx === i ? { ...sec, ...patch } : sec)) });
+  };
   return (
     <div className={s.outlineCard} role="note" aria-label="文章大纲">
       <div className={s.outlineHead}>
         <span className={s.outlineBadge}>大纲</span>
-        {outline.title && <span className={s.outlineTitle}>{outline.title}</span>}
+        {review ? (
+          <input
+            className={s.outlineTitleInput}
+            value={outline.title ?? ''}
+            onChange={(e) => onChange?.({ ...outline, title: e.target.value })}
+            placeholder="文章标题"
+            aria-label="大纲标题"
+          />
+        ) : (
+          outline.title && <span className={s.outlineTitle}>{outline.title}</span>
+        )}
       </div>
       {outline.lead && <p className={s.outlineLead}>{outline.lead}</p>}
-      <ul className={s.outlineList}>
+      <ol className={s.outlineList}>
         {sections.map((sec, i) => (
           <li className={s.outlineSec} key={i}>
-            {sec.heading && <strong>{sec.heading}</strong>}
-            {sec.points && sec.points.length > 0 && (
-              <span>{sec.heading ? '：' : ''}{sec.points.join('；')}</span>
+            {review ? (
+              <div className={s.outlineRow}>
+                <span className={s.outlineNum}>{i + 1}</span>
+                <input
+                  className={s.outlineHeadingInput}
+                  value={sec.heading}
+                  onChange={(e) => updateSection(i, { heading: e.target.value })}
+                  placeholder="小节标题"
+                  aria-label={`第 ${i + 1} 节小标题`}
+                />
+                <input
+                  className={s.outlinePointsInput}
+                  value={(sec.points ?? []).join('；')}
+                  onChange={(e) =>
+                    updateSection(i, {
+                      points: e.target.value.split(/[；;\n]/).map((x) => x.trim()).filter(Boolean),
+                    })
+                  }
+                  placeholder="要点，用；分隔"
+                  aria-label={`第 ${i + 1} 节要点`}
+                />
+              </div>
+            ) : (
+              <>
+                {sec.heading && <strong>{sec.heading}</strong>}
+                {sec.points && sec.points.length > 0 && (
+                  <span>{sec.heading ? '：' : ''}{sec.points.join('；')}</span>
+                )}
+              </>
             )}
           </li>
         ))}
-      </ul>
-      <p className={s.outlineCondense}>
-        {pending ? '已按大纲成稿中…' : '成稿按此大纲展开'}
-      </p>
+      </ol>
+      {review ? (
+        <div className={s.outlineActions}>
+          <button
+            type="button"
+            className={s.outlineConfirm}
+            onClick={onConfirm}
+            aria-label="确认成稿"
+          >
+            确认成稿
+          </button>
+          <span className={s.outlineHint}>可直接改上面的标题和小节，或在下面输入框说「改大纲」</span>
+        </div>
+      ) : (
+        <p className={s.outlineCondense}>
+          {stage === 'generating' ? '正在生成大纲…' : stage === 'done' ? '已按此大纲成稿' : '成稿按此大纲展开'}
+        </p>
+      )}
     </div>
   );
 }
@@ -159,20 +230,108 @@ export default function ComposeChat() {
   const latest = turns[turns.length - 1];
   const revising = Boolean(lastDone && latest?.id === lastDone.id && !latest?.pending);
 
+  /** 成稿入口：勾了大纲规划就先出大纲；否则直接一次成稿。 */
+  const outlineReviewTurn = turns.find((t) => t.outlineStage === 'review');
   const send = async () => {
     const clean = draft.trim();
     if (clean.length < 2 || turns.some((t) => t.pending)) return;
+    if (outlineReviewTurn) {
+      setDraft('');
+      await reviseOutlineTurn(outlineReviewTurn.id, clean);
+      return;
+    }
     if (revising && lastDone) {
       setDraft('');
       await revise(lastDone, clean);
       return;
     }
+    setDraft('');
+    if (useOutline) {
+      await startOutline(clean);
+      return;
+    }
+    await runCompose(clean);
+  };
+
+  /** 只出大纲、不写成稿：停在待确认，用户可改可确认。 */
+  const startOutline = async (topic: string) => {
     const id = nextId();
     setTurns((prev) => [
       ...prev,
-      { id, query: clean, platform, style, pending: true, versions: [], versionIndex: 0 },
+      { id, query: topic, platform, style, versionIndex: 0, outlineStage: 'generating' },
     ]);
-    setDraft('');
+    try {
+      const outline = await postOutline(topic, style, platform);
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === id ? { ...t, outline, outlineDraft: outline, outlineStage: 'review' } : t,
+        ),
+      );
+    } catch (err) {
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                outlineStage: undefined,
+                error: err instanceof Error ? err.message : '大纲生成失败，请稍后重试',
+              }
+            : t,
+        ),
+      );
+    }
+  };
+
+  /** 用户确认大纲后成稿：带着（可能改过的）大纲走流水线，跳过自动规划。 */
+  const confirmOutline = async (turnId: number) => {
+    const turn = turns.find((t) => t.id === turnId);
+    if (!turn || turn.outlineStage !== 'review') return;
+    const outline = turn.outlineDraft ?? turn.outline;
+    if (!outline) return;
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId ? { ...t, outlineStage: 'done', pending: true } : t)),
+    );
+    await runCompose(turn.query, outline, turnId);
+  };
+
+  /** 底部输入框改大纲兜底：重生成大纲，仍停在待确认。 */
+  const reviseOutlineTurn = async (turnId: number, instruction: string) => {
+    const turn = turns.find((t) => t.id === turnId);
+    const base = turn?.outlineDraft ?? turn?.outline;
+    if (!turn || !base || turn.outlineStage !== 'review') return;
+    setTurns((prev) =>
+      prev.map((t) => (t.id === turnId ? { ...t, outlineStage: 'generating' as const } : t)),
+    );
+    try {
+      const next = await postOutlineRevise(turn.query, base, instruction, turn.style, turn.platform);
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId ? { ...t, outline: next, outlineDraft: next, outlineStage: 'review' } : t)),
+      );
+    } catch (err) {
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                outlineStage: 'review',
+                error: err instanceof Error ? err.message : '大纲修改失败，请稍后重试',
+              }
+            : t,
+        ),
+      );
+    }
+  };
+
+  /** 真正跑成稿流水线（确认大纲后 / 未开大纲直接发送 都走这里）。 */
+  const runCompose = async (topic: string, confirmedOutline?: PipelineOutline, turnId?: number) => {
+    const id = turnId ?? nextId();
+    if (turnId === undefined) {
+      setTurns((prev) => [
+        ...prev,
+        { id, query: topic, platform, style, pending: true, versions: [], versionIndex: 0 },
+      ]);
+    }
+    const clean = topic;
     let metaStyle: ComposeStyle | null = null;
     const typer = createTypewriter((shown) => patch(id, { raw: shown }));
     try {
@@ -203,6 +362,8 @@ export default function ComposeChat() {
         platform,
         undefined,
         useOutline,
+        undefined,
+        confirmedOutline,
       );
       typer.stop();
       const draftId = newDraftId();
@@ -538,7 +699,14 @@ export default function ComposeChat() {
                 )}
               </div>
 
-              {t.outline && <OutlineCard outline={t.outline} pending={t.pending} />}
+              {(t.outlineDraft ?? t.outline) && (
+                <OutlineCard
+                  outline={(t.outlineDraft ?? t.outline) as PipelineOutline}
+                  stage={t.outlineStage}
+                  onChange={(next) => patch(t.id, { outlineDraft: next })}
+                  onConfirm={() => void confirmOutline(t.id)}
+                />
+              )}
 
               {t.pending && (
                 <div className={s.botMsg}>
@@ -685,15 +853,19 @@ export default function ComposeChat() {
         onChange={setDraft}
         onSend={() => void send()}
         placeholder={
-          revising
-            ? '不满意就直说怎么改，例如：标题再短一点、把第二部分展开'
-            : '今天想写点什么？一句话就行，Enter 成稿'
+          outlineReviewTurn
+            ? '想改大纲就直说，例如：第二节换成讲招生政策、标题再短一点'
+            : revising
+              ? '不满意就直说怎么改，例如：标题再短一点、把第二部分展开'
+              : '今天想写点什么？一句话就行，Enter 成稿'
         }
         ariaLabel="文章选题输入框"
         hint={
-          revising
-            ? '修改要求 · Enter 在原稿上改 · Shift+Enter 换行'
-            : `${platform === 'xhs' ? '小红书' : '公众号'} · Enter 成稿 · Shift+Enter 换行`
+          outlineReviewTurn
+            ? '改大纲 · Enter 重生成大纲（确认或改完后再成稿） · Shift+Enter 换行'
+            : revising
+              ? '修改要求 · Enter 在原稿上改 · Shift+Enter 换行'
+              : `${platform === 'xhs' ? '小红书' : '公众号'} · Enter 成稿 · Shift+Enter 换行`
         }
         disabled={busy}
         sendLabel="一键成稿"

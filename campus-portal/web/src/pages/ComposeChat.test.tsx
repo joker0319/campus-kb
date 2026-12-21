@@ -267,7 +267,7 @@ describe('写文章页（对话版）', () => {
   });
 
 
-  it('勾选大纲规划后，成稿气泡上方展示大纲卡片', async () => {
+  it('勾选大纲规划：先生成大纲并停在待确认，确认后才成稿', async () => {
     const outline = {
       title: '科研新进展',
       lead: '一句话导语',
@@ -275,11 +275,22 @@ describe('写文章页（对话版）', () => {
     };
     const outlineFrames =
       `data: ${JSON.stringify({ type: 'meta', style: RESULT.style, steps: [{ id: 'retrieve', label: '检索语料' }, { id: 'plan', label: '大纲规划' }], sourceCount: 1 })}\n\n` +
-      `data: ${JSON.stringify({ type: 'step', id: 'plan', label: '大纲规划', detail: '已规划 1 节：科研新进展', outline })}\n\n` +
+      `data: ${JSON.stringify({ type: 'step', id: 'plan', label: '大纲规划', detail: '已确认大纲 1 节：科研新进展', outline })}\n\n` +
       `data: ${JSON.stringify({ type: 'done', result: RESULT })}\n\n`;
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/pipeline/outline/revise')) {
+        const body = JSON.parse((_init?.body as string) ?? '{}') as { outline: typeof outline };
+        const next = {
+          ...body.outline,
+          sections: [{ ...body.outline.sections[0], heading: '科研进展' }],
+        };
+        return Promise.resolve(new Response(JSON.stringify({ outline: next }), { status: 200 }));
+      }
+      if (url.endsWith('/api/pipeline/outline')) {
+        return Promise.resolve(new Response(JSON.stringify({ outline }), { status: 200 }));
+      }
       if (url.includes('/pipeline/stream')) {
         return Promise.resolve(
           new Response(outlineFrames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
@@ -297,12 +308,31 @@ describe('写文章页（对话版）', () => {
     await user.click(screen.getByRole('checkbox', { name: /先列大纲再成稿/ }));
     await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
     await user.keyboard('{Enter}');
+
+    // 先看到大纲、停在待确认：此时还没有调用成稿流水线
     await waitFor(() => expect(screen.getByLabelText('文章大纲')).toBeTruthy());
-    const card = screen.getByLabelText('文章大纲');
-    expect(card.textContent).toContain('科研新进展');
-    expect(card.textContent).toContain('学校取得进展');
-    // 请求体里带了 useOutline: true
-    const call = fetchMock.mock.calls.find(([input]) => String(input).includes('/pipeline/stream'));
-    expect(String(call?.[1]?.body)).toContain('"useOutline":true');
+    expect(screen.getByText('确认成稿')).toBeTruthy();
+    const streamBefore = fetchMock.mock.calls.filter(([i]) =>
+      typeof i === 'string' && i.includes('/pipeline/stream'),
+    );
+    expect(streamBefore.length).toBe(0);
+
+    // 底部输入框改大纲：重生成后仍停在待确认，标题改为新小节名
+    await user.type(screen.getByLabelText('文章选题输入框'), '第一节改成科研进展');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByLabelText('第 1 节小标题')).toBeTruthy());
+    const headingInput = screen.getByLabelText<HTMLInputElement>('第 1 节小标题');
+    expect(headingInput.value).toBe('科研进展');
+
+    // 确认后才成稿，并把（改过的）大纲带给流水线
+    await user.click(screen.getByRole('button', { name: '确认成稿' }));
+    await waitFor(() => expect(screen.getByText('港城莞科研新进展')).toBeTruthy());
+    const streamCall = fetchMock.mock.calls.find(([i]) => {
+      const u = typeof i === 'string' ? i : i instanceof URL ? i.href : i.url;
+      return u.includes('/pipeline/stream');
+    });
+    const body = String(streamCall?.[1]?.body as string);
+    expect(body).toContain('"confirmedOutline"');
+    expect(body).toContain('科研进展');
   });
 });

@@ -116,3 +116,51 @@
 - 观察长文大纲模式下的超长截断/信息点情况（`admission` 类选题 1500 字大纲 → 成稿 1763 字，收口稳定）；
 - 对话页字数输入目前只对「新成稿」生效，改稿轮次字数仍靠文案里的「压缩到 xxx 字」；
 - 其它候选：账号风格画像、语义风险评测套件、草稿/对话后端化收尾。
+
+
+## 9. 两段式：先看大纲 → 确认/修改 → 再成稿
+
+### 9.1 为什么要改
+
+之前的「勾选大纲规划」是**一段式**：`plan` 步骤在流水线里跑完，大纲只作为一个事件字段顺带下发，
+前端在成稿气泡上方贴了一张只读的「大纲」卡片。用户看起来像「点了就直接出了整篇文章」：
+- 大纲展示得太晚（成稿同时才看到），没有介入点；
+- 卡片把每节 `points` 整段拼进去，字数太多，不像「大纲」；
+- 用户觉得结构不好，只能等稿子出来再改稿——改文章比改大纲贵得多。
+
+### 9.2 怎么做（两段式，三个接口）
+
+```
+① POST /api/pipeline/outline        → 只生成大纲（不调成稿）
+② 前端展示可编辑大纲卡片，停住等确认
+   ├─ 原地编辑：标题 / 各节小标题 / 要点（input）
+   └─ 底部输入框：「第二节换成讲招生政策」→ POST /api/pipeline/outline/revise → 重生成大纲
+③ 点「确认成稿」→ POST /api/pipeline/stream 带 confirmedOutline → 按这份大纲成稿
+```
+
+- `compose.normalize_outline(data)`：确认后回传的大纲做白名单归并（只留 title/lead/sections，空小节剔除）。
+- `compose.revise_outline(ctx, outline, instruction)`：按用户指令重生成大纲，不写正文。
+- `pipeline._stage_plan(..., confirmed=...)`：有确认大纲时直接用、**不再调模型生成**；
+  `run_pipeline_stream(..., confirmed_outline=...)` 同理，`should_plan` 不再影响（有确认大纲必走 plan）。
+- `PipelineRequest.confirmedOutline`：确认后带过来；确认过的大纲在黑板 `plan` 步骤里标记「已确认大纲 N 节」。
+- 前端 `ComposeChat`：勾选「先列大纲再成稿」时 `send` 走 `startOutline`（调用 `/outline`，不调流水线）；
+  回合停在 `outlineStage: 'review'`，卡片显示可编辑输入 + 「确认成稿」按钮；底部输入框在 review 态切为
+  「改大纲」，placeholder/hint 也提示是改大纲。点确认才 `runCompose(query, confirmedOutline, turnId)`。
+- 不勾选大纲规划时行为不变（直接 `runCompose` 一次成稿）。
+
+### 9.3 取舍
+
+| 决策 | 选择 | 放弃的方案 | 理由 |
+|---|---|---|---|
+| 停点实现 | 两个独立 HTTP 请求（outline → 用户确认 → stream） | SSE 流中途挂起等前端确认 | SSE 中途暂停需要长连接保活与断线恢复，复杂且脆弱；两段式每个请求短、可重试 |
+| 改大纲方式 | 原地编辑（主体）+ 底部输入框（兜底） | 只用说话改 | 直接改小标题最快；说话改适合不想动手、或想整体换思路 |
+| 默认开关 | 仍只有勾选「先列大纲再成稿」才走两段式 | 默认全走两段式 | 两段式多一次点击 + 一次模型调用；短稿 / 小红书没必要 |
+| 确认大纲的模型调用 | 直接用，不重新生成 | 确认时再调一次模型 | 用户确认的就是最终结构，重生成会破坏一致性 |
+
+### 9.4 验证
+
+- 后端测试 **489 项**（新增 3 项：`normalize_outline`、`revise_outline`、`confirmed_outline` 不调规划模型）。
+- 前端测试 **161 项**（重写大纲测试为两段式：先出大纲不调流水线 → 改大纲重生成 → 确认后才调流水线且带 `confirmedOutline`）。
+- 真实端到端：`/outline` 4 节 → `/outline/revise` 改第一节标题为「科研平台建设」→ 确认成稿，`plan` 步骤为
+  「已确认大纲 4 节」，成稿按改后大纲写（标题采用了新大纲）。
+- 8000 后端已重启；`/api/pipeline/outline`、`/outline/revise`、`/stream`（带 `confirmedOutline`）均可用。

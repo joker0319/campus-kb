@@ -156,12 +156,24 @@ async def _stage_plan(
     board: blackboard.RunBoard,
     client: httpx.AsyncClient | None,
     enabled: bool,
+    confirmed: dict | None = None,
 ) -> AsyncIterator[dict]:
     """阶段 1.5：规划——先用大纲定结构（标题/导语/小节要点），成稿按大纲写。
 
-    预览版开关：enabled=False 时直接跳过，流水线与之前完全一致。
+    两种来源：
+    - confirmed：用户在「大纲确认」环节改好/确认过的大纲，直接用，不再调模型；
+    - 否则 enabled=True 时现调生成大纲。
+    enabled=False 时直接跳过，流水线与之前完全一致。
     大纲失败不阻断成稿：标记 skipped，由 compose 按原策略一次成稿。
     """
+    if confirmed:
+        board.claim("plan", actor="planner")
+        board.put("outline", confirmed)
+        n = len(confirmed.get("sections") or [])
+        detail = f"已确认大纲 {n} 节：{confirmed.get('title') or '（未命名）'}"
+        board.done("plan", detail=detail)
+        yield {"type": "step", "id": "plan", "label": "大纲规划", "detail": detail, "outline": confirmed}
+        return
     if not enabled:
         board.skip("plan", reason="未开启大纲规划")
         return
@@ -312,6 +324,7 @@ async def run_pipeline_stream(
     use_outline: bool = False,
     outline_above: int | None = None,
     word_limit: int | None = None,
+    confirmed_outline: dict | None = None,
 ) -> AsyncIterator[dict]:
     """端到端成稿，逐步发步骤事件；最终 done 的 result 可直接下发前端。
 
@@ -346,9 +359,9 @@ async def run_pipeline_stream(
             _record(event)
         yield event
 
-    # 1.5 规划（预览开关 / 长文阈值）：定大纲，成稿按大纲写；失败自动降级
+    # 1.5 规划（已确认大纲 / 预览开关 / 长文阈值）：定大纲，成稿按大纲写；失败自动降级
     # 需要在 retrieve 之后判断：字数要求是从选题里解析出来的（ctx["word_limit"]）。
-    plan = should_plan(board.get("ctx") or {}, use_outline, outline_above)
+    plan = bool(confirmed_outline) or should_plan(board.get("ctx") or {}, use_outline, outline_above)
     if not plan:
         # 两种未启用：显式关闭、或阈值自动模式但字数没到/不是公众号。
         # 都记一条跳过原因，轨迹里能看出「为什么没规划」。
@@ -364,7 +377,7 @@ async def run_pipeline_stream(
             reason = f"字数要求 {limit or '未指定'} ≤ {threshold} 字，未启用大纲规划"
         board.skip("plan", reason=reason)
     else:
-        async for event in _stage_plan(board, client, True):
+        async for event in _stage_plan(board, client, True, confirmed_outline):
             if event["type"] == "step":
                 _record(event)
             yield event

@@ -1162,3 +1162,89 @@ async def plan_outline(
     finally:
         if owns_client:
             await http.aclose()
+
+
+def normalize_outline(data: Any) -> dict:
+    """把前端/模型给的大纲归一成标准结构；结构不对就抛 ValueError。
+
+    确认后再成稿时，大纲来自前端（用户可能手动改了标题/小标题），
+    这里做一次白名单式归并：只保留 title/lead/sections[{heading,points,src}]，
+    多余字段丢掉，空小节剔除。
+    """
+    if not isinstance(data, dict):
+        raise ValueError("大纲不是对象")
+    sections: list[dict] = []
+    for s in data.get("sections") or []:
+        if not isinstance(s, dict):
+            continue
+        points = [str(p).strip() for p in (s.get("points") or []) if str(p).strip()]
+        heading = str(s.get("heading") or "").strip()
+        if not heading and not points:
+            continue
+        sections.append(
+            {
+                "heading": heading,
+                "points": points,
+                "src": [str(x) for x in (s.get("src") or []) if str(x).strip()],
+            }
+        )
+    if not sections:
+        raise ValueError("大纲缺少小节")
+    return {
+        "title": str(data.get("title") or "").strip(),
+        "lead": str(data.get("lead") or "").strip(),
+        "sections": sections,
+    }
+
+
+async def revise_outline(
+    ctx: dict,
+    outline: dict,
+    instruction: str,
+    client: httpx.AsyncClient | None = None,
+    topic: str = "",
+) -> dict:
+    """按用户要求改大纲：只输出新大纲 JSON，不写正文。
+
+    用在「看到大纲想改」：底部输入框说「把第二节换成讲招生政策」，
+    返回的新大纲会替换卡片内容，用户可继续改、直到确认成稿。
+    """
+    instruction = (instruction or "").strip()
+    if not instruction:
+        raise ValueError("修改要求为空")
+    system = (
+        "你是公众号/小红书内容策划。下面有一份现有大纲和用户的修改要求，"
+        "只输出修改后的完整大纲 JSON，不要 markdown 代码块，不要写正文。\n"
+        "要求：只按指令需要的部分修改（未提及的小节原样保留）；保持小节顺序；"
+        "不要编造素材里没有的数字与人名。\n"
+        + _PLAN_JSON
+    )
+    user = (
+        f"选题：{topic}\n\n【现有大纲】\n{json.dumps(outline, ensure_ascii=False, indent=2)}\n\n"
+        f"【修改要求】{instruction}\n\n"
+        f"{build_context(ctx.get('blocks') or [], ctx.get('rule_items') or [])}"
+    )
+    url = f"{ctx['cfg'].deepseek_base_url.rstrip('/')}/chat/completions"
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=120)
+    try:
+        response = await http.post(
+            url,
+            headers={"Authorization": f"Bearer {ctx['cfg'].deepseek_api_key}", "Content-Type": "application/json"},
+            json={
+                "model": ctx["cfg"].deepseek_model,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "temperature": 0.3,
+                "stream": False,
+                "response_format": {"type": "json_object"},
+            },
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"].get("content") or ""
+        data = json.loads(_strip_code_fence(content))
+        return normalize_outline(data)
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise deepseek.DeepSeekUnavailable(f"大纲修改失败：{exc}") from exc
+    finally:
+        if owns_client:
+            await http.aclose()

@@ -416,3 +416,145 @@ def test_pipeline_explicit_word_limit_triggers_outline(monkeypatch: pytest.Monke
     assert "已规划 2 节" in plan_step["detail"]
     assert prompts and "【已定大纲】" in prompts[0]
     assert orig_prepare is not None
+
+
+# ---- 两段式：大纲确认（normalize / revise_outline / confirmed_outline） ----
+
+
+def test_normalize_outline_strips_and_validates() -> None:
+    out = compose.normalize_outline(
+        {
+            "title": " 标题 ",
+            "lead": "导语",
+            "sections": [
+                {"heading": " 第一节 ", "points": ["要点1", " ", "要点2"], "src": ["A1"], "extra": 1},
+                {"heading": "", "points": []},  # 空小节剔除
+            ],
+            "unexpected": True,
+        }
+    )
+    assert out["title"] == "标题"
+    assert len(out["sections"]) == 1
+    assert out["sections"][0] == {"heading": "第一节", "points": ["要点1", "要点2"], "src": ["A1"]}
+    assert "unexpected" not in out
+
+    with pytest.raises(ValueError):
+        compose.normalize_outline({"sections": []})
+    with pytest.raises(ValueError):
+        compose.normalize_outline("bad")  # type: ignore[arg-type]
+
+
+def test_revise_outline_parses_model_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Resp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": json.dumps(OUTLINE, ensure_ascii=False)}}]}
+
+    class FakeHttp:
+        async def post(self, *a: Any, **k: Any) -> Resp:
+            return Resp()
+
+        async def aclose(self) -> None:
+            return None
+
+    out = asyncio.run(compose.revise_outline(_ctx(), OUTLINE, "第二节换个说法", client=FakeHttp()))  # type: ignore[arg-type]
+    assert out["title"] == "科研新突破"
+    with pytest.raises(ValueError):
+        asyncio.run(compose.revise_outline(_ctx(), OUTLINE, "  "))  # 空指令
+
+
+def test_pipeline_uses_confirmed_outline_without_calling_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+
+    async def should_not_call(*a: Any, **k: Any) -> dict:
+        raise AssertionError("confirmedOutlined 时不应再调模型生成大纲")
+
+    monkeypatch.setattr(compose, "plan_outline", should_not_call)
+
+    async def run() -> list[dict]:
+        return [
+            e async for e in pipeline.run_pipeline_stream(
+                "科研突破", [], use_outline=False, confirmed_outline=OUTLINE
+            )
+        ]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "已确认大纲 2 节" in plan_step["detail"]
+    assert plan_step["outline"]["title"] == "科研新突破"
+    assert prompts and "【已定大纲】" in prompts[0] and "平台建设" in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    assert {t["id"]: t["status"] for t in done["result"]["pipeline"]["board"]["tasks"]}["plan"] == "done"
+
+
+# ---- 两段式：大纲确认（normalize / revise_outline / confirmed_outline） ----
+
+
+def test_normalize_outline_strips_and_validates() -> None:
+    out = compose.normalize_outline(
+        {
+            "title": " 标题 ",
+            "lead": "导语",
+            "sections": [
+                {"heading": " 第一节 ", "points": ["要点1", " ", "要点2"], "src": ["A1"], "extra": 1},
+                {"heading": "", "points": []},  # 空小节剔除
+            ],
+            "unexpected": True,
+        }
+    )
+    assert out["title"] == "标题"
+    assert len(out["sections"]) == 1
+    assert out["sections"][0] == {"heading": "第一节", "points": ["要点1", "要点2"], "src": ["A1"]}
+    assert "unexpected" not in out
+
+    with pytest.raises(ValueError):
+        compose.normalize_outline({"sections": []})
+    with pytest.raises(ValueError):
+        compose.normalize_outline("bad")  # type: ignore[arg-type]
+
+
+def test_revise_outline_parses_model_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Resp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"choices": [{"message": {"content": json.dumps(OUTLINE, ensure_ascii=False)}}]}
+
+    class FakeHttp:
+        async def post(self, *a: Any, **k: Any) -> Resp:
+            return Resp()
+
+        async def aclose(self) -> None:
+            return None
+
+    out = asyncio.run(compose.revise_outline(_ctx(), OUTLINE, "第二节换个说法", client=FakeHttp()))  # type: ignore[arg-type]
+    assert out["title"] == "科研新突破"
+    with pytest.raises(ValueError):
+        asyncio.run(compose.revise_outline(_ctx(), OUTLINE, "  "))  # 空指令
+
+
+def test_pipeline_uses_confirmed_outline_without_calling_planner(monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = _patch_pipeline(monkeypatch)
+
+    async def should_not_call(*a: Any, **k: Any) -> dict:
+        raise AssertionError("confirmedOutlined 时不应再调模型生成大纲")
+
+    monkeypatch.setattr(compose, "plan_outline", should_not_call)
+
+    async def run() -> list[dict]:
+        return [
+            e async for e in pipeline.run_pipeline_stream(
+                "科研突破", [], use_outline=False, confirmed_outline=OUTLINE
+            )
+        ]
+
+    events = asyncio.run(run())
+    plan_step = next(e for e in events if e.get("type") == "step" and e.get("id") == "plan")
+    assert "已确认大纲 2 节" in plan_step["detail"]
+    assert plan_step["outline"]["title"] == "科研新突破"
+    assert prompts and "【已定大纲】" in prompts[0] and "平台建设" in prompts[0]
+    done = next(e for e in events if e["type"] == "done")
+    assert {t["id"]: t["status"] for t in done["result"]["pipeline"]["board"]["tasks"]}["plan"] == "done"
