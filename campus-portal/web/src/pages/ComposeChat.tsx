@@ -678,7 +678,6 @@ export default function ComposeChat() {
               aria-label="目标字数（可选）"
               disabled={busy}
             />
-            <span>字</span>
           </label>
         }
       />
