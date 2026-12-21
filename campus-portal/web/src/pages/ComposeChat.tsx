@@ -136,7 +136,7 @@ function OutlineCard({
           >
             确认成稿
           </button>
-          <span className={s.outlineHint}>可直接改标题和小标题，或在下面输入框说「改大纲」</span>
+          <span className={s.outlineHint}>可直接改标题和小标题，或在下面输入新方向（如「学生生源」）整份重写</span>
         </div>
       ) : (
         <p className={s.outlineCondense}>
@@ -840,7 +840,7 @@ export default function ComposeChat() {
         onSend={() => void send()}
         placeholder={
           outlineReviewTurn
-            ? '想改大纲就直说，例如：第二节换成讲招生政策、标题再短一点'
+            ? '输入新方向（如「学生生源」）会整份重写大纲；也可说某处怎么改，如：第二节换成讲招生政策'
             : revising
               ? '不满意就直说怎么改，例如：标题再短一点、把第二部分展开'
               : '今天想写点什么？一句话就行，Enter 成稿'

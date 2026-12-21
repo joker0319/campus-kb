@@ -1226,6 +1226,24 @@ def normalize_outline(data: Any) -> dict:
     }
 
 
+# 带这些词说明用户在说「改哪儿/怎么改」，属于局部修改；否则短句按「换方向」处理
+_EDIT_HINTS = (
+    "第", "节", "标题", "小标题", "导语", "开头", "结尾", "段落", "要点",
+    "加", "删", "去掉", "保留", "换", "改", "缩短", "长一点", "短一点", "展开",
+    "精简", "合并", "顺序", "字数", "语气", "称呼", "例子",
+)
+
+
+def is_direction_instruction(instruction: str) -> bool:
+    """判断用户输入是不是「给一个新方向/主题词」（如「学生生源」）。"""
+    text = (instruction or "").strip()
+    if not text:
+        return False
+    if any(k in text for k in _EDIT_HINTS):
+        return False
+    return len(text) <= 20
+
+
 async def revise_outline(
     ctx: dict,
     outline: dict,
@@ -1241,15 +1259,40 @@ async def revise_outline(
     instruction = (instruction or "").strip()
     if not instruction:
         raise ValueError("修改要求为空")
+    direction = is_direction_instruction(instruction)
+    if direction:
+        # 用户只甩了一个方向词（如「学生生源」）：先按这个方向重检索素材，
+        # 否则模型只能拿旧选题的素材硬改标题，各节内容自然对不上。
+        blocks, rule_items, _meta = gather_material(instruction, [])
+        if blocks:
+            ctx = {
+                **ctx,
+                "blocks": blocks,
+                "rule_items": rule_items or ctx.get("rule_items") or [],
+            }
     system = (
         "你是公众号/小红书内容策划。下面有一份现有大纲和用户的修改要求，"
-        "只输出修改后的完整大纲 JSON，不要 markdown 代码块，不要写正文。\n"
-        "要求：只按指令需要的部分修改（未提及的小节原样保留）；保持小节顺序；"
-        "不要编造素材里没有的数字与人名。\n"
+        "只输出重写后的完整大纲 JSON，不要 markdown 代码块，不要写正文。\n"
+        "【如何理解修改要求】（关键）\n"
+        "- 用户可能只甩给你一个主题词（如「学生生源」）：这是要求把整份大纲**按这个方向重写**，"
+        "不是只改某一句几个字。你要先领会这个词的意思，再重新拟一版围绕它的完整大纲："
+        "标题、每节小标题都要与新主题一致，旧大纲里与新主题无关的小节不要照搬，按新主题重新安排小节"
+        "（数量 3–5 个，按选题与字数要求定）。\n"
+        "- 用户明确指出只改某处（如「第二节换成讲招生政策」「标题再短一点」）时，才只改那一处、其余保留。\n"
+        "- 拿不准是「整体换方向」还是「局部小改」时：如果修改要求和现有标题/小节大多对不上，就按整体重写理解；"
+        "如果只是措辞调整，就局部改。\n"
+        "- 不要编造素材里没有的数字与人名；小节要点要能落到素材编号上。\n"
         + _PLAN_JSON
     )
+    focus = (
+        f"【新方向】用户给的是一个主题方向，请领会「{instruction}」的意思，"
+        "把整份大纲按这个方向重新写一版（标题与每一节都要围绕它，旧大纲里无关的小节不要照搬）；"
+        "下面的素材已经按这个新方向重新检索。\n\n"
+        if direction
+        else ""
+    )
     user = (
-        f"选题：{topic}\n\n【现有大纲】\n{json.dumps(outline, ensure_ascii=False, indent=2)}\n\n"
+        f"选题：{topic}\n\n{focus}【现有大纲】\n{json.dumps(outline, ensure_ascii=False, indent=2)}\n\n"
         f"【修改要求】{instruction}\n\n"
         f"{build_context(ctx.get('blocks') or [], ctx.get('rule_items') or [])}"
     )

@@ -688,25 +688,32 @@
   color: var(--ink-4);
 }
 
-/* 大纲确认态：可原地编辑的标题/小节输入 */
+/* 大纲确认态：可原地编辑的标题/小节输入（整行单行，宽松好点） */
+.outlineHead {
+  align-items: center;
+  gap: 10px;
+}
 .outlineTitleInput {
   flex: 1;
+  width: 100%;
   min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
   font: inherit;
   font-size: 14px;
   font-weight: 700;
   color: var(--ink);
-  background: transparent;
-  border: 0;
-  border-bottom: 1px dashed color-mix(in srgb, var(--ink) 22%, transparent);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: 8px;
   outline: none;
-  padding: 2px 0;
+  padding: 0 10px;
 }
 .outlineRow {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 .outlineNum {
   flex: none;
@@ -720,33 +727,32 @@
   font-family: var(--mono);
   font-size: 10px;
 }
-.outlineHeadingInput,
-.outlinePointsInput {
-  font: inherit;
-  font-size: 12.5px;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  border-bottom: 1px dashed color-mix(in srgb, var(--ink) 18%, transparent);
-  outline: none;
-  padding: 2px 0;
-}
 .outlineHeadingInput {
-  width: 30%;
-  min-width: 90px;
-  font-weight: 600;
-}
-.outlinePointsInput {
   flex: 1;
-  min-width: 140px;
-  color: var(--ink-2);
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: 8px;
+  outline: none;
+  padding: 0 10px;
+}
+.outlineTitleInput:focus,
+.outlineHeadingInput:focus {
+  border-color: color-mix(in srgb, var(--brand) 55%, transparent);
 }
 .outlineActions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 .outlineConfirm {
   padding: 7px 14px;
@@ -765,4 +771,12 @@
   font-family: var(--mono);
   font-size: 10.5px;
   color: var(--ink-4);
+}
+.outlineList {
+  gap: 6px;
+}
+.outlineSec {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
 }
