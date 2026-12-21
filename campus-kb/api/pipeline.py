@@ -176,7 +176,8 @@ async def _stage_plan(
     n = len(outline.get("sections") or [])
     detail = f"已规划 {n} 节：{outline.get('title') or '（未命名）'}"
     board.done("plan", detail=detail)
-    yield {"type": "step", "id": "plan", "label": "大纲规划", "detail": detail}
+    # 把大纲结构随步骤事件下发：前端据此渲染「大纲」卡片，让用户看到「先规划、再成稿」不是空话
+    yield {"type": "step", "id": "plan", "label": "大纲规划", "detail": detail, "outline": outline}
 
 
 async def _stage_compose(

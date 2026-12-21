@@ -630,3 +630,60 @@
 .outlineToggle input {
   accent-color: var(--brand);
 }
+
+/* 大纲卡片：先规划再成稿时展示在大纲气泡里（questions → outline → 成稿） */
+.outlineCard {
+  margin: 2px 0 10px;
+  padding: 12px 14px;
+  border: 1px dashed color-mix(in srgb, var(--brand) 30%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sunk) 55%, transparent);
+}
+.outlineHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.outlineBadge {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--brand-tint);
+  color: var(--brand);
+}
+.outlineTitle {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.outlineLead {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+.outlineList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.outlineSec {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+.outlineSec strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.outlineCondense {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-4);
+}

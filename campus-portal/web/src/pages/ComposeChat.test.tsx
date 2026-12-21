@@ -266,4 +266,43 @@ describe('写文章页（对话版）', () => {
     expect(screen.getByText('修改版 · v2')).toBeTruthy();
   });
 
+
+  it('勾选大纲规划后，成稿气泡上方展示大纲卡片', async () => {
+    const outline = {
+      title: '科研新进展',
+      lead: '一句话导语',
+      sections: [{ heading: '科研', points: ['学校取得进展'], src: ['A1'] }],
+    };
+    const outlineFrames =
+      `data: ${JSON.stringify({ type: 'meta', style: RESULT.style, steps: [{ id: 'retrieve', label: '检索语料' }, { id: 'plan', label: '大纲规划' }], sourceCount: 1 })}\n\n` +
+      `data: ${JSON.stringify({ type: 'step', id: 'plan', label: '大纲规划', detail: '已规划 1 节：科研新进展', outline })}\n\n` +
+      `data: ${JSON.stringify({ type: 'done', result: RESULT })}\n\n`;
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/pipeline/stream')) {
+        return Promise.resolve(
+          new Response(outlineFrames, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+        );
+      }
+      if (url.includes('/api/drafts')) {
+        return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify(RESULT), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('文章选题输入框')).toBeTruthy());
+    await user.click(screen.getByRole('checkbox', { name: /先列大纲再成稿/ }));
+    await user.type(screen.getByLabelText('文章选题输入框'), '写一篇科研进展推文');
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByLabelText('文章大纲')).toBeTruthy());
+    const card = screen.getByLabelText('文章大纲');
+    expect(card.textContent).toContain('科研新进展');
+    expect(card.textContent).toContain('学校取得进展');
+    // 请求体里带了 useOutline: true
+    const call = fetchMock.mock.calls.find(([input]) => String(input).includes('/pipeline/stream'));
+    expect(String(call?.[1]?.body)).toContain('"useOutline":true');
+  });
 });

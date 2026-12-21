@@ -509,9 +509,23 @@ export interface PipelineStepDef {
   readonly label: string;
 }
 
+export interface OutlineSection {
+  readonly heading: string;
+  readonly points: readonly string[];
+  readonly src: readonly string[];
+}
+
+export interface PipelineOutline {
+  readonly title?: string;
+  readonly lead?: string;
+  readonly sections: readonly OutlineSection[];
+}
+
 export interface PipelineStepEvent extends PipelineStepDef {
   readonly detail: string;
   readonly review?: ComposeResult['review'];
+  /** plan 步骤带的大纲结构（先规划、再成稿） */
+  readonly outline?: PipelineOutline;
 }
 
 /** 文章生成：选题 + 文体 → 检索知识库成稿 → 出处与规范校验；失败时透传后端 detail。 */
@@ -696,6 +710,7 @@ export async function streamPipeline(
           label: s.label ?? '',
           detail: s.detail ?? '',
           review: (s as PipelineStreamEvent & { review?: PipelineStepEvent['review'] }).review,
+          outline: (s as PipelineStreamEvent & { outline?: PipelineOutline }).outline,
         });
       } else if (event.step) {
         handlers.onStep?.(event.step);

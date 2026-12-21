@@ -8,6 +8,7 @@ import {
   type ComposeSource,
   type ComposeStyle,
   type ComposeStyleId,
+  type PipelineOutline,
   type PipelineStepDef,
   type PipelineStepEvent,
 } from '../lib/api';
@@ -46,6 +47,8 @@ type Turn = {
   readonly styleInfo?: ComposeStyle | null;
   readonly planned?: readonly PipelineStepDef[];
   readonly steps?: readonly PipelineStepEvent[];
+  /** 大纲规划：先规划再成稿时，展示在成稿气泡上方 */
+  readonly outline?: PipelineOutline;
   readonly raw?: string;
   readonly result?: ComposeResult;
   readonly versions?: readonly ComposeResult[];
@@ -58,6 +61,34 @@ type Turn = {
   /** 服务端运行轨迹 id（meta 事件携带，用于「运行轨迹」面板拉完整记录） */
   readonly runId?: string;
 };
+
+/** 大纲卡片：把 plan 阶段的结构亮出来，让「先规划、再成稿」看得见。 */
+function OutlineCard({ outline, pending }: { outline: PipelineOutline; pending?: boolean }) {
+  const sections = outline.sections ?? [];
+  if (sections.length === 0) return null;
+  return (
+    <div className={s.outlineCard} role="note" aria-label="文章大纲">
+      <div className={s.outlineHead}>
+        <span className={s.outlineBadge}>大纲</span>
+        {outline.title && <span className={s.outlineTitle}>{outline.title}</span>}
+      </div>
+      {outline.lead && <p className={s.outlineLead}>{outline.lead}</p>}
+      <ul className={s.outlineList}>
+        {sections.map((sec, i) => (
+          <li className={s.outlineSec} key={i}>
+            {sec.heading && <strong>{sec.heading}</strong>}
+            {sec.points && sec.points.length > 0 && (
+              <span>{sec.heading ? '：' : ''}{sec.points.join('；')}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className={s.outlineCondense}>
+        {pending ? '已按大纲成稿中…' : '成稿按此大纲展开'}
+      </p>
+    </div>
+  );
+}
 
 /** 把文章结构拼回纯文本（改稿基准正文）。 */
 function articleToText(article: ComposeResult['article']): string {
@@ -156,7 +187,15 @@ export default function ComposeChat() {
           onRunId: (runId) => patch(id, { runId }),
           onStep: (step) =>
             setTurns((prev) =>
-              prev.map((t) => (t.id === id ? { ...t, steps: [...(t.steps ?? []), step] } : t)),
+              prev.map((t) =>
+                t.id === id
+                  ? {
+                      ...t,
+                      steps: [...(t.steps ?? []), step],
+                      outline: step.outline ?? t.outline,
+                    }
+                  : t,
+              ),
             ),
           onDelta: (text) => typer.feed(text),
         },
@@ -498,6 +537,8 @@ export default function ComposeChat() {
                   t.query
                 )}
               </div>
+
+              {t.outline && <OutlineCard outline={t.outline} pending={t.pending} />}
 
               {t.pending && (
                 <div className={s.botMsg}>
