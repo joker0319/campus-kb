@@ -80,8 +80,6 @@ export default function ComposeChat() {
   const [style] = useState<ComposeStyleId>('auto');
   // 预览开关：先规划大纲再成稿（实测无稳定收益、耗时约 +1 倍，默认关，可手动开启对比）
   const [useOutline, setUseOutline] = useState(false);
-  // 可选：目标字数（空 = 不限制）。公众号 >1000 字时后端自动启用大纲规划
-  const [wordLimit, setWordLimit] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   // 草稿栏点击草稿 → 还原成一条已完成的回合
@@ -139,10 +137,6 @@ export default function ComposeChat() {
       return;
     }
     const id = nextId();
-    // 字数输入框：只认 20–2000 的整数（与后端校验一致），其他忽略
-    const rawLimit = Number(wordLimit.trim());
-    const requestedLimit =
-      /^\d+$/.test(wordLimit.trim()) && rawLimit >= 20 && rawLimit <= 2000 ? rawLimit : undefined;
     setTurns((prev) => [
       ...prev,
       { id, query: clean, platform, style, pending: true, versions: [], versionIndex: 0 },
@@ -170,7 +164,6 @@ export default function ComposeChat() {
         platform,
         undefined,
         useOutline,
-        requestedLimit,
       );
       typer.stop();
       const draftId = newDraftId();
@@ -665,21 +658,6 @@ export default function ComposeChat() {
         sendLabel="一键成稿"
         minLength={2}
         onFocusChange={setFocused}
-        trailing={
-          <label className={s.wordLimit}>
-            <input
-              type="number"
-              min={20}
-              max={2000}
-              step={50}
-              value={wordLimit}
-              onChange={(e) => setWordLimit(e.target.value.replace(/[^0-9]/g, ''))}
-              placeholder="字数"
-              aria-label="目标字数（可选）"
-              disabled={busy}
-            />
-          </label>
-        }
       />
     </div>
   );

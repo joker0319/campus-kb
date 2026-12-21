@@ -378,41 +378,6 @@
   opacity: 0.2;
   cursor: not-allowed;
 }
-/* 字数输入：底部栏里发送按钮左边的可选控件 */
-.wordLimit {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-4);
-}
-.wordLimit input {
-  width: 52px;
-  height: 26px;
-  padding: 0 6px;
-  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  text-align: right;
-  outline: none;
-  -moz-appearance: textfield;
-}
-.wordLimit input::-webkit-outer-spin-button,
-.wordLimit input::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-.wordLimit input:focus {
-  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
-}
-.wordLimit input::placeholder {
-  color: var(--ink-4);
-}
-
 /* 成稿折叠：折叠态只留标题 + 导语，下方一条展开条；展开后底部给收起条 */
 .expandBar,
 .collapseBar {
