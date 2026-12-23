@@ -1177,3 +1177,94 @@ export async function rejectStyleProfile(platform: StyleProfilePlatformId): Prom
     throw new Error(detail?.detail || `驳回失败（${r.status}）`);
   }
 }
+
+// ---------- 策划工具（三个 skill）：内容策划 / 新闻稿 / 校长致辞 ----------
+
+export type SkillPlatform = 'wechat' | 'xhs';
+
+export interface SkillReference {
+  readonly school: string;
+  readonly title: string;
+  readonly published: string;
+  readonly nodes: readonly string[];
+}
+
+export interface SkillResult {
+  readonly kind: 'plan' | 'news' | 'speech';
+  readonly title: string;
+  readonly markdown: string;
+  readonly draftPath: string;
+  readonly references: readonly SkillReference[];
+  readonly review?: {
+    readonly counts?: {
+      readonly total: number;
+      readonly error: number;
+      readonly warn: number;
+      readonly info: number;
+    };
+  };
+  readonly citations?: {
+    readonly mode?: 'grounded' | 'general';
+  };
+}
+
+export interface SkillPlanInput {
+  readonly node: string;
+  readonly period?: string;
+  readonly platform?: SkillPlatform;
+  readonly count?: number;
+  readonly focus?: string;
+}
+
+export interface SkillNewsInput {
+  readonly who: string;
+  readonly what: string;
+  readonly when?: string;
+  readonly where?: string;
+  readonly result?: string;
+  readonly background?: string;
+  readonly requirements?: string;
+  readonly platform?: 'wechat';
+}
+
+export interface SkillSpeechInput {
+  readonly occasion: string;
+  readonly event?: string;
+  readonly speaker?: string;
+  readonly speakerName?: string;
+  readonly date?: string;
+  readonly place?: string;
+  readonly audience?: string;
+  readonly highlights?: string;
+  readonly length?: string;
+  readonly requirements?: string;
+}
+
+async function postSkill(path: string, payload: unknown, fallback: string): Promise<SkillResult> {
+  const r = await authFetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!r.ok) {
+    const data = (await r.json().catch(() => null)) as { detail?: unknown } | null;
+    const detail = typeof data?.detail === 'string' ? data.detail : '';
+    throw new Error(detail || `${fallback}（${r.status}）`);
+  }
+  return (await r.json()) as SkillResult;
+}
+
+/** 内容策划：按节点出选题清单，落一份草稿文件。 */
+export function postSkillPlan(input: SkillPlanInput): Promise<SkillResult> {
+  return postSkill('/api/skills/plan', input, '内容策划生成失败');
+}
+
+/** 新闻稿：要素卡 → 新闻稿正文，落一份草稿文件。 */
+export function postSkillNews(input: SkillNewsInput): Promise<SkillResult> {
+  return postSkill('/api/skills/news', input, '新闻稿生成失败');
+}
+
+/** 校长致辞：活动要素 → 致辞稿，落一份草稿文件。 */
+export function postSkillSpeech(input: SkillSpeechInput): Promise<SkillResult> {
+  return postSkill('/api/skills/speech', input, '致辞生成失败');
+}

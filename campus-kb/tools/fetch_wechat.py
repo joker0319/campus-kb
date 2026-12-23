@@ -173,6 +173,9 @@ class BodyParser(HTMLParser):
         return self.paragraphs
 
 
+_GENERIC_SITES = {"微信公众平台", "微信"}
+
+
 def _meta(page: str, pattern: str) -> str:
     m = re.search(pattern, page, re.S)
     return htmllib.unescape(m.group(1)).strip() if m else ""
@@ -185,6 +188,9 @@ def parse_meta(page: str) -> dict[str, str]:
         title = _meta(page, r"var\s+msg_title\s*=\s*'([^']*)'")
 
     site = _meta(page, r'<meta\s+property="og:site_name"\s+content="([^"]*)"')
+    # 现行页面 og:site_name 固定是「微信公众平台」，真实账号名在 var nickname 里
+    if not site or site in _GENERIC_SITES:
+        site = _meta(page, r'var\s+nickname\s*=\s*htmlDecode\(\s*"([^"]*)"\s*\)')
     if not site:
         site = _meta(page, r'id="js_name"[^>]*>\s*([^<]+?)\s*<')
 

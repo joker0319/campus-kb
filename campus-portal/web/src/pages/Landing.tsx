@@ -36,11 +36,12 @@ export default function Landing() {
       <header className={s.top}>
         <a className={`${s.brand} ${s.in}`} style={D('0s')} href="#/" aria-label="首页">
           <span className={s.brandDot} />
-          RAG 知识库 · 内容助手
+          RAG 知识库 · 资料库查询
         </a>
         <nav className={`${s.nav} ${s.in}`} style={D('.08s')} aria-label="主导航">
           <a href="#/compose">写文章</a>
-          <a href="#/assistant">内容助手</a>
+          <a href="#/assistant">资料库查询</a>
+          <a href="#/skills">策划工具</a>
           <a href="#/archive">往期推文</a>
           <a href="#/desk">校稿台</a>
           {user ? (
@@ -85,7 +86,7 @@ export default function Landing() {
                 开始写文章 <span className={s.ctaArrow}>→</span>
               </a>
               <a className={s.ctaGhost} href="#/assistant">
-                问问内容助手
+                查资料库
               </a>
               <a className={s.ctaGhost} href="#/archive">
                 翻往期推文

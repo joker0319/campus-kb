@@ -89,7 +89,7 @@ export default function Login({
       <header className={s.top}>
         <a className={`${s.brand} ${s.in}`} style={D('0s')} href="#/" aria-label="首页">
           <span className={s.brandDot} />
-          RAG 知识库 · 内容助手
+          RAG 知识库 · 资料库查询
         </a>
         <nav className={`${s.nav} ${s.in}`} style={D('.08s')} aria-label="主导航">
           <a href="#/archive">往期推文</a>

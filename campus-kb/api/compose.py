@@ -827,11 +827,13 @@ def _prepare(
     word_limit: int | None = None,
     search_query: str | None = None,
     outline: dict | None = None,
+    extra_instructions: str = "",
 ) -> dict:
     """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。
 
     search_query：按指定关键词重检索（默认用选题全句）。
     outline：确认过的大纲——按每节小标题分别检索素材，改过的那节才能拿到对应素材。
+    extra_instructions：调用方追加的写作参考（如 skill 的对标写法块），附在系统提示末尾。
     """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
@@ -875,6 +877,7 @@ def _prepare(
             f"{_title_hints(rules)}{styles.style_block(spec)}"
             + (f"\n{style_profile.prompt_block(plat['id'])}\n" if style_profile.prompt_block(plat["id"]) else "")
             + word_note
+            + (f"\n{extra_instructions}\n" if extra_instructions else "")
         ),
         "word_limit": word_limit,
     }
@@ -1009,9 +1012,13 @@ async def compose_article(
     style: str = "auto",
     platform: str = styles.DEFAULT_PLATFORM,
     word_limit: int | None = None,
+    extra_instructions: str = "",
 ) -> dict:
     """主流程：定平台与文体 → 检索 → 成稿 → 校验出处与规范。返回可直接下发前端的结构。"""
-    ctx = _prepare(topic, rules, style, settings, platform, word_limit)
+    ctx = _prepare(
+        topic, rules, style, settings, platform, word_limit,
+        extra_instructions=extra_instructions,
+    )
     article = await _call_model_json(ctx["cfg"], ctx["system_prompt"], ctx["user_prompt"], client)
     return _assemble(topic, article, ctx, rules, style)
 

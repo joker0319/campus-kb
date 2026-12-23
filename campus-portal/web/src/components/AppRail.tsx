@@ -4,7 +4,7 @@ import { fetchStyleProfiles } from '../lib/api';
 import { StyleProfilePanel } from './StyleProfilePanel';
 import s from '../styles/appRail.module.css';
 
-export type RailTab = 'assistant' | 'compose' | 'desk';
+export type RailTab = 'assistant' | 'compose' | 'desk' | 'skills';
 
 export interface RailDraft {
   id: string;
@@ -14,7 +14,7 @@ export interface RailDraft {
 }
 
 /**
- * 写文章页与内容助手共用的左侧浅色栏：上方是功能导航，下方是草稿箱入口。
+ * 写文章页、资料库查询、校稿台、策划工具共用的左侧浅色栏：上方是功能导航，下方是草稿箱入口。
  * 点草稿箱时从侧栏右侧弹出一个小方块（popover）列出草稿，不再把列表挤在栏里。
  * 其他入口（模板、收藏……）后续往 NAV 里加即可。
  */
@@ -57,9 +57,7 @@ export function AppRail({
     void fetchStyleProfiles()
       .then((res) => {
         if (!alive) return;
-        setPendingProfile(
-          Object.values(res.platforms).some((p) => p.status === 'pending'),
-        );
+        setPendingProfile(Object.values(res.platforms).some((p) => p.status === 'pending'));
       })
       .catch(() => {
         if (alive) setPendingProfile(false);
@@ -95,8 +93,9 @@ export function AppRail({
 
   const nav: readonly { id: RailTab; label: string; href: string }[] = [
     { id: 'compose', label: '写文章', href: '#/compose' },
-    { id: 'assistant', label: '内容助手', href: '#/assistant' },
+    { id: 'assistant', label: '资料库查询', href: '#/assistant' },
     { id: 'desk', label: '校稿台', href: '#/desk' },
+    { id: 'skills', label: '策划工具', href: '#/skills' },
   ];
 
   return (
@@ -104,7 +103,13 @@ export function AppRail({
       <div className={s.brandRow}>
         <span className={s.brandDot} />
         <span className={s.brandName}>
-          {active === 'compose' ? '写文章' : active === 'desk' ? '校稿台' : '内容助手'}
+          {active === 'compose'
+            ? '写文章'
+            : active === 'desk'
+              ? '校稿台'
+              : active === 'skills'
+                ? '策划工具'
+                : '资料库查询'}
         </span>
       </div>
 

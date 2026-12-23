@@ -47,9 +47,10 @@ describe('登录页与路由守卫', () => {
     vi.unstubAllGlobals();
   });
 
-  it('needsLogin 只拦写文章和内容助手', () => {
+  it('needsLogin 只拦需要登录的页面', () => {
     expect(needsLogin('#/compose', null)).toBe(true);
     expect(needsLogin('#/assistant', null)).toBe(true);
+    expect(needsLogin('#/skills', null)).toBe(true);
     expect(needsLogin('#/desk', null)).toBe(false);
     expect(needsLogin('#/archive', null)).toBe(false);
     expect(needsLogin('#/', null)).toBe(false);

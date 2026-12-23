@@ -212,7 +212,7 @@ function StepsView({ steps }: { steps: readonly AgentStep[] }) {
   );
 }
 
-/** 内容助手（Agent）：一句话进去，模型检索知识库自选工具，产出有出处的回答，辅助写公众号文章。 */
+/** 资料库查询（Agent）：一句话进去，模型检索知识库自选工具，产出有出处的回答，辅助写公众号文章。 */
 export default function Assistant() {
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
@@ -358,7 +358,7 @@ export default function Assistant() {
             <a className={cs.back} href="#/">
               ← 返回首页
             </a>
-            <span className={cs.barName}>内容助手</span>
+            <span className={cs.barName}>资料库查询</span>
             <span className={cs.barTag}>查规范、翻档案、问选题，对话里直接用</span>
             <button
               type="button"
@@ -454,7 +454,7 @@ export default function Assistant() {
             onSend={() => void send()}
             placeholder="今天帮你查点什么？问规范、翻档案、找选题，一句话就行"
             ariaLabel="助手输入框"
-            hint="内容助手 · Enter 发送 · Shift+Enter 换行"
+            hint="资料库查询 · Enter 发送 · Shift+Enter 换行"
             disabled={turns.some((t) => t.pending)}
             sendLabel="发送"
             minLength={1}

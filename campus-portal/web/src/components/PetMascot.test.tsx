@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { PetMascot } from './PetMascot';
 
 describe('墨点助手入口', () => {
-  it('是进入内容助手的链接', () => {
+  it('是进入资料库查询的链接', () => {
     render(<PetMascot />);
-    const entry = screen.getByRole('link', { name: '进入内容助手' });
+    const entry = screen.getByRole('link', { name: '进入资料库查询' });
     expect(entry.getAttribute('href')).toBe('#/assistant');
-    expect(screen.getByText('内容助手')).toBeTruthy();
+    expect(screen.getByText('资料库查询')).toBeTruthy();
   });
 
   it('不再出现校验台词或问题数字', () => {

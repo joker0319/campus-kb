@@ -11,7 +11,7 @@ describe('首页', () => {
     render(<App />);
     expect(document.querySelector('h1')?.textContent).toContain('公众号文章');
     expect(screen.getByRole('navigation', { name: '主导航' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: '进入内容助手' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: '进入资料库查询' })).toBeTruthy();
   });
 
   it('统计条与 bento 卡片已移除，3D 轮播回到 hero 右栏', () => {
@@ -33,12 +33,13 @@ describe('首页', () => {
   it('导航与 CTA 指向写文章、助手和校稿台，顶栏提供返回', async () => {
     render(<App />);
     const links = screen.getAllByRole('link', {
-      name: /写文章|开始写文章|内容助手|问问内容助手|校稿台/,
+      name: /写文章|开始写文章|资料库查询|查资料库|校稿台/,
     });
     const hrefs = links.map((l) => l.getAttribute('href'));
     expect(hrefs).toContain('#/compose');
     expect(hrefs).toContain('#/assistant');
     expect(hrefs).toContain('#/desk');
+    expect(screen.getByRole('link', { name: '策划工具' }).getAttribute('href')).toBe('#/skills');
 
     window.location.hash = '#/desk';
     await new Promise((r) => setTimeout(r, 0)); // hashchange 是异步事件

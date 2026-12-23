@@ -269,9 +269,49 @@ class PipelineRequest(ComposeRequest):
     )
 
 
+# ---------- skill：内容策划 / 新闻稿 / 校长致辞 ----------
+
+
+class SkillPlanRequest(BaseModel):
+    """内容策划：按节点给选题清单。"""
+
+    node: str = Field(min_length=1, max_length=40, description="节点：开学/毕业/招生/五一/十一/圣诞/校庆/科研/活动等")
+    period: str = Field(default="", max_length=60, description="档期，如「2026-12」「2027 年春季」")
+    platform: str = Field(default="wechat", pattern="^(wechat|xhs)$", description="发布平台")
+    count: int = Field(default=5, ge=1, le=12, description="选题条数")
+    focus: str = Field(default="", max_length=200, description="侧重方向或补充要求")
+
+
+class SkillNewsRequest(BaseModel):
+    """新闻稿：谁、在何时何地做了什么。"""
+
+    who: str = Field(min_length=1, max_length=200, description="人物/主体")
+    what: str = Field(min_length=1, max_length=400, description="做了什么/发生了什么事")
+    when: str = Field(default="", max_length=60, description="时间")
+    where: str = Field(default="", max_length=60, description="地点")
+    result: str = Field(default="", max_length=200, description="成果/亮点")
+    background: str = Field(default="", max_length=400, description="背景/补充")
+    requirements: str = Field(default="", max_length=200, description="其他写作要求")
+    platform: str = Field(default="wechat", pattern="^(wechat|xhs)$", description="新闻稿目前只支持 wechat")
+
+
+class SkillSpeechRequest(BaseModel):
+    """校长致辞：绑定具体活动内容的致辞草稿。"""
+
+    occasion: str = Field(min_length=1, max_length=60, description="场合：开学典礼/毕业典礼/签约/揭牌/论坛/校庆等")
+    event: str = Field(default="", max_length=120, description="活动名称或主题")
+    speaker: str = Field(default="校长", max_length=40, description="讲话人职务")
+    speakerName: str = Field(default="", max_length=40, description="讲话人姓名（可空）")
+    date: str = Field(default="", max_length=40, description="时间")
+    place: str = Field(default="", max_length=80, description="地点")
+    audience: str = Field(default="", max_length=120, description="听众")
+    highlights: str = Field(default="", max_length=400, description="要提到的活动亮点/学校进展")
+    length: str = Field(default="", max_length=40, description="篇幅要求，如「1200 字」「8 分钟」")
+    requirements: str = Field(default="", max_length=200, description="其他要求")
+
+
 class ArchiveArticle(BaseModel):
     """往期公众号推文条目：元数据来自抓取记录，摘要来自入库正文。"""
-
     title: str
     url: str
     published: str

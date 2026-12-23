@@ -44,6 +44,7 @@ from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import pipeline  # noqa: E402
 from . import search as corpus_search  # noqa: E402
+from . import skills as skill_services  # noqa: E402
 from . import style_profile  # noqa: E402
 from . import trace as trace_store  # noqa: E402
 
@@ -91,6 +92,9 @@ from .schemas import (  # noqa: E402
     ReviseResponse,
     RuleOut,
     RulesResponse,
+    SkillNewsRequest,
+    SkillPlanRequest,
+    SkillSpeechRequest,
 )
 
 # 本地没配 CAMPUS_AUTH_SECRET 时，把随机密钥落进 .env：否则每次重启旧登录 token 全失效，
@@ -653,6 +657,61 @@ async def revise(req: ReviseRequest, engine: EngineDep, user: UserDep) -> Revise
     except deepseek.DeepSeekUnavailable as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return ReviseResponse(**result)
+
+
+# ---------- skill：内容策划 / 新闻稿 / 校长致辞 ----------
+# 三个 skill 共用：自有语料检索做事实、对标库（13 校推文）只做写法参考，
+# 结果落成 Markdown 草稿文件（data/skill-drafts/）并在响应里返回 draftPath。
+
+
+@app.post("/api/skills/plan")
+async def skill_plan(req: SkillPlanRequest, engine: EngineDep, user: UserDep) -> dict:
+    """内容策划：按节点给选题清单，落草稿文件。"""
+    try:
+        return await skill_services.plan_content(
+            req.node, period=req.period, platform=req.platform,
+            count=req.count, focus=req.focus, rules=engine[0],
+        )
+    except deepseek.DeepSeekNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/skills/news")
+async def skill_news(req: SkillNewsRequest, engine: EngineDep, user: UserDep) -> dict:
+    """新闻稿：要素卡走现有成稿流水线（news 文体），落草稿文件。"""
+    try:
+        return await skill_services.write_news(
+            req.who, req.what, when=req.when, where=req.where, result=req.result,
+            background=req.background, requirements=req.requirements,
+            platform=req.platform, rules=engine[0],
+        )
+    except deepseek.DeepSeekNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/skills/speech")
+async def skill_speech(req: SkillSpeechRequest, engine: EngineDep, user: UserDep) -> dict:
+    """校长致辞：按活动要素写致辞稿，落草稿文件。"""
+    try:
+        return await skill_services.write_speech(
+            req.occasion, event=req.event, speaker=req.speaker, speaker_name=req.speakerName,
+            date=req.date, place=req.place, audience=req.audience, highlights=req.highlights,
+            length=req.length, requirements=req.requirements, rules=engine[0],
+        )
+    except deepseek.DeepSeekNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/figure/{figure_id}")
