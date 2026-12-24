@@ -27,6 +27,15 @@ _PLATFORM_LABEL = {"wechat": "公众号", "xhs": "小红书"}
 _REF_PURPOSE = "以上只借鉴选题角度、结构与标题句式：不得照抄原句，不得在输出中出现参考来源的学校名称或其数据。"
 _NEWS_REF_PURPOSE = "以上只借鉴标题句式与开篇结构：不得照抄原句，不得在成稿中出现参考来源的学校名称或其数据。"
 
+# 参考卡 / 对标摘录只借写法，不提供事实。A/B 盲评里 B 臂曾把参考卡与摘录里的项目名、
+# 流程时限、排名数据写进我校成稿导致被判「素材外细节」，因此单列红线并注入三个 skill。
+_FACT_GUARDRAIL = """
+【事实与引用红线（必须遵守）】
+- 人名、职务、日期、数字、比例、排名、项目名、课程名、奖项、活动名、流程与时限，只能来自【本校素材】或用户明确输入的那条信息；素材没有的不要补、不要猜、不要用常识或印象补全，宁可写泛化表述或删去。
+- 【对标写法参考】【节点选题卡】【标题范式卡】只借选题角度、结构层次与标题句式；其中的学校名、简称、项目名、课程名、数据、做法示例一律不得当作我校事实写进输出，也不得据此扩写具体细节。
+- 引用编号只能使用【本校素材】里真实出现的编号，不得自造 [A#]；成稿与策划中不得出现对标高校的校名、简称、人名或其数据。
+- 篇幅不够时宁可少写一节，不要用空话或编造的事实凑字数。"""
+
 
 # ---------------------------------------------------------------- 存储路径
 
@@ -339,7 +348,7 @@ PLAN_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的内容策
 - 内容要点：...
 - 写法参考：...
 （编号连续，共 N 条，N 按用户要求）
-"""
+""" + _FACT_GUARDRAIL
 
 
 async def plan_content(
@@ -366,7 +375,7 @@ async def plan_content(
     blocks, rule_items, _meta = compose.gather_material(f"{node} {focus}".strip(), rules or [])
     context = compose.build_context(blocks, rule_items)
     refs = benchmark_refs(node=node, query=f"{node} {focus}".strip(), k=5)
-    ref_block = _ref_block(refs, _REF_PURPOSE) or "【对标写法参考】（暂无同节点对标文章，按通用规律策划）\n"
+    ref_block = _ref_block(refs, _REF_PURPOSE)
     card_block = _plan_card_block(node)
 
     user_prompt = (
@@ -395,6 +404,27 @@ async def plan_content(
 
 # ---------------------------------------------------------------- 2. 新闻稿
 
+def news_topic(
+    who: str,
+    what: str,
+    *,
+    when: str = "",
+    where: str = "",
+    result: str = "",
+    background: str = "",
+    requirements: str = "",
+) -> str:
+    """把新闻稿五要素拼成选题文本；write_news 与评测的素材核验共用同一份拼法。"""
+    brief = ["请写一篇新闻报道，事实要素如下：", f"- 人物/主体：{who}"]
+    for label, value in (
+        ("时间", when), ("地点", where), ("事件", what),
+        ("成果/亮点", result), ("背景/补充", background), ("额外要求", requirements),
+    ):
+        if value and value.strip():
+            brief.append(f"- {label}：{value.strip()}")
+    return "\n".join(brief)
+
+
 async def write_news(
     who: str,
     what: str,
@@ -420,19 +450,15 @@ async def write_news(
     if not who or not what:
         raise ValueError("who 与 what 不能为空")
 
-    brief = ["请写一篇新闻报道，事实要素如下：", f"- 人物/主体：{who}"]
-    for label, value in (
-        ("时间", when), ("地点", where), ("事件", what),
-        ("成果/亮点", result), ("背景/补充", background), ("额外要求", requirements),
-    ):
-        if value and value.strip():
-            brief.append(f"- {label}：{value.strip()}")
-    topic = "\n".join(brief)
+    topic = news_topic(
+        who, what, when=when, where=where, result=result,
+        background=background, requirements=requirements,
+    )
 
     query = " ".join(x.strip() for x in (what, who, result, where) if x and x.strip())
     refs = benchmark_refs(query=query, k=3)
     title_block = title_pattern_block(node=occasion_node(topic))
-    extra = "\n".join(p for p in (title_block, _ref_block(refs, _NEWS_REF_PURPOSE)) if p)
+    extra = "\n".join(p for p in (title_block, _ref_block(refs, _NEWS_REF_PURPOSE), _FACT_GUARDRAIL) if p)
 
     data = await compose.compose_article(
         topic, rules or [], settings=settings, client=client,
@@ -479,7 +505,7 @@ SPEECH_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的讲稿�
 5. 篇幅与时长按用户要求；没给就写 1000 字左右（约 6–8 分钟）。
 6. 结构参考：称呼问候 → 场合与意义 → 回顾与学校进展（只写素材里有的）→ 期望/寄语 → 致谢与祝愿。
 7. 【标题范式卡】与对标参考只借结构与句式：不得照抄原句，不得在致辞中出现对标高校的校名（含简称）、人名或其数据。
-"""
+""" + _FACT_GUARDRAIL
 
 _OCCASION_NODES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("开学", "迎新", "入学"), "开学"),

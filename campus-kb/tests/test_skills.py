@@ -200,6 +200,34 @@ class TestCardsWiring:
         assert "某校长在开学典礼上的讲话" in captured["user"]
 
 
+class TestFactGuardrail:
+    def test_三个skill提示词都注入事实红线(self, bench: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["system"] = system_prompt
+            return "# 标题\n\n正文\n"
+
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        asyncio.run(skills.plan_content("圣诞", count=2))
+        assert "【事实与引用红线" in captured["system"]
+        assert "不得当作我校事实" in captured["system"]
+        asyncio.run(skills.write_speech("开学典礼", rules=[]))
+        assert "【事实与引用红线" in captured["system"]
+        assert "宁可写泛化表述或删去" in captured["system"]
+
+        seen: dict[str, str] = {}
+
+        async def fake_compose(topic: str, rules: list[dict], **kwargs: Any) -> dict:
+            seen["extra"] = kwargs.get("extra_instructions", "")
+            return {"article": {"title": "T"}, "markdown": "# T\n"}
+
+        monkeypatch.setattr(compose, "compose_article", fake_compose)
+        asyncio.run(skills.write_news("我校", "举行签约仪式", rules=[]))
+        assert "【事实与引用红线" in seen["extra"]
+        assert "引用编号只能使用" in seen["extra"]
+
+
 class TestBenchmarkRefs:
     def test_无对标库时返回空(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(skills, "bench_dir", lambda: tmp_path / "missing")
@@ -308,6 +336,25 @@ class TestPlanContent:
         assert "选题数量：3" in captured["user"]
         assert "《圣诞奇妙夜：校园亮灯仪式温暖上演》" in captured["user"]
         assert "不得照抄原句" in captured["user"]
+        assert "学校近期举行校园活动" in captured["user"]
+
+    def test_无对标数据时不注入对标段落(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["user"] = user_prompt
+            return "# 内容策划｜校庆｜公众号\n"
+
+        monkeypatch.setattr(skills, "bench_dir", lambda: tmp_path / "missing")
+        monkeypatch.setattr(skills, "draft_dir", lambda: tmp_path / "drafts")
+        monkeypatch.setattr(compose, "gather_material", _fake_gather)
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        asyncio.run(skills.plan_content("校庆", count=2))
+        assert "对标写法参考" not in captured["user"]
         assert "学校近期举行校园活动" in captured["user"]
 
     def test_参数校验(self, bench: Path) -> None:

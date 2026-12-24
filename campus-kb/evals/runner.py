@@ -16,6 +16,7 @@
     python -m evals.runner --only compose     # 只跑成稿
     python -m evals.runner --only rag --mode keyword
     python -m evals.runner --only judge       # 成稿 + 评审模型打分（不依赖 compose 报告）
+    python -m evals.runner --only ab          # 三个 skill 的 A/B 成对盲评 + 符号检验
     python -m evals.runner --json             # 输出机器可读
     python -m evals.runner --fail-under 0.7   # 任一项低于阈值退出码 1
 """
@@ -31,10 +32,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from evals import compose_eval, judge_eval, rag_eval
+from evals import compose_eval, judge_eval, rag_eval, skill_ab_eval
 
-CASES = ("compose", "rag", "judge")
-# 默认只跑 compose + rag：judge 会自己再成稿一遍（双倍生成成本），显式 --only judge 才跑
+CASES = ("compose", "rag", "judge", "ab")
+# 默认只跑 compose + rag：judge / ab 会自己再成稿一遍（双倍生成成本），显式 --only 才跑
 DEFAULT_SUITES = ("compose", "rag")
 
 
@@ -51,6 +52,8 @@ def list_cases(suite: str) -> list[dict[str, Any]]:
         return rag_eval.load_cases()
     if suite == "judge":
         return judge_eval.load_cases()
+    if suite == "ab":
+        return skill_ab_eval.load_cases()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -151,9 +154,36 @@ def _run_judge() -> dict[str, Any]:
     return {"suite": "judge", "status": "ran", "summary": summary, "rows": rows}
 
 
+def _run_ab() -> dict[str, Any]:
+    """跑三个 skill 的 A/B 成对盲评：每条同题各生成两版，盲评比胜负后做符号检验。"""
+    from api import deepseek
+
+    settings = deepseek.get_settings()
+    if not settings.configured:
+        return {"suite": "ab", "status": "skipped", "reason": "未配置模型（设置 CAMPUS_AI_PROVIDER=mock 可离线演示）"}
+    cases = skill_ab_eval.load_cases()
+    import checker
+
+    rules, _ = checker.load_rules()
+    rows: list[dict[str, Any]] = []
+    for case in cases:
+        print(f"→ ab/{case['id']} …", flush=True)
+        try:
+            rows.append(asyncio.run(skill_ab_eval.run_case(case, rules, settings)))
+        except Exception as exc:  # 单条失败不中断整轮
+            rows.append({
+                "id": case["id"], "skill": case["skill"], "label": case.get("label", ""),
+                "winner": None, "error": str(exc),
+            })
+    skill_ab_eval.print_table(rows)
+    summary = skill_ab_eval.summarize(rows)
+    return {"suite": "ab", "status": "ran", "summary": summary, "rows": rows}
+
+
 def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
               run_rag: Callable[..., dict] = _run_rag,
-              run_judge: Callable[..., dict] = _run_judge, mode: str = "keyword") -> dict[str, Any]:
+              run_judge: Callable[..., dict] = _run_judge,
+              run_ab: Callable[..., dict] = _run_ab, mode: str = "keyword") -> dict[str, Any]:
     """执行一个套件；函数可注入便于单测。"""
     if suite == "compose":
         return run_compose()
@@ -161,6 +191,8 @@ def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
         return run_rag(mode=mode)
     if suite == "judge":
         return run_judge()
+    if suite == "ab":
+        return run_ab()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -177,6 +209,15 @@ def build_report(results: list[dict[str, Any]]) -> dict[str, Any]:
         "ragHitAtK": next((r["summary"]["hit_at_k"] for r in ran if r["suite"] == "rag"), None),
         "judgePassRate": next(
             (r["summary"]["passRate"] for r in ran if r["suite"] == "judge"), None
+        ),
+        "abBWinRate": next(
+            (r["summary"]["bWinRate"] for r in ran if r["suite"] == "ab"), None
+        ),
+        "abPValue": next(
+            (r["summary"]["pValue"] for r in ran if r["suite"] == "ab"), None
+        ),
+        "abSignificant": next(
+            (r["summary"]["significant"] for r in ran if r["suite"] == "ab"), None
         ),
     }
     return {
@@ -204,6 +245,21 @@ def print_summary(report: dict[str, Any]) -> None:
                 f"- rag: hit@k={s.get('hit_at_k', 0):.1%} MRR={s.get('mrr', 0):.4f}"
                 f"（{s.get('hits')}/{s.get('cases')}，模式 {s.get('mode')}）"
             )
+        elif r["suite"] == "ab":
+            parts = [
+                f"- ab: B 胜 {s.get('bWins')} / A 胜 {s.get('aWins')} / 平 {s.get('ties')}"
+                f"（有效 {s.get('decided')} 对，B 胜率 {s.get('bWinRate', 0):.0%}）"
+                f"｜符号检验 p={s.get('pValue')} {'显著' if s.get('significant') else '不显著'}"
+            ]
+            for skill in skill_ab_eval.SKILLS:
+                t = (s.get("bySkill") or {}).get(skill) or {}
+                parts.append(
+                    f"    · {skill_ab_eval.SKILL_NAMES[skill]}：B {t.get('bWins')} / A {t.get('aWins')}"
+                    f" / 平 {t.get('ties')}，p={t.get('pValue')}"
+                )
+            if s.get("errors"):
+                parts.append(f"    · 执行失败 {s['errors']} 条")
+            print("\n".join(parts))
         else:
             dims = " ".join(
                 f"{judge_eval.DIMENSION_LABELS[d]} {s.get('meanScores', {}).get(d, 0):.2f}"

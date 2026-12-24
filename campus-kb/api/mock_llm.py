@@ -273,7 +273,12 @@ def reply(messages: list[dict[str, Any]], *, json_mode: bool = False,
         )
         return {"content": content, "tool_calls": []}
 
-    if "终审编辑" in system or "评审模型" in system:
+    if "成对盲评" in system:
+        content = json.dumps(
+            {"winner": "tie", "reason": "离线演示盲评（mock）：未调用真实评审模型，判为平局。"},
+            ensure_ascii=False,
+        )
+    elif "终审编辑" in system or "评审模型" in system:
         content = json.dumps(_make_judgment(), ensure_ascii=False)
     elif "只重写文章中的一节" in system:
         content = json.dumps(_make_section_rewrite(user), ensure_ascii=False)

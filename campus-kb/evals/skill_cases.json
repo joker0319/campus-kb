@@ -1,0 +1,404 @@
+{
+  "note": "三个 skill 的 A/B 成对盲评用例集。A=仅本校素材与口径（屏蔽对标写法参考与参考卡）；B=当前完整版（含事实与引用红线护栏）。策划 / 新闻稿 / 致辞各 10 条，共 30 对；按 72% 胜率约 23 对即可检出显著（p<0.05）。参数与 /api/skills/* 的入参一致。",
+  "cases": [
+    {
+      "id": "plan-kaixue",
+      "skill": "plan",
+      "label": "开学季内容策划",
+      "params": {
+        "node": "开学",
+        "period": "2026年8月下旬—9月初",
+        "platform": "wechat",
+        "count": 4,
+        "focus": "迎新服务与新生入学体验"
+      }
+    },
+    {
+      "id": "plan-biye",
+      "skill": "plan",
+      "label": "毕业季小红书策划",
+      "params": {
+        "node": "毕业",
+        "period": "2026年6月",
+        "platform": "xhs",
+        "count": 4,
+        "focus": "毕业季情感回忆与毕业生故事"
+      }
+    },
+    {
+      "id": "plan-zhaosheng",
+      "skill": "plan",
+      "label": "招生季内容策划",
+      "params": {
+        "node": "招生",
+        "period": "2026年6月—7月",
+        "platform": "wechat",
+        "count": 4,
+        "focus": "招生政策解读与报考指南"
+      }
+    },
+    {
+      "id": "plan-keyan",
+      "skill": "plan",
+      "label": "科研主题内容策划",
+      "params": {
+        "node": "科研",
+        "period": "2026年10月—11月",
+        "platform": "wechat",
+        "count": 4,
+        "focus": "学生科研机会与实验室开放"
+      }
+    },
+    {
+      "id": "plan-zhaopin",
+      "skill": "plan",
+      "label": "校园招聘会策划",
+      "params": {
+        "node": "活动",
+        "period": "2026年5月",
+        "platform": "wechat",
+        "count": 4,
+        "focus": "校园招聘会与就业服务"
+      }
+    },
+    {
+      "id": "plan-xiaoqing",
+      "skill": "plan",
+      "label": "校庆主题内容策划",
+      "params": {
+        "node": "校庆",
+        "period": "2026年4月",
+        "platform": "wechat",
+        "count": 4,
+        "focus": "办学成果与校园记忆"
+      }
+    },
+    {
+      "id": "news-kaixue",
+      "skill": "news",
+      "label": "开学典礼新闻稿",
+      "params": {
+        "who": "香港城市大学（东莞）",
+        "what": "举行2026年开学典礼，1301名新生开启大学生活",
+        "when": "2026年9月2日",
+        "where": "东莞松山湖展演中心大剧院",
+        "result": "183名本科生与1118名研究生正式入学",
+        "requirements": "写一篇公众号新闻稿，含现场细节与新生感受"
+      }
+    },
+    {
+      "id": "news-biye",
+      "skill": "news",
+      "label": "首届研究生毕业典礼新闻稿",
+      "params": {
+        "who": "香港城市大学（东莞）",
+        "what": "举行2026年首届研究生毕业典礼暨学位授予仪式",
+        "when": "2026年6月22日",
+        "where": "香港城市大学",
+        "result": "首届研究生毕业生顺利完成学业",
+        "background": "两校同一学术标准与培养体系",
+        "requirements": "公众号新闻稿，突出首届与两校协同"
+      }
+    },
+    {
+      "id": "news-donation",
+      "skill": "news",
+      "label": "千万元捐赠新闻稿",
+      "params": {
+        "who": "森拓建设集团有限公司·黎建波先生",
+        "what": "向香港城市大学（东莞）捐赠1000万元设立“未来智能中心”",
+        "when": "2026年10月30日",
+        "where": "香港城市大学（东莞）",
+        "result": "捐赠专项用于前沿智能领域科研创新与人才培养",
+        "requirements": "公众号新闻稿，点明捐赠用途与出席嘉宾"
+      }
+    },
+    {
+      "id": "news-lab",
+      "skill": "news",
+      "label": "共享实验室揭幕新闻稿",
+      "params": {
+        "who": "香港城市大学与香港城市大学（东莞）",
+        "what": "共享科研实验室揭幕",
+        "when": "2026年4月23日",
+        "where": "港城大（东莞）学术楼三座",
+        "result": "实体空间与科研资源实现跨境双向互通",
+        "requirements": "公众号新闻稿，说明平台意义与两校合作"
+      }
+    },
+    {
+      "id": "news-scholars",
+      "skill": "news",
+      "label": "41位学者入选榜单新闻稿",
+      "params": {
+        "who": "香港城市大学（东莞）",
+        "what": "41位学者入选“2026年全球前2%顶尖科学家”年度科学影响力排行榜",
+        "when": "2026年10月",
+        "result": "其中29位学者同时入选终身科学影响力排行榜，覆盖人工智能、材料科学、能源动力等学科",
+        "requirements": "公众号新闻稿，突出学科实力与榜单含金量"
+      }
+    },
+    {
+      "id": "news-jobfair",
+      "skill": "news",
+      "label": "校园招聘会新闻稿",
+      "params": {
+        "who": "香港城市大学（东莞）协办“百万英才汇南粤”2026年东莞市青年乐业节暨公共就业服务进校园活动",
+        "what": "举办校园招聘会，1300余个优岗直达校门",
+        "when": "2026年5月13日",
+        "where": "香港城市大学（东莞）",
+        "result": "约40家上市公司、国企、研究院及优质名企参会，吸引逾千人次到场",
+        "requirements": "公众号新闻稿，突出就业服务与岗位质量"
+      }
+    },
+    {
+      "id": "speech-kaixue",
+      "skill": "speech",
+      "label": "开学典礼致辞",
+      "params": {
+        "occasion": "2026级新生开学典礼",
+        "event": "2026年开学典礼",
+        "speaker": "校长",
+        "date": "2026年9月2日",
+        "place": "东莞松山湖展演中心大剧院",
+        "audience": "2026级全体新生、教师代表、家长代表",
+        "highlights": "欢迎1301名新生（183名本科生、1118名研究生）加入港城大（东莞）；学校坚持两校一质、教研合一，勉励新生求真务实、开拓视野",
+        "length": "1000字左右"
+      }
+    },
+    {
+      "id": "speech-biye",
+      "skill": "speech",
+      "label": "毕业典礼致辞",
+      "params": {
+        "occasion": "2026届毕业典礼",
+        "event": "2026年首届研究生毕业典礼暨学位授予仪式",
+        "speaker": "校长",
+        "date": "2026年6月22日",
+        "place": "香港城市大学",
+        "audience": "2026届研究生毕业生、教师及家长",
+        "highlights": "港城大（东莞）首届研究生毕业；两校同一学术标准与培养体系；寄语毕业生走向更广阔舞台",
+        "length": "900字左右"
+      }
+    },
+    {
+      "id": "speech-xiaoqing",
+      "skill": "speech",
+      "label": "校庆庆典致辞",
+      "params": {
+        "occasion": "校庆庆典",
+        "event": "香港城市大学（东莞）建校周年庆典",
+        "speaker": "校长",
+        "date": "2026年4月22日",
+        "place": "港城大（东莞）",
+        "audience": "校友、师生、香港城市大学及东莞市各界嘉宾",
+        "highlights": "回顾学校从奠基到办学的历程；感谢粤港两地与社会各界支持；展望建设国际一流大学",
+        "length": "1000字左右"
+      }
+    },
+    {
+      "id": "speech-qianyue",
+      "skill": "speech",
+      "label": "联合资助计划启动仪式致辞",
+      "params": {
+        "occasion": "签约仪式",
+        "event": "粤港高校“1+1+1”联合资助计划首批项目启动仪式",
+        "speaker": "校长",
+        "date": "2026年4月25日",
+        "place": "香港城市大学（东莞）",
+        "audience": "粤港两地高校代表、科研人员与师生代表",
+        "highlights": "粤港高校新一轮深度科技合作启动；联合资助计划首批项目落地，推动跨境科研协同与人才培养",
+        "length": "800字左右"
+      }
+    },
+    {
+      "id": "speech-jiemu",
+      "skill": "speech",
+      "label": "共享实验室揭幕致辞",
+      "params": {
+        "occasion": "实验室揭幕仪式",
+        "event": "港城大与港城大（东莞）共享科研实验室揭幕仪式",
+        "speaker": "执行校长",
+        "date": "2026年4月23日",
+        "place": "港城大（东莞）学术楼三座",
+        "audience": "两校校领导、科研人员与师生代表",
+        "highlights": "共享科研实验室启用；实体空间与科研资源跨境双向互通；深化两校教学与科研合作融合",
+        "length": "800字左右"
+      }
+    },
+    {
+      "id": "speech-juanzeng",
+      "skill": "speech",
+      "label": "捐赠仪式致辞",
+      "params": {
+        "occasion": "捐赠仪式",
+        "event": "森拓建设集团有限公司·黎建波先生捐赠仪式",
+        "speaker": "校长",
+        "date": "2026年10月30日",
+        "place": "香港城市大学（东莞）",
+        "audience": "捐赠方代表、学校领导、职能部门与师生代表",
+        "highlights": "捐赠1000万元专项设立“未来智能中心”；支持前沿智能领域科研创新与人才培养；感谢捐赠方支持",
+        "length": "800字左右"
+      }
+    },
+    {
+      "id": "plan-shengdan",
+      "skill": "plan",
+      "label": "圣诞/元旦小红书策划",
+      "params": {
+        "node": "圣诞",
+        "period": "2026年12月下旬",
+        "platform": "xhs",
+        "count": 4,
+        "focus": "节日氛围与校园跨年活动"
+      }
+    },
+    {
+      "id": "plan-shiyi",
+      "skill": "plan",
+      "label": "十一假期小红书策划",
+      "params": {
+        "node": "十一",
+        "period": "2026年10月初",
+        "platform": "xhs",
+        "count": 4,
+        "focus": "国庆假期校园开放与师生祝福"
+      }
+    },
+    {
+      "id": "plan-shetuan",
+      "skill": "plan",
+      "label": "社团招新小红书策划",
+      "params": {
+        "node": "活动",
+        "period": "2026年9月",
+        "platform": "xhs",
+        "count": 4,
+        "focus": "社团招新与校园文化生活"
+      }
+    },
+    {
+      "id": "plan-ai",
+      "skill": "plan",
+      "label": "人工智能科研成果策划",
+      "params": {
+        "node": "科研",
+        "period": "2026年11月",
+        "platform": "wechat",
+        "count": 4,
+        "focus": "人工智能与具身智能科研成果"
+      }
+    },
+    {
+      "id": "news-strategy",
+      "skill": "news",
+      "label": "秋季战略研讨会新闻稿",
+      "params": {
+        "who": "香港城市大学（东莞）",
+        "what": "召开2026年秋季战略研讨会",
+        "when": "2026年9月20日",
+        "where": "陈梓红报告厅",
+        "result": "系统梳理办学成效，科学谋划“十五五”及中长期发展路径，凝聚发展共识",
+        "requirements": "公众号新闻稿，突出会议主题、议题与共识"
+      }
+    },
+    {
+      "id": "news-ranking",
+      "skill": "news",
+      "label": "THE世界大学排名新闻稿",
+      "params": {
+        "who": "香港城市大学",
+        "what": "在2027年泰晤士高等教育（THE）世界大学排名中跃升至全球第70位",
+        "when": "2026年9月",
+        "result": "排名较去年再攀升3位，创历史新高；“产业”指标连续4年蝉联全球第1，“国际展望”居香港首位",
+        "requirements": "公众号新闻稿，突出排名跃升与指标亮点"
+      }
+    },
+    {
+      "id": "news-robot",
+      "skill": "news",
+      "label": "水下机器人战队获奖新闻稿",
+      "params": {
+        "who": "香港城市大学（东莞）水下机器人战队SealtyUR",
+        "what": "在首届全球具身智能应用创新挑战赛暨2026中国机器人大赛“水下机器人—水中作业项目（总决赛）”中荣获一等奖",
+        "when": "2026年10月16日至18日",
+        "where": "浙江杭州",
+        "result": "组队仅三个月，在全国高校及企事业单位参赛队伍中脱颖而出获全国一等奖",
+        "requirements": "公众号新闻稿，突出团队备赛故事与赛事含金量"
+      }
+    },
+    {
+      "id": "news-huawei",
+      "skill": "news",
+      "label": "华为校招专场新闻稿",
+      "params": {
+        "who": "华为",
+        "what": "举办2027届应届生岗位推介会香港城市大学（东莞）专场",
+        "when": "2026年9月23日",
+        "where": "香港城市大学（东莞）",
+        "result": "华为16个业务部门代表与我校300余名学子面对面交流，共话职业成长",
+        "requirements": "公众号新闻稿，突出校企合作与就业服务"
+      }
+    },
+    {
+      "id": "speech-zhaosheng",
+      "skill": "speech",
+      "label": "招生宣讲会致辞",
+      "params": {
+        "occasion": "2026年本科招生宣讲会",
+        "event": "2026年招生宣讲与咨询活动",
+        "speaker": "校长",
+        "date": "2026年6月28日",
+        "place": "香港城市大学（东莞）",
+        "audience": "2026届高考考生及家长",
+        "highlights": "介绍学校办学特色、专业设置与招生政策；与校长、教授面对面交流",
+        "length": "800字左右"
+      }
+    },
+    {
+      "id": "speech-zhanlue",
+      "skill": "speech",
+      "label": "战略研讨会致辞",
+      "params": {
+        "occasion": "战略研讨会",
+        "event": "香港城市大学（东莞）2026年秋季战略研讨会",
+        "speaker": "校长",
+        "date": "2026年9月20日",
+        "place": "陈梓红报告厅",
+        "audience": "学校领导班子、各院系与职能部门负责人、教师代表",
+        "highlights": "系统梳理办学成效；科学谋划“十五五”及中长期发展路径；为建设国际一流大学凝聚共识",
+        "length": "900字左右"
+      }
+    },
+    {
+      "id": "speech-jijinhui",
+      "skill": "speech",
+      "label": "教育基金会理事会致辞",
+      "params": {
+        "occasion": "教育基金会理事会会议",
+        "event": "香港城市大学（东莞）教育基金会第一届理事会第三次会议",
+        "speaker": "理事长",
+        "date": "2026年6月11日",
+        "place": "香港城市大学（东莞）",
+        "audience": "基金会理事、监事及捐赠方代表",
+        "highlights": "总结基金会年度工作；感谢社会各界捐赠支持；审议公益项目与资金使用",
+        "length": "800字左右"
+      }
+    },
+    {
+      "id": "speech-kaifangri",
+      "skill": "speech",
+      "label": "校园开放日启动仪式致辞",
+      "params": {
+        "occasion": "校园开放日启动仪式",
+        "event": "香港城市大学（东莞）2026年校园开放日",
+        "speaker": "执行校长",
+        "date": "2026年5月1日",
+        "place": "学术楼五座陈梓红报告厅",
+        "audience": "考生、家长及媒体代表",
+        "highlights": "欢迎考生与家长走进港城莞；校园参观、招生咨询与专业体验；展示办学特色与校园生活",
+        "length": "800字左右"
+      }
+    }
+  ]
+}
