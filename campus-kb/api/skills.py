@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+import checker
+
 from . import compose, deepseek, styles
 from .feedback import data_dir
 
@@ -83,8 +85,19 @@ def _excerpt(article: dict[str, Any], limit: int = 160) -> str:
     return " ".join(lines)[:limit]
 
 
+# 查询里去噪：单字虚词命中太泛（例如「无」能把全库都算命中），不参与对标打分
+_STOP_TERMS = frozenset({"的", "了", "和", "与", "及", "在", "是", "为", "等", "无"})
+
+
 def benchmark_refs(node: str = "", query: str = "", k: int = 4) -> list[dict[str, Any]]:
-    """按节点 + 关键词挑对标文章，供提示词当「写法参考」；只返回元数据与短摘录。"""
+    """按节点 + 关键词挑对标文章，供提示词当「写法参考」；只返回元数据与短摘录。
+
+    打分：标题命中权重 3，摘录命中权重 1（标题更代表文章主题）。
+    有标题命中时只看标题命中的文章；没有标题命中才退到摘录命中；
+    都没有时退回节点池按日期取新（节点本身仍是硬过滤）。
+    不够 k 不拿弱相关文章凑数——策划取「开学」节点时曾混进只靠摘录
+    里「开学」二字蹭上的骑行软稿。
+    """
     articles = load_benchmark()
     if not articles:
         return []
@@ -96,13 +109,24 @@ def benchmark_refs(node: str = "", query: str = "", k: int = 4) -> list[dict[str
     else:
         pool = list(articles)
 
-    terms = deepseek._terms(query) if query else []
+    terms = [t for t in (deepseek._terms(query) if query else []) if t not in _STOP_TERMS]
     scored: list[tuple[int, str, dict[str, Any], str]] = []
     for a in pool:
         excerpt = _excerpt(a)
-        hay = f"{a.get('title', '')}\n{excerpt}".lower()
-        score = sum(1 for t in terms if t in hay) + (2 if node else 0)
+        title_low = str(a.get("title") or "").lower()
+        excerpt_low = excerpt.lower()
+        title_hits = sum(1 for t in terms if t in title_low)
+        excerpt_hits = sum(1 for t in terms if t in excerpt_low)
+        score = 3 * title_hits + excerpt_hits
         scored.append((score, str(a.get("published") or ""), a, excerpt))
+
+    if terms:
+        title_matched = [row for row in scored if row[0] >= 3]  # 3*标题命中 + 摘录命中
+        excerpt_matched = [row for row in scored if row[0] > 0]
+        if title_matched:
+            scored = title_matched
+        elif excerpt_matched:
+            scored = excerpt_matched
 
     # 先按分数降序，分数相同按发布日期新的在前
     scored.sort(key=lambda x: x[1], reverse=True)
@@ -427,6 +451,24 @@ async def write_news(
 
 # ---------------------------------------------------------------- 3. 校长致辞
 
+
+def _review_markdown(markdown: str, rules: list[dict[str, Any]]) -> dict[str, Any]:
+    """对 Markdown 草稿跑发前规范检查（archive 模式，跳过投稿格式规则）。"""
+    findings = checker.run(markdown, rules or [], mode="archive")
+    counts: dict[str, int] = {"total": len(findings), "error": 0, "warn": 0, "info": 0}
+    for f in findings:
+        counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+    return {
+        "counts": counts,
+        "findings": [
+            {
+                "ruleId": f["rule_id"], "line": f["line"], "severity": f["severity"],
+                "message": f["message"], "suggestion": f.get("suggestion", ""),
+            }
+            for f in findings[:30]
+        ],
+    }
+
 SPEECH_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的讲稿撰稿人，为学校领导撰写活动致辞稿。
 
 规则：
@@ -509,10 +551,13 @@ async def write_speech(
     markdown = await _call_text(f"{SPEECH_SYSTEM}\n{style_block}\n", user_prompt, settings, client)
     title = f"在{event.strip() or occasion}上的致辞"
     draft = save_draft("speech", title, markdown)
+    review = _review_markdown(markdown, rules or [])
     return {
         "kind": "speech",
         "title": title,
         "markdown": markdown,
         "draftPath": draft,
         "references": _refs_meta(refs),
+        "sources": blocks,
+        "review": review,
     }

@@ -220,6 +220,59 @@ class TestBenchmarkRefs:
         refs = skills.benchmark_refs(query="开学典礼 新生")
         assert refs[0]["title"].startswith("2026 年开学典礼")
 
+    def test_标题命中优先且不拿零命中凑数(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "bench"
+        (root / "text" / "x").mkdir(parents=True)
+        items = [
+            # 标题命中，日期较早
+            {"title": "2026年开学典礼举行", "school": "S", "published": "2026-09-01",
+             "file": "text/x/a.txt", "nodes": ["开学"]},
+            # 只有摘录命中（导语带「开学」），日期最新
+            {"title": "双胞胎姐妹探索AI新世界", "school": "S", "published": "2026-10-01",
+             "file": "text/x/b.txt", "nodes": ["开学"]},
+            # 标题命中，日期居中
+            {"title": "开学第一课开讲", "school": "S", "published": "2026-09-05",
+             "file": "text/x/c.txt", "nodes": ["开学"]},
+            # 标题与摘录都不含关键词，只是节点标签命中
+            {"title": "校园体育设施全攻略", "school": "S", "published": "2026-11-01",
+             "file": "text/x/d.txt", "nodes": ["开学"]},
+        ]
+        (root / "text" / "x" / "a.txt").write_text("2026年开学典礼举行\n\n9月1日举行开学典礼。", encoding="utf-8")
+        (root / "text" / "x" / "b.txt").write_text("双胞胎姐妹探索AI新世界\n\n开学第一天，她们来到校园。", encoding="utf-8")
+        (root / "text" / "x" / "c.txt").write_text("开学第一课开讲\n\n校长讲授开学第一课。", encoding="utf-8")
+        (root / "text" / "x" / "d.txt").write_text("校园体育设施全攻略\n\n图书馆与运动场介绍。", encoding="utf-8")
+        (root / "sources.json").write_text(json.dumps({"articles": items}, ensure_ascii=False), encoding="utf-8")
+        monkeypatch.setattr(skills, "bench_dir", lambda: root)
+
+        refs = skills.benchmark_refs(node="开学", query="开学", k=4)
+        titles = [r["title"] for r in refs]
+        # 有标题命中时只保留标题命中的两篇（分数相同按日期新在前）
+        assert titles == ["开学第一课开讲", "2026年开学典礼举行"]
+        # 只靠摘录命中或零命中的都不再被拿来凑数，宁可少于 k
+        assert "双胞胎姐妹探索AI新世界" not in titles
+        assert "校园体育设施全攻略" not in titles
+
+    def test_无标题命中时退到摘录命中(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "bench"
+        (root / "text" / "x").mkdir(parents=True)
+        items = [
+            {"title": "双胞胎姐妹探索AI新世界", "school": "S", "published": "2026-10-01",
+             "file": "text/x/b.txt", "nodes": ["开学"]},
+            {"title": "校园体育设施全攻略", "school": "S", "published": "2026-11-01",
+             "file": "text/x/d.txt", "nodes": ["开学"]},
+        ]
+        (root / "text" / "x" / "b.txt").write_text("双胞胎姐妹探索AI新世界\n\n开学第一天，她们来到校园。", encoding="utf-8")
+        (root / "text" / "x" / "d.txt").write_text("校园体育设施全攻略\n\n图书馆与运动场介绍。", encoding="utf-8")
+        (root / "sources.json").write_text(json.dumps({"articles": items}, ensure_ascii=False), encoding="utf-8")
+        monkeypatch.setattr(skills, "bench_dir", lambda: root)
+
+        refs = skills.benchmark_refs(node="开学", query="开学", k=4)
+        assert [r["title"] for r in refs] == ["双胞胎姐妹探索AI新世界"]
+
 
 class TestDraft:
     def test_草稿落盘_同名不覆盖(self, bench: Path) -> None:
@@ -343,6 +396,9 @@ class TestWriteSpeech:
         assert "听众：2027级新生" in user
         assert "要提到的亮点：科研进展" in user
         assert "《2026 年开学典礼举行，新生开启新程》" in user
+        # 致辞也返回素材与发前检查，供评审模型与前端复用
+        assert out["sources"] and out["sources"][0]["ref"] == "A1"
+        assert out["review"]["counts"] == {"total": 0, "error": 0, "warn": 0, "info": 0}
         assert "学校近期举行校园活动" in user
         # 未给讲话人姓名时，系统提示明确禁止补具体姓名
         assert "不得在致辞中写具体姓名" in captured["system"]
