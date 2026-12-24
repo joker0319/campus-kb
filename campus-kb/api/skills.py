@@ -34,7 +34,8 @@ _FACT_GUARDRAIL = """
 - 人名、职务、日期、数字、比例、排名、项目名、课程名、奖项、活动名、流程与时限，只能来自【本校素材】或用户明确输入的那条信息；素材没有的不要补、不要猜、不要用常识或印象补全，宁可写泛化表述或删去。
 - 【对标写法参考】【节点选题卡】【标题范式卡】只借选题角度、结构层次与标题句式；其中的学校名、简称、项目名、课程名、数据、做法示例一律不得当作我校事实写进输出，也不得据此扩写具体细节。
 - 引用编号只能使用【本校素材】里真实出现的编号，不得自造 [A#]；成稿与策划中不得出现对标高校的校名、简称、人名或其数据。
-- 篇幅不够时宁可少写一节，不要用空话或编造的事实凑字数。"""
+- 篇幅不够时宁可少写一节，不要用空话或编造的事实凑字数。
+- 输出是给读者看的成品，不得出现内部资料名称或编号（如「对标写法参考」「对标」「范式卡」「选题卡」「参考卡」「范式10」「第2条」「素材库」「口径约束」等），也不得提写作规则；借鉴了什么结构用自然语言直接写出来。"""
 
 
 # ---------------------------------------------------------------- 存储路径
@@ -316,6 +317,25 @@ def _plan_card_block(node: str) -> str:
 
 # ---------------------------------------------------------------- 模型调用
 
+_INTERNAL_TERMS: tuple[tuple[str, str], ...] = (
+    ("对标写法参考", "往期同节点推文"),
+    ("节点选题卡", "选题参考"),
+    ("标题范式卡", "标题写法"),
+    ("参考卡", "参考"),
+)
+_NUMBERED_REF_RE = re.compile(r"对标写法参考(?:中的?)?(?:第)?\s*\d+\s*条?")
+_CARD_NUMBER_RE = re.compile(r"[（(]\s*(?:范式|选题卡?|参考卡)\s*\d+\s*[）)]")
+
+
+def _clean_internal_terms(markdown: str) -> str:
+    """兜底清掉模型偶发写进成品的内部资料名与卡片编号（提示词已禁止，这里保证不漏）。"""
+    text = _NUMBERED_REF_RE.sub("往期同节点推文", markdown)
+    text = _CARD_NUMBER_RE.sub("", text)
+    for old, new in _INTERNAL_TERMS:
+        text = text.replace(old, new)
+    return text
+
+
 async def _call_text(
     system_prompt: str,
     user_prompt: str,
@@ -335,7 +355,7 @@ PLAN_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的内容策
 根据用户给的节点、档期与平台，结合【本校素材】与【对标写法参考】，输出可直接执行的选题清单。
 
 规则：
-1. 每条选题写清：建议标题、发布时机、切入角度、内容要点、写法参考；只写策划，不写正文、不写大纲。
+1. 每条选题写清：建议标题、发布时机、切入角度、内容要点、借鉴要点；只写策划，不写正文、不写大纲。借鉴要点用自己的话概括句式/结构思路，不写资料名称、卡片名或条目编号。
 2. 本校的人名、职务、数字、成果、活动只能来自【本校素材】或【口径约束】；素材没覆盖的用泛化表述，不得编造具体人名、日期、数字、奖项。
 3. 【对标写法参考】与【节点选题卡】【标题范式卡】只借切入角度、结构与标题句式：不得照抄原句，不得在输出里出现对标高校的校名（含「深/广/浦」简称）、人名或其数据；卡片里的数字是样本统计，不是我校数据。
 4. 选题角度优先从【节点选题卡】的「已写角度 / 可延伸选题」里挑，起标题对照【标题范式卡】的节点槽位与避坑自检；各条选题的角度要拉开差异（活动报道 / 人物故事 / 数据盘点 / 互动征集 / 科普解读等），不要换个标题重复同一角度。
@@ -346,7 +366,7 @@ PLAN_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的内容策
 - 发布时机：...
 - 切入角度：...
 - 内容要点：...
-- 写法参考：...
+- 借鉴要点：...
 （编号连续，共 N 条，N 按用户要求）
 """ + _FACT_GUARDRAIL
 
@@ -390,7 +410,7 @@ async def plan_content(
         + f"{ref_block}\n"
         f"请按模板输出 {count} 条选题，直接输出 Markdown。"
     )
-    markdown = await _call_text(PLAN_SYSTEM, user_prompt, settings, client)
+    markdown = _clean_internal_terms(await _call_text(PLAN_SYSTEM, user_prompt, settings, client))
     title = f"内容策划｜{node}｜{label}"
     draft = save_draft("plan", title, markdown)
     return {
@@ -465,7 +485,8 @@ async def write_news(
         style="news", platform=platform, extra_instructions=extra,
     )
     title = str((data.get("article") or {}).get("title") or "").strip() or what[:24]
-    draft = save_draft("news", title, str(data.get("markdown") or ""))
+    data["markdown"] = _clean_internal_terms(str(data.get("markdown") or ""))
+    draft = save_draft("news", title, data["markdown"])
     return {
         **data,
         "kind": "news",
@@ -574,7 +595,9 @@ async def write_speech(
         + (f"{ref_block}\n" if ref_block else "")
         + "请直接输出致辞正文（Markdown），不要解释。"
     )
-    markdown = await _call_text(f"{SPEECH_SYSTEM}\n{style_block}\n", user_prompt, settings, client)
+    markdown = _clean_internal_terms(
+        await _call_text(f"{SPEECH_SYSTEM}\n{style_block}\n", user_prompt, settings, client)
+    )
     title = f"在{event.strip() or occasion}上的致辞"
     draft = save_draft("speech", title, markdown)
     review = _review_markdown(markdown, rules or [])

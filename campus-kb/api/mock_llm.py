@@ -244,7 +244,7 @@ def _make_plan(user: str) -> str:
             f"- 发布时机：{period if period != '未指定' else '节点前后'}",
             f"- 切入角度：{angle}",
             f"- 内容要点：{point}",
-            f"- 写法参考：{ref}",
+            f"- 借鉴要点：{ref}",
             "",
         ]
     lines += ["---", "说明：本内容由离线演示模型（mock）生成，仅用于验证流程。"]

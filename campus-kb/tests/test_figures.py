@@ -125,6 +125,44 @@ class TestRanking:
         assert rows[0]["sectionHeading"] == "水下机器人"
 
 
+class TestRelevanceGate:
+    """图注匹配要越过泛词噪音：只沾「新生/校园」这类全库通用词不算命中。"""
+
+    def test_generic_terms_only_not_strong(self) -> None:
+        item = {"caption": "家长与新生在校园同行", "title": "新生报到现场", "kind": "scene"}
+        idf = {"新生": 1.1, "家长": 2.1, "校园": 1.1, "同行": 2.1, "报到": 2.1, "现场": 1.5}
+        score, exact = figures._score(
+            "学校持续深化两校合作，新生迎来新学期，校园再添蓬勃活力。",
+            "粤港携手共育创新人才",
+            item,
+            idf,
+        )
+        assert exact is False
+        assert score < figures.MIN_SCORE
+
+    def test_distinctive_caption_match_strong(self) -> None:
+        item = {"caption": "家长与新生在校园同行", "title": "新生报到现场", "kind": "scene"}
+        idf = {"新生": 1.1, "家长": 2.1, "校园": 1.1, "同行": 2.1}
+        score, exact = figures._score(
+            "开学首日，家长与新生在校园同行，志愿者的指引让报到更顺畅。",
+            "新生报到",
+            item,
+            idf,
+        )
+        assert exact is True
+        assert score >= figures.MIN_SCORE
+
+    def test_default_one_figure_per_section(self, fake_index: Path) -> None:
+        rows = figures.recommend([
+            _section("水下机器人", "水下机器人正在水池中测试"),
+            _section("水下机器人", "水下机器人正在水池中测试"),
+        ])
+        assert rows
+        for index in {r["sectionIndex"] for r in rows}:
+            assert len([r for r in rows if r["sectionIndex"] == index]) == 1
+        assert len({r["id"] for r in rows}) == len(rows)
+
+
 class TestResolve:
     def test_resolve_known_and_unknown(self, fake_index: Path) -> None:
         assert figures.resolve("f0001") is not None

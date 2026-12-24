@@ -76,7 +76,8 @@ _JSON_BLOCK: dict[str, str] = {
   ],
   "imageSuggestions": [{"after": "小标题或段落序号", "description": "建议配图内容"}]
 }
-文风：标题抓人但不夸张，导语短，正文分小标题，段落简洁完整。""",
+文风：标题抓人但不夸张（标题里校名首次出现写全称），导语只写一句（60 字内）概括核心事实，正文分小标题、段落简洁完整。
+导语与正文首段不得重复：首段直接补充现场细节、背景或引语，不要复述导语里的同一句；imageSuggestions 只给 2–3 条、每条对应一个具体小节。""",
     "xhs": """【输出结构】小红书笔记
 {
   "title": "标题，20 字以内，可用 1 个 emoji",
@@ -560,7 +561,17 @@ def _lead_is_redundant(lead: str, article: dict) -> bool:
     if not first:
         return False
     a, b = lead.strip(), first
-    return a == b or a in b or b in a
+    if a == b or a in b or b in a:
+        return True
+    # 近义复述也算重复：去掉标点后按 2-gram 计算覆盖率，首段大半在重复导语时不再单独输出导语
+    def _grams(text: str) -> set[str]:
+        clean = re.sub(r"[\s，。；：、！？—…“”‘’\"'（）()《》·\-]+", "", text)
+        return {clean[i : i + 2] for i in range(len(clean) - 1)}
+
+    ga, gb = _grams(a), _grams(b)
+    if not ga or not gb:
+        return False
+    return len(ga & gb) / min(len(ga), len(gb)) >= 0.55
 
 
 def article_to_markdown(article: dict) -> str:

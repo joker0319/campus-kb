@@ -227,6 +227,26 @@ class TestFactGuardrail:
         assert "【事实与引用红线" in seen["extra"]
         assert "引用编号只能使用" in seen["extra"]
 
+    def test_内部术语不进成品(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["system"] = system_prompt
+            return (
+                "# 内容策划｜圣诞｜公众号\n"
+                "- 借鉴要点：借「标题范式卡」中的句式（范式10），对标写法参考第2条\n"
+                "- 借鉴要点：参考卡里的互动征集写法\n"
+            )
+
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        out = asyncio.run(skills.plan_content("圣诞", count=1))
+        assert "不得出现内部资料名称" in captured["system"]
+        assert "- 借鉴要点：" in captured["system"]
+        md = out["markdown"]
+        for banned in ("范式卡", "对标写法参考", "范式10", "参考卡", "第2条"):
+            assert banned not in md
+        assert "往期同节点推文" in md and "标题写法" in md
+
 
 class TestBenchmarkRefs:
     def test_无对标库时返回空(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

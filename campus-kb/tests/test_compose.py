@@ -135,6 +135,39 @@ class TestParseArticle:
         assert para["cites"] == []
 
 
+class TestLeadDedup:
+    """导语与首段近义重复时不再单独输出导语，避免同一句话连出现两遍。"""
+
+    def test_near_duplicate_lead_dropped(self) -> None:
+        lead = "2026年9月2日，香港城市大学（东莞）2026年开学典礼在松山湖举行，1301名新生入学。"
+        article = {
+            "title": "开学典礼",
+            "lead": lead,
+            "sections": [{
+                "heading": "新程开启",
+                "paragraphs": [{
+                    "text": "2026年9月2日，香港城市大学（东莞）2026年开学典礼在松山湖举行，1301名新生正式入学。",
+                    "cites": ["A1"],
+                }],
+            }],
+        }
+        md = compose.article_to_markdown(article)
+        assert lead not in md
+        assert "1301名新生正式入学" in md
+
+    def test_distinct_lead_kept(self) -> None:
+        article = {
+            "title": "开学典礼",
+            "lead": "1301名新生开启求学新程。",
+            "sections": [{
+                "heading": "现场",
+                "paragraphs": [{"text": "9月2日，开学典礼在松山湖展演中心大剧院举行。", "cites": ["A1"]}],
+            }],
+        }
+        md = compose.article_to_markdown(article)
+        assert "1301名新生开启求学新程" in md
+
+
 class TestCheckCitations:
     def test_grounded_when_all_paragraphs_cited(self) -> None:
         blocks = [{"ref": "A1", "file": "x.txt", "line": 1, "text": "", "kind": "archive"}]
