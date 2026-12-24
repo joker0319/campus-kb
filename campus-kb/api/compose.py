@@ -615,33 +615,18 @@ async def _call_model_json(
     client: httpx.AsyncClient | None,
 ) -> dict:
     """一次 JSON 模式成稿调用；失败统一转 DeepSeekUnavailable。"""
-    url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=120)
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    message = await deepseek.chat(
+        cfg, messages, temperature=0.3, json_mode=True, timeout=120,
+        client=client, error_label="文章生成调用失败",
+    )
     try:
-        response = await http.post(
-            url,
-            headers={"Authorization": f"Bearer {cfg.deepseek_api_key}", "Content-Type": "application/json"},
-            json={
-                "model": cfg.deepseek_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.3,
-                "stream": False,
-                "response_format": {"type": "json_object"},
-            },
-        )
-        response.raise_for_status()
-        data = response.json()
-        content = data["choices"][0]["message"].get("content") or ""
-        return parse_article(content)
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        return parse_article(message.get("content") or "")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise deepseek.DeepSeekUnavailable(f"文章生成调用失败：{exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()
 
 
 def attach_figures(article: dict) -> list[dict]:
@@ -677,55 +662,22 @@ async def _stream_model_raw(
     user_prompt: str,
     client: httpx.AsyncClient | None,
 ) -> AsyncIterator[str]:
-    """流式调用，按 DeepSeek 的 SSE 逐段吐原始文本（JSON 片段）。
+    """流式调用，逐段吐原始文本（JSON 片段）。
 
     保留 JSON 模式：结构化输出的可靠性比"好看的流"重要，前端另做增量解析。
+    底层 SSE 解析与 provider 选择在 deepseek.stream_chat。
     """
-    url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=180)
-    try:
-        async with http.stream(
-            "POST",
-            url,
-            headers={
-                "Authorization": f"Bearer {cfg.deepseek_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": cfg.deepseek_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.3,
-                "stream": True,
-                "response_format": {"type": "json_object"},
-            },
-        ) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    chunk = json.loads(payload)
-                except ValueError:
-                    # 心跳/注释行，跳过即可，不中断整篇
-                    continue
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                text = (choices[0].get("delta") or {}).get("content")
-                if text:
-                    yield text
-    except httpx.HTTPError as exc:
-        raise deepseek.DeepSeekUnavailable(f"文章生成调用失败：{exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    async for delta in deepseek.stream_chat(
+        cfg, messages, temperature=0.3, json_mode=True, timeout=180,
+        client=client, error_label="文章生成调用失败",
+    ):
+        text = delta.get("content")
+        if text:
+            yield text
 
 
 # 纯数字 + 「字」：最容易漏的写法是「…推文52字」「52字」这种直接缀在句尾的形式。
@@ -966,7 +918,7 @@ def _assemble(
         "review": review,
         "style": styles.style_meta(ctx["spec"], style),
         "figures": figs,
-        "model": ctx["cfg"].deepseek_model,
+        "model": ctx["cfg"].model,
     }
 
 
@@ -976,32 +928,16 @@ async def _call_model_text(
     user_prompt: str,
     client: httpx.AsyncClient | None = None,
 ) -> str:
-    """一次纯文本调用（非 JSON），用于账号文风画像这类短总结；失败统一转 DeepSeekUnavailable。"""
-    url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=120)
-    try:
-        response = await http.post(
-            url,
-            headers={"Authorization": f"Bearer {cfg.deepseek_api_key}", "Content-Type": "application/json"},
-            json={
-                "model": cfg.deepseek_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.3,
-                "stream": False,
-            },
-        )
-        response.raise_for_status()
-        data = response.json()
-        return (data["choices"][0]["message"].get("content") or "").strip()
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-        raise deepseek.DeepSeekUnavailable(f"文风总结调用失败：{exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()
+    """一次纯文本调用（非 JSON）：账号文风画像、内容策划等 Markdown 文本；失败统一转 DeepSeekUnavailable。"""
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    message = await deepseek.chat(
+        cfg, messages, temperature=0.3, timeout=120,
+        client=client, error_label="文风总结调用失败",
+    )
+    return (message.get("content") or "").strip()
 
 
 async def compose_article(
@@ -1138,7 +1074,7 @@ async def revise_article(
         "review": review,
         "style": styles.style_meta(spec, style),
         "figures": figs,
-        "model": cfg.deepseek_model,
+        "model": cfg.model,
     }
 
 
@@ -1294,7 +1230,7 @@ async def revise_section(
         "review": review,
         "style": styles.style_meta(spec, style),
         "figures": figs,
-        "model": cfg.deepseek_model,
+        "model": cfg.model,
     }
 
 
@@ -1412,26 +1348,16 @@ async def plan_outline(
 ) -> dict:
     """调模型生成大纲（一次 JSON 调用）；返回 {title, lead, sections:[{heading,points,src}]}。"""
     system_prompt, user_prompt = plan_prompts(ctx, topic)
-    url = f"{ctx['cfg'].deepseek_base_url.rstrip('/')}/chat/completions"
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=120)
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
     try:
-        response = await http.post(
-            url,
-            headers={"Authorization": f"Bearer {ctx['cfg'].deepseek_api_key}", "Content-Type": "application/json"},
-            json={
-                "model": ctx["cfg"].deepseek_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.3,
-                "stream": False,
-                "response_format": {"type": "json_object"},
-            },
+        message = await deepseek.chat(
+            ctx["cfg"], messages, temperature=0.3, json_mode=True, timeout=120,
+            client=client, error_label="大纲生成失败",
         )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"].get("content") or ""
+        content = message.get("content") or ""
         data = json.loads(_strip_code_fence(content))
         if not isinstance(data, dict):
             raise ValueError("大纲不是 JSON 对象")
@@ -1444,18 +1370,17 @@ async def plan_outline(
             "sections": [
                 {
                     "heading": str(s.get("heading") or ""),
-                    "points": [str(p) for p in (s.get("points") or []) if str(p).strip()],
+                    "points": [str(pp) for pp in (s.get("points") or []) if str(pp).strip()],
                     "src": [str(s2) for s2 in (s.get("src") or [])],
                 }
                 for s in sections
                 if isinstance(s, dict)
             ],
         }
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except deepseek.DeepSeekUnavailable:
+        raise
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise deepseek.DeepSeekUnavailable(f"大纲生成失败：{exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()
 
 
 def normalize_outline(data: Any) -> dict:
@@ -1561,27 +1486,16 @@ async def revise_outline(
         f"【修改要求】{instruction}\n\n"
         f"{build_context(ctx.get('blocks') or [], ctx.get('rule_items') or [])}"
     )
-    url = f"{ctx['cfg'].deepseek_base_url.rstrip('/')}/chat/completions"
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=120)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
-        response = await http.post(
-            url,
-            headers={"Authorization": f"Bearer {ctx['cfg'].deepseek_api_key}", "Content-Type": "application/json"},
-            json={
-                "model": ctx["cfg"].deepseek_model,
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": 0.3,
-                "stream": False,
-                "response_format": {"type": "json_object"},
-            },
+        message = await deepseek.chat(
+            ctx["cfg"], messages, temperature=0.3, json_mode=True, timeout=120,
+            client=client, error_label="大纲修改失败",
         )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"].get("content") or ""
+        content = message.get("content") or ""
         data = json.loads(_strip_code_fence(content))
         return normalize_outline(data)
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except deepseek.DeepSeekUnavailable:
+        raise
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise deepseek.DeepSeekUnavailable(f"大纲修改失败：{exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()

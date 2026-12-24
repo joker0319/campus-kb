@@ -1011,31 +1011,15 @@ async def run_agent(
     execute = make_executor(rules, settings=cfg, session_id=session_id)
     messages = _build_messages(question, history)
 
-    url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
     steps: list[dict[str, Any]] = []
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=90)
 
     try:
         for _step in range(MAX_STEPS):
-            response = await http.post(
-                url,
-                headers={
-                    "Authorization": f"Bearer {cfg.deepseek_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": cfg.deepseek_model,
-                    "messages": messages,
-                    "tools": TOOLS,
-                    "tool_choice": "auto",
-                    "temperature": 0.1,
-                    "stream": False,
-                },
+            # 模型调用统一走 deepseek.chat：provider 选择、mock、错误包装都在那一层
+            message = await deepseek.chat(
+                cfg, messages, temperature=0.1, tools=TOOLS, tool_choice="auto",
+                timeout=90, client=client, error_label="DeepSeek Agent 调用失败",
             )
-            response.raise_for_status()
-            data = response.json()
-            message = data["choices"][0]["message"]
             tool_calls = message.get("tool_calls") or []
 
             if not tool_calls:
@@ -1043,7 +1027,7 @@ async def run_agent(
                 return {
                     "answer": answer,
                     "steps": steps,
-                    "model": cfg.deepseek_model,
+                    "model": cfg.model,
                     "usedTools": [s["tool"] for s in steps],
                 }
 
@@ -1073,15 +1057,14 @@ async def run_agent(
         return {
             "answer": "已查询知识库，但问题较复杂，工具调用达到上限。请缩小问题范围后重试，或直接查看下方工具返回的结果。",
             "steps": steps,
-            "model": cfg.deepseek_model,
+            "model": cfg.model,
             "usedTools": [s["tool"] for s in steps],
             "truncated": True,
         }
-    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except deepseek.DeepSeekUnavailable:
+        raise
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise deepseek.DeepSeekUnavailable(f"DeepSeek Agent 调用失败：{exc}") from exc
-    finally:
-        if owns_client:
-            await http.aclose()
 
 
 def _accumulate_tool_calls(buf: dict[int, dict[str, Any]], parts: list[dict]) -> None:
@@ -1129,53 +1112,25 @@ async def run_agent_stream(
 
     execute = make_executor(rules, settings=cfg, session_id=session_id)
     messages = _build_messages(question, history)
-    url = f"{cfg.deepseek_base_url.rstrip('/')}/chat/completions"
     steps: list[dict[str, Any]] = []
-    owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=90)
 
     try:
-        yield {"type": "meta", "model": cfg.deepseek_model}
+        yield {"type": "meta", "model": cfg.model}
         for _step in range(MAX_STEPS):
             answer_parts: list[str] = []
             calls: dict[int, dict[str, Any]] = {}
             try:
-                async with http.stream(
-                    "POST",
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {cfg.deepseek_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": cfg.deepseek_model,
-                        "messages": messages,
-                        "tools": TOOLS,
-                        "tool_choice": "auto",
-                        "temperature": 0.1,
-                        "stream": True,
-                    },
-                ) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        payload = line[5:].strip()
-                        if not payload or payload == "[DONE]":
-                            continue
-                        try:
-                            chunk = json.loads(payload)
-                        except ValueError:
-                            continue  # 心跳/注释行
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        delta = choices[0].get("delta") or {}
-                        text = delta.get("content")
-                        if text:
-                            answer_parts.append(text)
-                            yield {"type": "delta", "text": text}
-                        _accumulate_tool_calls(calls, delta.get("tool_calls") or [])
+                async for delta in deepseek.stream_chat(
+                    cfg, messages, temperature=0.1, tools=TOOLS, tool_choice="auto",
+                    timeout=90, client=client, error_label="DeepSeek Agent 调用失败",
+                ):
+                    text = delta.get("content")
+                    if text:
+                        answer_parts.append(text)
+                        yield {"type": "delta", "text": text}
+                    _accumulate_tool_calls(calls, delta.get("tool_calls") or [])
+            except deepseek.DeepSeekUnavailable:
+                raise
             except httpx.HTTPError as exc:
                 raise deepseek.DeepSeekUnavailable(f"DeepSeek Agent 调用失败：{exc}") from exc
 
@@ -1186,7 +1141,7 @@ async def run_agent_stream(
                     "result": {
                         "answer": "".join(answer_parts).strip(),
                         "steps": steps,
-                        "model": cfg.deepseek_model,
+                        "model": cfg.model,
                         "usedTools": [s["tool"] for s in steps],
                     },
                 }
@@ -1223,11 +1178,10 @@ async def run_agent_stream(
             "result": {
                 "answer": "已查询知识库，但问题较复杂，工具调用达到上限。请缩小问题范围后重试，或直接查看下方工具返回的结果。",
                 "steps": steps,
-                "model": cfg.deepseek_model,
+                "model": cfg.model,
                 "usedTools": [s["tool"] for s in steps],
                 "truncated": True,
             },
         }
-    finally:
-        if owns_client:
-            await http.aclose()
+    except deepseek.DeepSeekUnavailable:
+        raise

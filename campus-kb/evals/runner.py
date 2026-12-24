@@ -1,20 +1,21 @@
-"""评测总入口：一条命令跑完成稿 / 检索两类评测，输出汇总与报告。
+"""评测总入口：一条命令跑完成稿 / 检索 / 评审三类评测，输出汇总与报告。
 
-平台化第三步：把散落的两个评测脚本（compose_eval / rag_eval）收进统一 runner。
+平台化第三步：把散落的评测脚本（compose_eval / rag_eval / judge_eval）收进统一 runner。
 
 设计取舍：
-- 只做「编排 + 汇总 + 落报告」，评测逻辑仍由 compose_eval / rag_eval 负责，
+- 只做「编排 + 汇总 + 落报告」，评测逻辑仍由 compose_eval / rag_eval / judge_eval 负责，
   避免把两套判定规则复制一份漂移。
-- 检索评测在没有语料时（CI 干净检出）自动跳过；成稿评测在未配置 DEEPSEEK_API_KEY
-  时跳过（与 compose_eval 原有行为一致）。
+- 检索评测在没有语料时（CI 干净检出）自动跳过；成稿/评审评测在模型未配置时跳过
+  （未设密钥且 provider 不是 mock；与 compose_eval 原有行为一致）。
 - 报告写到 data/eval-reports/<时间戳>.json，便于和历史对比；gitignore 已忽略 data/。
 - evaluate_* 接受传进来的行结果，便于单测不调真实模型/语料。
 
 用法：
     cd campus-kb
-    python -m evals.runner                    # 跑所有可跑的
+    python -m evals.runner                    # 跑 compose + rag（judge 需显式 --only judge）
     python -m evals.runner --only compose     # 只跑成稿
     python -m evals.runner --only rag --mode keyword
+    python -m evals.runner --only judge       # 成稿 + 评审模型打分（不依赖 compose 报告）
     python -m evals.runner --json             # 输出机器可读
     python -m evals.runner --fail-under 0.7   # 任一项低于阈值退出码 1
 """
@@ -30,9 +31,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from evals import compose_eval, rag_eval
+from evals import compose_eval, judge_eval, rag_eval
 
-CASES = ("compose", "rag")
+CASES = ("compose", "rag", "judge")
+# 默认只跑 compose + rag：judge 会自己再成稿一遍（双倍生成成本），显式 --only judge 才跑
+DEFAULT_SUITES = ("compose", "rag")
 
 
 def reports_dir() -> Path:
@@ -46,6 +49,8 @@ def list_cases(suite: str) -> list[dict[str, Any]]:
         return compose_eval.load_cases()
     if suite == "rag":
         return rag_eval.load_cases()
+    if suite == "judge":
+        return judge_eval.load_cases()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -119,13 +124,43 @@ def _run_rag(mode: str = "keyword", k: int = 5) -> dict[str, Any]:
     return {"suite": "rag", "status": "ran", "summary": summarize_rag(report), "rows": report.get("rows", [])}
 
 
+def _run_judge() -> dict[str, Any]:
+    """跑成稿 + 评审：每条用例成稿一次，再由评审模型按维度打分；缺模型配置时跳过。"""
+    from api import deepseek
+
+    settings = deepseek.get_settings()
+    if not settings.configured:
+        return {"suite": "judge", "status": "skipped", "reason": "未配置模型（设置 CAMPUS_AI_PROVIDER=mock 可离线演示）"}
+    cases = judge_eval.load_cases()
+    import checker
+
+    rules, _ = checker.load_rules()
+    rows: list[dict[str, Any]] = []
+    for case in cases:
+        print(f"→ judge/{case['id']} …", flush=True)
+        try:
+            rows.append(asyncio.run(judge_eval.run_case(case, rules, settings)))
+        except Exception as exc:  # 单条失败不中断整轮
+            rows.append({
+                "id": case["id"], "category": case.get("category", ""),
+                "platform": case["platform"], "judgment": None,
+                "passed": False, "error": str(exc),
+            })
+    judge_eval.print_table(rows)
+    summary = judge_eval.summarize(rows)
+    return {"suite": "judge", "status": "ran", "summary": summary, "rows": rows}
+
+
 def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
-              run_rag: Callable[..., dict] = _run_rag, mode: str = "keyword") -> dict[str, Any]:
+              run_rag: Callable[..., dict] = _run_rag,
+              run_judge: Callable[..., dict] = _run_judge, mode: str = "keyword") -> dict[str, Any]:
     """执行一个套件；函数可注入便于单测。"""
     if suite == "compose":
         return run_compose()
     if suite == "rag":
         return run_rag(mode=mode)
+    if suite == "judge":
+        return run_judge()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -140,6 +175,9 @@ def build_report(results: list[dict[str, Any]]) -> dict[str, Any]:
             (r["summary"]["passRate"] for r in ran if r["suite"] == "compose"), None
         ),
         "ragHitAtK": next((r["summary"]["hit_at_k"] for r in ran if r["suite"] == "rag"), None),
+        "judgePassRate": next(
+            (r["summary"]["passRate"] for r in ran if r["suite"] == "judge"), None
+        ),
     }
     return {
         "at": datetime.now(timezone.utc).isoformat(),
@@ -161,10 +199,20 @@ def print_summary(report: dict[str, Any]) -> None:
                 f"（{s.get('passRate', 0):.0%}）"
                 + (f"｜失败项 {s['failReasons']}" if s.get("failReasons") else "")
             )
-        else:
+        elif r["suite"] == "rag":
             print(
                 f"- rag: hit@k={s.get('hit_at_k', 0):.1%} MRR={s.get('mrr', 0):.4f}"
                 f"（{s.get('hits')}/{s.get('cases')}，模式 {s.get('mode')}）"
+            )
+        else:
+            dims = " ".join(
+                f"{judge_eval.DIMENSION_LABELS[d]} {s.get('meanScores', {}).get(d, 0):.2f}"
+                for d in judge_eval.DIMENSIONS
+            )
+            print(
+                f"- judge: 通过 {s.get('passed')}/{s.get('cases')}"
+                f"（{s.get('passRate', 0):.0%}）均分 {s.get('meanOverall', 0):.2f}｜{dims}"
+                + (f"｜标签 {s['failureTags']}" if s.get("failureTags") else "")
             )
 
 
@@ -185,11 +233,13 @@ def below_threshold(report: dict[str, Any], fail_under: float | None) -> bool:
         return True
     if o.get("ragHitAtK") is not None and o["ragHitAtK"] < fail_under:
         return True
+    if o.get("judgePassRate") is not None and o["judgePassRate"] < fail_under:
+        return True
     return False
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="评测总入口（compose + rag）")
+    parser = argparse.ArgumentParser(description="评测总入口（compose + rag + judge）")
     parser.add_argument("--only", choices=CASES, help="只跑某一套件")
     parser.add_argument("--mode", default="keyword", choices=["hybrid", "keyword", "semantic"])
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
@@ -197,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-report", action="store_true", help="不写报告文件")
     args = parser.parse_args(argv)
 
-    suites = [args.only] if args.only else list(CASES)
+    suites = [args.only] if args.only else list(DEFAULT_SUITES)
     results: list[dict[str, Any]] = []
     for suite in suites:
         print(f"\n### {suite} ###", flush=True)
