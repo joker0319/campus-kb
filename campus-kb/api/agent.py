@@ -981,10 +981,22 @@ def _parse_args(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _build_messages(question: str, history: list[dict] | None) -> list[dict[str, Any]]:
-    """流式与非流式共用同一段上下文拼装，避免两条路径的对话历史漂移。"""
-    messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-    for turn in (history or [])[-6:]:
+RECENT_TURNS = 6  # 最近保留原文的轮数；更早的轮次由 memory 压成 brief 带入
+
+
+def _build_messages(
+    question: str, history: list[dict] | None, brief: str = ""
+) -> list[dict[str, Any]]:
+    """流式与非流式共用同一段上下文拼装，避免两条路径的对话历史漂移。
+
+    上下文 = 系统提示（含受限摘要 brief）+ 最近 RECENT_TURNS 轮原文 + 本轮提问；
+    旧轮次不整段进 prompt，只以摘要形式保留。
+    """
+    system = SYSTEM_PROMPT
+    if brief and brief.strip():
+        system = f"{SYSTEM_PROMPT}\n\n【早前对话摘要】\n{brief.strip()}"
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for turn in (history or [])[-RECENT_TURNS * 2 :]:
         role = turn.get("role")
         if role in ("user", "assistant") and isinstance(turn.get("content"), str):
             messages.append({"role": role, "content": turn["content"]})
@@ -999,6 +1011,7 @@ async def run_agent(
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
     session_id: str | None = None,
+    brief: str = "",
 ) -> dict:
     """执行 Agent 循环：模型选工具 → 本地执行 → 回灌 → 最终回答。
 
@@ -1009,7 +1022,7 @@ async def run_agent(
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
     execute = make_executor(rules, settings=cfg, session_id=session_id)
-    messages = _build_messages(question, history)
+    messages = _build_messages(question, history, brief)
 
     steps: list[dict[str, Any]] = []
 
@@ -1097,6 +1110,7 @@ async def run_agent_stream(
     settings: deepseek.Settings | None = None,
     client: httpx.AsyncClient | None = None,
     session_id: str | None = None,
+    brief: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """Agent 循环的流式版本，产出 SSE 事件字典。
 
@@ -1111,7 +1125,7 @@ async def run_agent_stream(
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
 
     execute = make_executor(rules, settings=cfg, session_id=session_id)
-    messages = _build_messages(question, history)
+    messages = _build_messages(question, history, brief)
     steps: list[dict[str, Any]] = []
 
     try:

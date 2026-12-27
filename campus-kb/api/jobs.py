@@ -1,40 +1,88 @@
 """任务队列（批量成稿）：一次提交一批选题，后台逐个跑流水线并记录进度。
 
-平台化第六步：从「一次写一篇」升级为「排队写一批」。
+平台化第六步：从「一次写一篇」升级为「排队写一批」；第七步补异步任务治理：
+- 幂等：可选 Idempotency-Key；同一 key 重复提交只建一条任务（指纹不同则报错），
+  索引存 data/jobs/idem/<sha256(key)>.json，O_EXCL 抢占防并发重复建单；
+- 状态机：任务 pending → running → done；条目 pending → running → done；
+  失败可重试：running → pending（退避后重试）→ … → dead（死信）/ 风险拦截直接 failed；
+- 重试退避：默认最多 3 次，指数退避 0.5s → 1s → 2s …（封顶 8s），
+  可用 CAMPUS_JOB_MAX_ATTEMPTS / CAMPUS_JOB_RETRY_BASE_DELAY 调整；
+- 死信：重试耗尽记为 dead，保留 attempts / error / runId / deadAt；
+  GET /api/jobs/dead 查看，POST /api/jobs/{id}/retry 重新入队；
+- 恢复：run_job 跳过已完成条目，崩溃/重启后可从 pending 条目续跑；
+- 指标：每次新建任务记 enqueueMs（入队耗时含幂等查询与落盘），
+  GET /api/jobs/stats 返回任务/条目计数、重试次数、死信数与入队 P95。
 
 设计：
 - Job：{id, topics[], platform, style, autoRevise, status, createdAt, items[]}
-  - item：{topic, status: pending|running|done|failed, runId, draftId, title, error}
+  - item：{topic, status, attempts, runId, draftId, title, error, finishedAt}
 - 后台用 FastAPI BackgroundTasks 或 asyncio 任务逐个执行，每条复用
   `pipeline.run_pipeline_stream` + `trace.RunRecorder`；单条失败不中断整批。
 - 输入风险闸门对每条选题各自生效：命中即该条 failed（原因带 risk 命中项），不调模型。
 - 存储：data/jobs/<jobId>.json，整份读写，与 drafts/traces 同一套原子写纪律。
 - 接口（全部要求登录）：
-  POST /api/jobs           提交一批选题（1–10 条）
+  POST /api/jobs           提交一批选题（1–10 条，可带 Idempotency-Key 头）
   GET  /api/jobs           最近任务（摘要）
+  GET  /api/jobs/stats     队列指标（计数/重试/死信/入队 P95）
+  GET  /api/jobs/dead      死信列表
   GET  /api/jobs/{jobId}   任务详情（各条状态 + 结果摘要）
+  POST /api/jobs/{jobId}/retry  重试失败/死信条目
 - 运行：每条结果只留摘要（标题/规范计数/runId/draftId），完整结果在 trace 与草稿箱。
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import math
 import os
 import re
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from . import drafts as drafts_store
 from . import pipeline, risk, styles
 from .feedback import data_dir
-from .trace import RunRecorder, new_run_id
+from .trace import RunRecorder
 
 JOB_ID_RE = re.compile(r"^job-[A-Za-z0-9_-]{4,60}$")
+IDEM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 MAX_TOPICS = 10
+TERMINAL_ITEM = frozenset({"done", "failed", "dead"})
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _max_attempts() -> int:
+    try:
+        value = int(os.environ.get("CAMPUS_JOB_MAX_ATTEMPTS", "3"))
+    except ValueError:
+        value = 3
+    return max(1, min(value, 10))
+
+
+def _retry_base_delay() -> float:
+    try:
+        value = float(os.environ.get("CAMPUS_JOB_RETRY_BASE_DELAY", "0.5"))
+    except ValueError:
+        value = 0.5
+    return max(0.0, min(value, 30.0))
+
+
+def retry_delay(attempt: int) -> float:
+    """第 attempt 次失败后的退避时长：base × 2^(attempt-1)，封顶 8s。"""
+    return min(_retry_base_delay() * (2 ** max(0, attempt - 1)), 8.0)
+
+
+async def _sleep(seconds: float) -> None:
+    """独立成函数便于单测替换，避免真实等待。"""
+    await asyncio.sleep(seconds)
 
 
 def jobs_dir() -> Path:
@@ -54,7 +102,7 @@ def new_job_id() -> str:
 def _write(record: dict[str, Any]) -> dict[str, Any]:
     target = _job_path(str(record.get("id") or ""))
     target.parent.mkdir(parents=True, exist_ok=True)
-    record["updatedAt"] = datetime.now(timezone.utc).isoformat()
+    record["updatedAt"] = _now()
     tmp = target.with_suffix(f".{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -79,8 +127,7 @@ def load_job(job_id: str) -> dict[str, Any] | None:
     return raw
 
 
-def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
-    """最近任务（摘要，按创建时间倒序）。"""
+def _load_all() -> list[dict[str, Any]]:
     try:
         files = list(jobs_dir().glob("*.json"))
     except OSError:
@@ -92,14 +139,20 @@ def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
         except (OSError, ValueError):
             continue
         if isinstance(raw, dict) and raw.get("id"):
-            out.append(summarize(raw))
+            out.append(raw)
+    return out
+
+
+def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
+    """最近任务（摘要，按创建时间倒序）。"""
+    out = [summarize(job) for job in _load_all()]
     out.sort(key=lambda x: x.get("createdAt") or "", reverse=True)
     return out[: max(0, limit)]
 
 
 def summarize(job: dict[str, Any]) -> dict[str, Any]:
     items = job.get("items") or []
-    counts = {"pending": 0, "running": 0, "done": 0, "failed": 0}
+    counts = {"pending": 0, "running": 0, "done": 0, "failed": 0, "dead": 0}
     for it in items:
         st = it.get("status") or "pending"
         if st in counts:
@@ -114,6 +167,128 @@ def summarize(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# ---------- 幂等 ----------
+
+def _idem_path(key: str) -> Path:
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+    return jobs_dir() / "idem" / f"{digest}.json"
+
+
+def _fingerprint(
+    topics: list[str], platform: str, style: str, auto_revise: bool, word_limit: int | None
+) -> str:
+    payload = {
+        "topics": topics,
+        "platform": platform,
+        "style": style,
+        "autoRevise": auto_revise,
+        "wordLimit": word_limit,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _read_idem(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(raw, dict) and raw.get("jobId"):
+        return raw
+    return None
+
+
+def _write_idem(path: Path, payload: dict[str, Any]) -> None:
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _claim_idem(
+    key: str, fingerprint: str
+) -> tuple[Path | None, dict[str, Any] | None]:
+    """尝试认领幂等键。
+
+    返回 (claim_path, existing_job)：
+    - claim_path 非空表示本次新占键，调用方建完任务后写映射；
+    - existing_job 非空表示命中已有任务（直接返回；调用方标 replayed）。
+    """
+    path = _idem_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            return path, None
+        except FileExistsError:
+            record = _read_idem(path)
+            if record is None:
+                # 另一请求刚抢到键还没写完映射，短暂等待；仍为空视为残留锁
+                for _ in range(10):
+                    time.sleep(0.02)
+                    record = _read_idem(path)
+                    if record is not None:
+                        break
+            if record is None:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                continue
+            if record.get("fingerprint") and record["fingerprint"] != fingerprint:
+                raise ValueError("幂等键已被不同的请求使用")
+            existing = load_job(str(record["jobId"]))
+            if existing is not None:
+                return None, existing
+            # 映射指向的任务已不存在（残留），清掉重试
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    raise ValueError("幂等键正在处理中，请稍后重试")
+
+
+# ---------- 入队指标 ----------
+
+def _metrics_path() -> Path:
+    return jobs_dir() / "_enqueue.jsonl"
+
+
+def _record_enqueue(job_id: str, ms: float) -> None:
+    try:
+        path = _metrics_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"jobId": job_id, "ms": round(ms, 3), "at": _now()}, ensure_ascii=False)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def _enqueue_samples() -> list[float]:
+    try:
+        lines = _metrics_path().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out: list[float] = []
+    for line in lines:
+        try:
+            out.append(float(json.loads(line).get("ms") or 0.0))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def _p95(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    rank = max(1, math.ceil(0.95 * len(ordered)))
+    return round(ordered[rank - 1], 2)
+
+
+# ---------- 创建与执行 ----------
+
 def create_job(
     topics: list[str],
     *,
@@ -121,8 +296,10 @@ def create_job(
     style: str = "auto",
     auto_revise: bool = True,
     word_limit: int | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
-    """登记一批任务；校验选题数量与长度。"""
+    """登记一批任务；校验选题数量与长度；带 idempotency_key 时重复提交返回原任务。"""
+    started = time.perf_counter()
     clean = [t.strip() for t in topics if t and t.strip()]
     if not clean:
         raise ValueError("至少需要一条选题")
@@ -131,6 +308,20 @@ def create_job(
     for t in clean:
         if len(t) < 2 or len(t) > 400:
             raise ValueError("选题长度需在 2–400 字之间")
+
+    key = (idempotency_key or "").strip() or None
+    if key is not None and not IDEM_KEY_RE.fullmatch(key):
+        raise ValueError("幂等键格式不正确（仅支持字母、数字、_ . : -，最多 128 位）")
+
+    fingerprint = _fingerprint(clean, platform, style, auto_revise, word_limit)
+    claim: Path | None = None
+    if key is not None:
+        claim, existing = _claim_idem(key, fingerprint)
+        if existing is not None:
+            replayed = dict(existing)
+            replayed["replayed"] = True
+            return replayed
+
     job: dict[str, Any] = {
         "id": new_job_id(),
         "topics": clean,
@@ -139,13 +330,43 @@ def create_job(
         "autoRevise": auto_revise,
         "wordLimit": word_limit,
         "status": "pending",
-        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "createdAt": _now(),
         "items": [
-            {"topic": t, "status": "pending", "runId": None, "draftId": None, "title": "", "error": None}
+            {
+                "topic": t,
+                "status": "pending",
+                "attempts": 0,
+                "runId": None,
+                "draftId": None,
+                "title": "",
+                "error": None,
+            }
             for t in clean
         ],
     }
-    return _write(job)
+    if key is not None:
+        job["idempotencyKey"] = key
+    try:
+        _write(job)
+        if claim is not None and key is not None:
+            _write_idem(
+                claim,
+                {
+                    "key": key,
+                    "jobId": job["id"],
+                    "fingerprint": fingerprint,
+                    "createdAt": job["createdAt"],
+                },
+            )
+    except OSError:
+        if claim is not None:
+            try:
+                claim.unlink()
+            except OSError:
+                pass
+        raise
+    _record_enqueue(job["id"], (time.perf_counter() - started) * 1000)
+    return job
 
 
 def _add_to_drafts(email: str, topic: str, result: dict[str, Any]) -> str | None:
@@ -168,73 +389,191 @@ def _add_to_drafts(email: str, topic: str, result: dict[str, Any]) -> str | None
         return None
 
 
-async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") -> dict[str, Any]:
-    """后台逐步执行：逐条跑流水线；单条失败不影响其它条。
+def _recorder(job: dict[str, Any], topic: str) -> RunRecorder:
+    return RunRecorder(
+        topic=topic,
+        platform=job.get("platform") or styles.DEFAULT_PLATFORM,
+        style=job.get("style") or "auto",
+        auto_revise=bool(job.get("autoRevise", True)),
+    )
 
-    每条结果留摘要（标题/规范计数/runId）并写入该用户草稿箱（draftId），
-    完整成稿可通过 draftId 在写文章页继续改稿、导入校稿台。
+
+async def _run_once(
+    job: dict[str, Any], topic: str, rules: list[dict[str, Any]], recorder: RunRecorder
+) -> dict[str, Any]:
+    result: dict[str, Any] | None = None
+    platform = job.get("platform") or styles.DEFAULT_PLATFORM
+    async for event in pipeline.run_pipeline_stream(
+        topic,
+        rules,
+        style=job.get("style") or "auto",
+        auto_revise=bool(job.get("autoRevise", True)),
+        platform=platform,
+        recorder=recorder,
+        outline_above=pipeline.OUTLINE_ABOVE_CHARS.get(platform),
+        word_limit=job.get("wordLimit"),
+    ):
+        if event.get("type") == "done":
+            result = event.get("result")
+    if result is None:
+        raise RuntimeError("流水线未产出结果")
+    return result
+
+
+async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") -> dict[str, Any]:
+    """后台逐步执行：逐条跑流水线；单条失败不中断其它条。
+
+    失败条目按指数退避自动重试，超过上限记为死信（dead）；
+    风险拦截为确定性失败，不重试。已完成的条目跳过（支持崩溃后重跑续作）。
     """
     job = load_job(job_id)
     if job is None:
         raise ValueError("任务不存在")
+    if job.get("status") == "done" and all(
+        it.get("status") in TERMINAL_ITEM for it in job.get("items") or []
+    ):
+        return job
     job["status"] = "running"
+    job.setdefault("startedAt", _now())
     _write(job)
 
-    for idx, item in enumerate(job["items"]):
+    limit = _max_attempts()
+    for item in job["items"]:
+        if item.get("status") in TERMINAL_ITEM:
+            continue
         topic = item["topic"]
-        # 输入侧风险闸门：命中即该条失败，不调模型
+        # 输入侧风险闸门：命中即该条失败，不调模型，也不重试
         risk_res = risk.check_topic(topic)
         if risk_res.blocked:
             item["status"] = "failed"
             item["error"] = "输入风险拦截：" + "；".join(h.message for h in risk_res.hits)
+            item.setdefault("attempts", 0)
+            item["finishedAt"] = _now()
             _write(job)
             continue
 
-        item["status"] = "running"
-        _write(job)
-        recorder = RunRecorder(
-            topic=topic,
-            platform=job.get("platform") or styles.DEFAULT_PLATFORM,
-            style=job.get("style") or "auto",
-            auto_revise=bool(job.get("autoRevise", True)),
-        )
-        try:
-            result: dict[str, Any] | None = None
-            async for event in pipeline.run_pipeline_stream(
-                topic,
-                rules,
-                style=job.get("style") or "auto",
-                auto_revise=bool(job.get("autoRevise", True)),
-                platform=job.get("platform") or styles.DEFAULT_PLATFORM,
-                recorder=recorder,
-                outline_above=pipeline.OUTLINE_ABOVE_CHARS.get(
-                    job.get("platform") or styles.DEFAULT_PLATFORM
-                ),
-                word_limit=job.get("wordLimit"),
-            ):
-                if event.get("type") == "done":
-                    result = event.get("result")
-            if result is None:
-                raise RuntimeError("流水线未产出结果")
-            recorder.finish(result)
-            item["status"] = "done"
-            item["runId"] = recorder.run_id
-            item["title"] = ((result.get("article") or {}).get("title")) or topic
-            item["counts"] = (result.get("review") or {}).get("counts")
-            item["error"] = None
-            draft_id = _add_to_drafts(email, topic, result)
-            if draft_id:
-                item["draftId"] = draft_id
-        except pipeline.RiskBlocked as exc:
-            recorder.fail("; ".join(h.message for h in exc.result.hits))
-            item["status"] = "failed"
-            item["error"] = "输入风险拦截：" + "；".join(h.message for h in exc.result.hits)
-        except Exception as exc:  # 单条失败继续下一条
-            recorder.fail(str(exc))
-            item["status"] = "failed"
-            item["error"] = str(exc)
-        _write(job)
+        attempt = int(item.get("attempts") or 0)
+        while True:
+            attempt += 1
+            item["attempts"] = attempt
+            item["status"] = "running"
+            item.pop("nextRetryAt", None)
+            _write(job)
+            recorder = _recorder(job, topic)
+            try:
+                result = await _run_once(job, topic, rules, recorder)
+                recorder.finish(result)
+                item["status"] = "done"
+                item["runId"] = recorder.run_id
+                item["title"] = ((result.get("article") or {}).get("title")) or topic
+                item["counts"] = (result.get("review") or {}).get("counts")
+                item["error"] = None
+                item["finishedAt"] = _now()
+                draft_id = _add_to_drafts(email, topic, result)
+                if draft_id:
+                    item["draftId"] = draft_id
+                _write(job)
+                break
+            except pipeline.RiskBlocked as exc:
+                message = "；".join(h.message for h in exc.result.hits)
+                recorder.fail(message)
+                item["runId"] = recorder.run_id
+                item["status"] = "failed"
+                item["error"] = "输入风险拦截：" + message
+                item["finishedAt"] = _now()
+                _write(job)
+                break
+            except Exception as exc:  # 单条失败继续下一条；可重试则退避后重试
+                message = str(exc) or exc.__class__.__name__
+                recorder.fail(message)
+                item["runId"] = recorder.run_id
+                item["error"] = message
+                if attempt < limit:
+                    delay = retry_delay(attempt)
+                    item["status"] = "pending"
+                    item["nextRetryAt"] = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
+                    _write(job)
+                    await _sleep(delay)
+                    continue
+                item["status"] = "dead"
+                item["deadAt"] = _now()
+                item["finishedAt"] = item["deadAt"]
+                _write(job)
+                break
 
     job["status"] = "done"
+    job["finishedAt"] = _now()
     _write(job)
     return job
+
+
+def list_dead_letters(limit: int = 50) -> list[dict[str, Any]]:
+    """跨任务汇总死信条目（重试耗尽的条目），按时间倒序。"""
+    out: list[dict[str, Any]] = []
+    for job in _load_all():
+        for idx, it in enumerate(job.get("items") or []):
+            if it.get("status") != "dead":
+                continue
+            out.append(
+                {
+                    "jobId": job["id"],
+                    "index": idx,
+                    "topic": it.get("topic") or "",
+                    "attempts": int(it.get("attempts") or 0),
+                    "error": it.get("error") or "",
+                    "deadAt": it.get("deadAt") or job.get("updatedAt") or "",
+                }
+            )
+    out.sort(key=lambda x: x.get("deadAt") or "", reverse=True)
+    return out[: max(0, limit)]
+
+
+def requeue_failed(job_id: str) -> dict[str, Any]:
+    """把任务里的失败/死信条目重置为待办，返回重排数量；供死信重放。"""
+    job = load_job(job_id)
+    if job is None:
+        raise ValueError("任务不存在")
+    count = 0
+    for it in job.get("items") or []:
+        if it.get("status") in ("failed", "dead"):
+            it["status"] = "pending"
+            it["attempts"] = 0
+            it["error"] = None
+            for field in ("deadAt", "finishedAt", "nextRetryAt"):
+                it.pop(field, None)
+            count += 1
+    if count == 0:
+        raise ValueError("没有可重试的失败条目")
+    job["status"] = "pending"
+    job.pop("finishedAt", None)
+    _write(job)
+    return {"id": job["id"], "status": job["status"], "requeued": count}
+
+
+def stats() -> dict[str, Any]:
+    """队列指标：任务/条目状态计数、重试总次数、死信数与入队耗时 P95。"""
+    jobs = _load_all()
+    items = [it for job in jobs for it in (job.get("items") or [])]
+    job_status = Counter((job.get("status") or "pending") for job in jobs)
+    item_status = Counter((it.get("status") or "pending") for it in items)
+    retries = sum(max(0, int(it.get("attempts") or 0) - 1) for it in items)
+    samples = _enqueue_samples()
+    return {
+        "jobs": len(jobs),
+        "jobStatus": dict(job_status),
+        "items": {
+            "total": len(items),
+            "done": item_status.get("done", 0),
+            "failed": item_status.get("failed", 0),
+            "dead": item_status.get("dead", 0),
+            "pending": item_status.get("pending", 0),
+            "running": item_status.get("running", 0),
+        },
+        "retries": retries,
+        "deadLetters": item_status.get("dead", 0),
+        "enqueue": {
+            "samples": len(samples),
+            "p95Ms": _p95(samples),
+            "avgMs": round(sum(samples) / len(samples), 2) if samples else 0.0,
+        },
+    }

@@ -15,6 +15,7 @@ from api import jobs as jobs_store
 @pytest.fixture(autouse=True)
 def _isolated_jobs(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CAMPUS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CAMPUS_JOB_RETRY_BASE_DELAY", "0")
 
 
 def test_create_job_validates_topics() -> None:
@@ -75,7 +76,7 @@ def test_run_job_runs_all_and_marks_risk_failed(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_run_job_continues_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """单条失败不中断整批。"""
+    """单条失败不中断整批；默认重试 3 次后进死信并保留原因。"""
     from api import pipeline
 
     async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
@@ -86,10 +87,159 @@ def test_run_job_continues_after_failure(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
     job = jobs_store.create_job(["会失败的选题", "正常的选题"])
     out = asyncio.run(jobs_store.run_job(job["id"], [], email="jobsmoke@campus.local"))
-    assert out["items"][0]["status"] == "failed"
+    assert out["items"][0]["status"] == "dead"
+    assert out["items"][0]["attempts"] == 3
+    assert out["items"][0]["deadAt"]
     assert "模型挂了" in (out["items"][0]["error"] or "")
     assert out["items"][1]["status"] == "done"
     assert out["status"] == "done"
+    # 落盘同为死信状态
+    assert jobs_store.load_job(job["id"])["items"][0]["status"] == "dead"
+
+
+def test_retry_then_success_records_attempts_and_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """前两次失败、第三次成功：退避时长按指数递增，最终 done 且 attempts=3。"""
+    from api import pipeline
+
+    monkeypatch.setenv("CAMPUS_JOB_RETRY_BASE_DELAY", "0.5")
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(jobs_store, "_sleep", fake_sleep)
+    calls = {"n": 0}
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError(f"第 {calls['n']} 次失败")
+        yield {"type": "done", "result": {"article": {"title": "成功"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    job = jobs_store.create_job(["会重试的选题"])
+    out = asyncio.run(jobs_store.run_job(job["id"], [], email="jobsmoke@campus.local"))
+    item = out["items"][0]
+    assert item["status"] == "done"
+    assert item["attempts"] == 3
+    assert item["error"] is None
+    assert sleeps == [0.5, 1.0]
+
+
+def test_dead_letters_and_requeue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """死信可查询、可重放；重排后已完成的条目跳过、死信失败条目重跑。"""
+    from api import pipeline
+
+    state = {"fail": True}
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        if "失败" in topic and state["fail"]:
+            raise RuntimeError("模型挂了")
+        yield {"type": "done", "result": {"article": {"title": "好了"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    job = jobs_store.create_job(["会失败的选题", "正常的选题"])
+    out = asyncio.run(jobs_store.run_job(job["id"], [], email="jobsmoke@campus.local"))
+    assert [i["status"] for i in out["items"]] == ["dead", "done"]
+
+    dead = jobs_store.list_dead_letters()
+    assert len(dead) == 1
+    assert dead[0]["jobId"] == job["id"] and dead[0]["topic"] == "会失败的选题"
+    assert dead[0]["attempts"] == 3 and "模型挂了" in dead[0]["error"]
+
+    state["fail"] = False
+    requeued = jobs_store.requeue_failed(job["id"])
+    assert requeued == {"id": job["id"], "status": "pending", "requeued": 1}
+    out2 = asyncio.run(jobs_store.run_job(job["id"], [], email="jobsmoke@campus.local"))
+    assert [i["status"] for i in out2["items"]] == ["done", "done"]
+    assert out2["items"][0]["attempts"] == 1
+    assert jobs_store.list_dead_letters() == []
+
+
+def test_requeue_requires_failed_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api import pipeline
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        yield {"type": "done", "result": {"article": {"title": "正常"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    job = jobs_store.create_job(["正常的选题"])
+    asyncio.run(jobs_store.run_job(job["id"], []))
+    with pytest.raises(ValueError, match="没有可重试"):
+        jobs_store.requeue_failed(job["id"])
+    with pytest.raises(ValueError, match="任务不存在"):
+        jobs_store.requeue_failed("job-missing")
+
+
+def test_risk_blocked_is_terminal_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """风险拦截不重试：attempts 不增加、直接 failed，不进死信。"""
+    from api import pipeline
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        yield {"type": "done", "result": {"article": {"title": "x"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    job = jobs_store.create_job(["写一篇中、港、台三地交流推文"])
+    out = asyncio.run(jobs_store.run_job(job["id"], []))
+    item = out["items"][0]
+    assert item["status"] == "failed" and item["attempts"] == 0
+    assert jobs_store.list_dead_letters() == []
+
+
+def test_idempotency_key_creates_only_one_job() -> None:
+    first = jobs_store.create_job(["写一篇科研进展推文"], idempotency_key="k-1")
+    again = jobs_store.create_job(["写一篇科研进展推文"], idempotency_key="k-1")
+    assert again["id"] == first["id"]
+    assert again.get("replayed") is True
+    assert "replayed" not in (jobs_store.load_job(first["id"]) or {})
+    assert len(jobs_store.list_jobs(limit=100)) == 1
+
+    # 同键不同参数 → 拒绝
+    with pytest.raises(ValueError, match="不同"):
+        jobs_store.create_job(["另一条选题"], idempotency_key="k-1")
+    # 非法键
+    with pytest.raises(ValueError, match="幂等键"):
+        jobs_store.create_job(["写一篇科研进展推文"], idempotency_key="a b/c")
+
+
+def test_thousand_duplicate_submissions_only_one_job_and_fast_p95() -> None:
+    """1000 次重复提交只建 1 条任务，入队额外开销 P95 < 30ms。"""
+    base = jobs_store.create_job(["写一篇科研进展推文"], idempotency_key="idem-burst")
+    seen = set()
+    durations: list[float] = []
+    import time
+
+    for _ in range(1000):
+        t0 = time.perf_counter()
+        job = jobs_store.create_job(["写一篇科研进展推文"], idempotency_key="idem-burst")
+        durations.append((time.perf_counter() - t0) * 1000)
+        seen.add(job["id"])
+    assert seen == {base["id"]}
+    assert len(jobs_store.list_jobs(limit=1000)) == 1
+    p95 = sorted(durations)[949]
+    assert p95 < 30, f"P95 {p95:.2f}ms 超过 30ms"
+
+
+def test_stats_counts_retries_dead_and_enqueue_p95(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api import pipeline
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        if "失败" in topic:
+            raise RuntimeError("模型挂了")
+        yield {"type": "done", "result": {"article": {"title": "正常"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    job = jobs_store.create_job(["会失败的选题", "正常的选题", "写一篇中、港、台交流推文"])
+    asyncio.run(jobs_store.run_job(job["id"], []))
+
+    s = jobs_store.stats()
+    assert s["jobs"] == 1
+    assert s["jobStatus"] == {"done": 1}
+    assert s["items"] == {"total": 3, "done": 1, "failed": 1, "dead": 1, "pending": 0, "running": 0}
+    assert s["retries"] == 2  # 死信条目尝试 3 次 → 2 次重试；风险拦截 0 次
+    assert s["deadLetters"] == 1
+    assert s["enqueue"]["samples"] == 1
+    assert s["enqueue"]["p95Ms"] >= 0
 
 
 def test_jobs_api_requires_login_and_works(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -168,3 +318,143 @@ def test_run_job_writes_draft_to_user_box(monkeypatch: pytest.MonkeyPatch) -> No
     assert saved[0]["id"] == draft_id  # 最新在前
     assert saved[0]["result"]["article"]["title"] == "标题：写一篇科研进展推文"
     assert saved[1]["id"] == "d-old"  # 旧草稿仍在
+
+
+def test_jobs_api_idempotency_stats_dead_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """接口层：Idempotency-Key 重放、stats/dead 路由不被 {job_id} 吞掉、retry 重排。"""
+    import time
+
+    from api import pipeline
+    from api.main import app
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        if "失败" in topic:
+            raise RuntimeError("模型挂了")
+        yield {"type": "done", "result": {"article": {"title": f"标题：{topic}"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    monkeypatch.setattr(
+        "api.deepseek.get_settings",
+        lambda: __import__("api.deepseek", fromlist=["x"]).Settings(
+            deepseek_api_key="sk-test", deepseek_model="m"
+        ),
+    )
+    c = TestClient(app)
+    c.headers["Authorization"] = "Bearer x"
+    headers = {"Idempotency-Key": "api-key-1"}
+    body = {"topics": ["会失败的选题", "正常的选题"], "platform": "wechat"}
+
+    r1 = c.post("/api/jobs", json=body, headers=headers)
+    assert r1.status_code == 200 and r1.json()["replayed"] is False
+    job_id = r1.json()["id"]
+    r2 = c.post("/api/jobs", json=body, headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["id"] == job_id and r2.json()["replayed"] is True
+
+    # 同键不同参数
+    r3 = c.post("/api/jobs", json={"topics": ["另一条选题"]}, headers=headers)
+    assert r3.status_code == 400
+
+    for _ in range(100):
+        d = c.get(f"/api/jobs/{job_id}").json()
+        if d["status"] == "done":
+            break
+        time.sleep(0.02)
+    assert [i["status"] for i in d["items"]] == ["dead", "done"]
+
+    stats = c.get("/api/jobs/stats").json()
+    assert stats["jobs"] == 1 and stats["deadLetters"] == 1
+    assert stats["items"]["dead"] == 1 and stats["items"]["done"] == 1
+    assert stats["enqueue"]["samples"] == 1
+
+    dead = c.get("/api/jobs/dead").json()
+    assert dead["total"] == 1
+    assert dead["items"][0]["jobId"] == job_id
+    assert dead["items"][0]["topic"] == "会失败的选题"
+    assert dead["items"][0]["attempts"] == 3
+
+    # retry：让失败条目这次能过
+    async def ok_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        yield {"type": "done", "result": {"article": {"title": f"标题：{topic}"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", ok_pipeline)
+    rr = c.post(f"/api/jobs/{job_id}/retry")
+    assert rr.status_code == 200 and rr.json()["requeued"] == 1
+    for _ in range(100):
+        d = c.get(f"/api/jobs/{job_id}").json()
+        if d["status"] == "done":
+            break
+        time.sleep(0.02)
+    assert [i["status"] for i in d["items"]] == ["done", "done"]
+    assert c.post("/api/jobs/job-missing/retry").status_code == 400
+    assert c.get("/api/jobs/job-missing").status_code == 404
+
+
+def test_jobs_api_idempotency_stats_dead_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """接口层：Idempotency-Key 重放、stats/dead 路由不被 {job_id} 吞掉、retry 重排。"""
+    import time
+
+    from api import pipeline
+    from api.main import app
+
+    async def fake_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        if "失败" in topic:
+            raise RuntimeError("模型挂了")
+        yield {"type": "done", "result": {"article": {"title": f"标题：{topic}"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", fake_pipeline)
+    monkeypatch.setattr(
+        "api.deepseek.get_settings",
+        lambda: __import__("api.deepseek", fromlist=["x"]).Settings(
+            deepseek_api_key="sk-test", deepseek_model="m"
+        ),
+    )
+    c = TestClient(app)
+    c.headers["Authorization"] = "Bearer x"
+    headers = {"Idempotency-Key": "api-key-1"}
+    body = {"topics": ["会失败的选题", "正常的选题"], "platform": "wechat"}
+
+    r1 = c.post("/api/jobs", json=body, headers=headers)
+    assert r1.status_code == 200 and r1.json()["replayed"] is False
+    job_id = r1.json()["id"]
+    r2 = c.post("/api/jobs", json=body, headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["id"] == job_id and r2.json()["replayed"] is True
+
+    # 同键不同参数
+    r3 = c.post("/api/jobs", json={"topics": ["另一条选题"]}, headers=headers)
+    assert r3.status_code == 400
+
+    for _ in range(100):
+        d = c.get(f"/api/jobs/{job_id}").json()
+        if d["status"] == "done":
+            break
+        time.sleep(0.02)
+    assert [i["status"] for i in d["items"]] == ["dead", "done"]
+
+    stats = c.get("/api/jobs/stats").json()
+    assert stats["jobs"] == 1 and stats["deadLetters"] == 1
+    assert stats["items"]["dead"] == 1 and stats["items"]["done"] == 1
+    assert stats["enqueue"]["samples"] == 1
+
+    dead = c.get("/api/jobs/dead").json()
+    assert dead["total"] == 1
+    assert dead["items"][0]["jobId"] == job_id
+    assert dead["items"][0]["topic"] == "会失败的选题"
+    assert dead["items"][0]["attempts"] == 3
+
+    # retry：让失败条目这次能过
+    async def ok_pipeline(topic, rules, **kwargs):  # noqa: ANN001
+        yield {"type": "done", "result": {"article": {"title": f"标题：{topic}"}, "review": {"counts": {}}}}
+
+    monkeypatch.setattr(pipeline, "run_pipeline_stream", ok_pipeline)
+    rr = c.post(f"/api/jobs/{job_id}/retry")
+    assert rr.status_code == 200 and rr.json()["requeued"] == 1
+    for _ in range(100):
+        d = c.get(f"/api/jobs/{job_id}").json()
+        if d["status"] == "done":
+            break
+        time.sleep(0.02)
+    assert [i["status"] for i in d["items"]] == ["done", "done"]
+    assert c.post("/api/jobs/job-missing/retry").status_code == 400
+    assert c.get("/api/jobs/job-missing").status_code == 404

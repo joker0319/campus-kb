@@ -131,6 +131,32 @@ class TestMemoryEndpoint:
         )
         assert len(seen["history"]) == 2  # type: ignore[arg-type]
 
+    def test_old_turns_are_passed_as_brief_to_agent(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, session_dir
+    ) -> None:
+        for idx in range(14):
+            memory.append("briefsess", f"老问题{idx}", f"老回答{idx}，内容较长" * 4)
+        seen: dict[str, object] = {}
+
+        async def fake_stream(message, rules, history=None, **kwargs):
+            seen["history"] = history
+            seen["brief"] = kwargs.get("brief")
+            yield {
+                "type": "done",
+                "result": {"answer": "好", "steps": [], "model": "m", "usedTools": []},
+            }
+
+        monkeypatch.setattr(
+            deepseek, "get_settings", lambda: deepseek.Settings(deepseek_api_key="sk-test")
+        )
+        monkeypatch.setattr("api.main.agent.run_agent_stream", fake_stream)
+        client.post(
+            "/api/agent/stream",
+            json={"message": "继续", "sessionId": "briefsess"},
+        )
+        assert isinstance(seen["brief"], str) and "老问题" in seen["brief"]
+        assert len(seen["history"]) == memory.KEEP_RECENT_TURNS * 2  # type: ignore[arg-type]
+
     def test_invalid_session_id_returns_422(self, client: TestClient) -> None:
         response = client.post(
             "/api/agent/stream", json={"message": "你好", "sessionId": "../bad"}
@@ -233,3 +259,62 @@ class TestDraftStore:
         with pytest.raises(ValueError):
             memory.save_draft("../x", "选题", "auto", "wechat", self._result())
         assert memory.load_draft("a/b") is None
+
+
+class TestContextCompression:
+    """上下文压缩：旧轮次进摘要 brief，prompt 只带受限 brief + 最近几轮原文。"""
+
+    def test_old_turns_compressed_into_brief(self, session_dir) -> None:
+        for idx in range(18):
+            memory.append(
+                "long",
+                f"第{idx}个问题，关于选题策划与新闻稿写作",
+                f"第{idx}条回答，这里是较长的正文内容，描述具体做法与注意点。" * 3,
+            )
+        ctx = memory.context("long")
+        assert len(ctx["turns"]) == memory.KEEP_RECENT_TURNS * 2
+        assert ctx["turns"][0]["content"].startswith("第12个问题")
+        assert ctx["brief"]
+        assert len(ctx["brief"]) <= memory.MAX_BRIEF_CHARS
+        # 最近摘要里仍能找到较早轮次的痕迹
+        assert "第11个问题" in ctx["brief"]
+        # 落盘也存了 brief（供下次追加时接着并入）
+        raw = json.loads((session_dir / "long.json").read_text(encoding="utf-8"))
+        assert raw["brief"] and len(raw["brief"]) <= memory.MAX_BRIEF_CHARS
+
+    def test_context_is_bounded_vs_full_transcript(self, session_dir) -> None:
+        """30 轮长对话：受限上下文体积不足全量原文的 30%。"""
+        full = 0
+        for idx in range(30):
+            q = f"问题{idx}：" + "校园开放日与招生宣传" * 4
+            a = f"回答{idx}：" + "这是一段较长的助手回复，包含素材编号与结构化要点。" * 6
+            full += len(q) + len(a)
+            memory.append("bounded", q, a)
+        ctx = memory.context("bounded")
+        compact = len(ctx["brief"]) + sum(len(t["content"]) for t in ctx["turns"])
+        assert compact < full * 0.3
+        assert len(ctx["turns"]) == memory.KEEP_RECENT_TURNS * 2
+
+    def test_brief_budget_keeps_latest_lines(self) -> None:
+        turns = [
+            {"role": "user", "content": f"很早的问题{i}"}
+            if i % 2 == 0
+            else {"role": "assistant", "content": f"很早的回答{i}"}
+            for i in range(8)
+        ]
+        brief = memory.merge_brief("", turns, budget=60)
+        assert len(brief) <= 60
+        assert "问题6" in brief or "回答7" in brief  # 保留更晚的信息
+        assert "问题0" not in brief
+
+    def test_clear_removes_brief(self, session_dir) -> None:
+        for idx in range(15):
+            memory.append("clr", f"问{idx}", f"答{idx}")
+        assert memory.context("clr")["brief"]
+        memory.clear("clr")
+        assert memory.context("clr") == {"brief": "", "turns": []}
+
+    def test_key_sentence_strips_citations_and_clips(self) -> None:
+        line = memory._key_sentence("## 标题\n已完成初稿[A1][A2]。后续内容…", 30)
+        assert "[A1]" not in line and line.startswith("标题")
+        assert len(line) <= 31

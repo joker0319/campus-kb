@@ -14,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
@@ -44,6 +44,7 @@ from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import pipeline  # noqa: E402
 from . import search as corpus_search  # noqa: E402
+from . import skill_registry  # noqa: E402
 from . import skills as skill_services  # noqa: E402
 from . import style_profile  # noqa: E402
 from . import trace as trace_store  # noqa: E402
@@ -67,11 +68,14 @@ from .schemas import (  # noqa: E402
     Counts,
     DraftItem,
     DraftListResponse,
+    DeadLetterListResponse,
     JobCreateRequest,
     JobCreateResponse,
     JobDetail,
     JobListResponse,
+    JobRetryResponse,
     JobSummary,
+    SkillRunRequest,
     DraftsSaveRequest,
     ExportDocxRequest,
     FeedbackRequest,
@@ -354,6 +358,19 @@ def _agent_history(req: AgentRequest) -> list[dict]:
     return stored or [m.model_dump() for m in req.history]
 
 
+def _agent_context(req: AgentRequest) -> tuple[list[dict], str]:
+    """受限上下文：返回（最近若干轮原文, 早前对话摘要 brief）。
+
+    有服务端会话记忆时用 memory.context()：最近轮次原文 + 受限摘要；
+    首次会话或无 sessionId 时用前端传入 history，摘要为空。
+    """
+    if req.sessionId:
+        ctx = memory.context(req.sessionId)
+        if ctx["turns"]:
+            return ctx["turns"], ctx["brief"]
+    return [m.model_dump() for m in req.history], ""
+
+
 @app.post("/api/agent")
 async def agent_chat(req: AgentRequest, engine: EngineDep, user: UserDep) -> AgentResponse:
     """Agent 助手：模型自选工具，工具在后端确定性执行，结果回灌后生成回答。
@@ -362,8 +379,9 @@ async def agent_chat(req: AgentRequest, engine: EngineDep, user: UserDep) -> Age
     未配置密钥 503；上游失败 502。
     """
     try:
+        history, brief = _agent_context(req)
         result = await agent.run_agent(
-            req.message, engine[0], _agent_history(req), session_id=req.sessionId or None
+            req.message, engine[0], history, session_id=req.sessionId or None, brief=brief
         )
     except deepseek.DeepSeekNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -388,12 +406,12 @@ async def agent_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> S
             detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥",
         )
 
-    history = _agent_history(req)
+    history, brief = _agent_context(req)
 
     async def frames():
         try:
             async for event in agent.run_agent_stream(
-                req.message, engine[0], history, session_id=req.sessionId or None
+                req.message, engine[0], history, session_id=req.sessionId or None, brief=brief
             ):
                 if event.get("type") == "done" and req.sessionId:
                     answer = (event.get("result") or {}).get("answer", "")
@@ -714,6 +732,26 @@ async def skill_speech(req: SkillSpeechRequest, engine: EngineDep, user: UserDep
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
+@app.get("/api/skills")
+def list_skills(user: UserDep) -> dict:
+    """动态 skill 注册表：扫描 SKILL.md 得到的可用 skill 元数据（含版本、来源）。"""
+    items = skill_registry.list_skills()
+    return {"total": len(items), "items": items}
+
+
+@app.post("/api/skills/run")
+async def run_skill(req: SkillRunRequest, engine: EngineDep, user: UserDep) -> dict:
+    """按注册名执行 skill（动态分发）；停用、未注册或参数缺失返回 422。"""
+    try:
+        return await skill_registry.run_skill(req.skill, req.params, rules=engine[0])
+    except deepseek.DeepSeekNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/figure/{figure_id}")
 def get_figure(figure_id: str) -> FileResponse:
     """按 id 下发往期推文里的真实配图。
@@ -918,23 +956,37 @@ def style_profile_reject(platform: str, user: UserDep, clear: bool = True) -> di
 
 
 @app.post("/api/jobs", response_model=JobCreateResponse)
-async def create_job(req: JobCreateRequest, engine: EngineDep, user: UserDep, background_tasks: BackgroundTasks) -> JobCreateResponse:
-    """提交一批选题，后台逐个排队成稿；立即返回 jobId，进度用 GET /api/jobs/{id} 查。"""
+async def create_job(
+    req: JobCreateRequest,
+    engine: EngineDep,
+    user: UserDep,
+    background_tasks: BackgroundTasks,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> JobCreateResponse:
+    """提交一批选题，后台逐个排队成稿；立即返回 jobId，进度用 GET /api/jobs/{id} 查。
+
+    带 Idempotency-Key 头时同一请求重复提交只建一条任务并返回原任务（replayed=true）；
+    同键不同参数返回 400。
+    """
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
     try:
         job = jobs_store.create_job(
             req.topics, platform=req.platform, style=req.style, auto_revise=req.autoRevise,
-            word_limit=req.wordLimit,
+            word_limit=req.wordLimit, idempotency_key=idempotency_key,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    async def _run() -> None:
-        await jobs_store.run_job(job["id"], engine[0], email=user)
+    replayed = bool(job.get("replayed"))
+    if not replayed:
+        async def _run() -> None:
+            await jobs_store.run_job(job["id"], engine[0], email=user)
 
-    background_tasks.add_task(_run)
-    return JobCreateResponse(id=job["id"], status=job["status"], items=job["items"])
+        background_tasks.add_task(_run)
+    return JobCreateResponse(
+        id=job["id"], status=job["status"], items=job["items"], replayed=replayed
+    )
 
 
 @app.get("/api/jobs", response_model=JobListResponse)
@@ -942,6 +994,19 @@ def list_jobs(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> Jo
     """最近任务列表（摘要，按创建时间倒序）。"""
     items = [JobSummary(**x) for x in jobs_store.list_jobs(limit=limit)]
     return JobListResponse(total=len(items), items=items)
+
+
+@app.get("/api/jobs/stats")
+def get_job_stats(user: UserDep) -> dict:
+    """队列指标：任务/条目状态计数、重试次数、死信数与入队耗时 P95。"""
+    return jobs_store.stats()
+
+
+@app.get("/api/jobs/dead", response_model=DeadLetterListResponse)
+def list_dead_letters(user: UserDep, limit: int = Query(default=50, ge=1, le=200)) -> DeadLetterListResponse:
+    """死信列表：重试耗尽仍失败的条目（含异常原因与尝试次数）。"""
+    items = jobs_store.list_dead_letters(limit=limit)
+    return DeadLetterListResponse(total=len(items), items=items)
 
 
 @app.get("/api/jobs/{job_id}", response_model=JobDetail)
@@ -961,3 +1026,25 @@ def get_job(job_id: str, user: UserDep) -> JobDetail:
         createdAt=job.get("createdAt", ""),
         items=job.get("items", []),
     )
+
+
+@app.post("/api/jobs/{job_id}/retry", response_model=JobRetryResponse)
+async def retry_job(
+    job_id: str,
+    engine: EngineDep,
+    user: UserDep,
+    background_tasks: BackgroundTasks,
+) -> JobRetryResponse:
+    """死信重放：把失败/死信条目重置为待办并在后台重跑（已完成条目跳过）。"""
+    if not deepseek.get_settings().configured:
+        raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+    try:
+        out = jobs_store.requeue_failed(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    async def _run() -> None:
+        await jobs_store.run_job(job_id, engine[0], email=user)
+
+    background_tasks.add_task(_run)
+    return JobRetryResponse(id=out["id"], status=out["status"], requeued=out["requeued"])

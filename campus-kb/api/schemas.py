@@ -295,6 +295,13 @@ class SkillNewsRequest(BaseModel):
     platform: str = Field(default="wechat", pattern="^(wechat|xhs)$", description="新闻稿目前只支持 wechat")
 
 
+class SkillRunRequest(BaseModel):
+    """按注册名动态执行 skill；params 为对应 skill 的入参。"""
+
+    skill: str = Field(min_length=1, max_length=80, description="注册表里的 skill name")
+    params: dict = Field(default_factory=dict, description="skill 入参")
+
+
 class SkillSpeechRequest(BaseModel):
     """校长致辞：绑定具体活动内容的致辞草稿。"""
 
@@ -520,6 +527,7 @@ class JobCreateResponse(BaseModel):
     id: str
     status: str
     items: list[dict] = Field(default_factory=list)
+    replayed: bool = Field(default=False, description="幂等命中：返回的是已存在任务")
 
 
 class JobItem(BaseModel):
@@ -550,3 +558,23 @@ class JobDetail(BaseModel):
 class JobListResponse(BaseModel):
     total: int
     items: list[JobSummary]
+
+
+class JobRetryResponse(BaseModel):
+    id: str
+    status: str
+    requeued: int
+
+
+class DeadLetterItem(BaseModel):
+    jobId: str
+    index: int
+    topic: str
+    attempts: int = 0
+    error: str = ""
+    deadAt: str = ""
+
+
+class DeadLetterListResponse(BaseModel):
+    total: int
+    items: list[DeadLetterItem]

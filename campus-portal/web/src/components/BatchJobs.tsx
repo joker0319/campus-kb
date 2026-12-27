@@ -65,7 +65,7 @@ export function BatchJobs({ onClose }: { onClose: () => void }) {
 
   const running = job && job.status !== 'done';
   const doneCount = job?.items.filter((i) => i.status === 'done').length ?? 0;
-  const failedCount = job?.items.filter((i) => i.status === 'failed').length ?? 0;
+  const failedCount = job?.items.filter((i) => i.status === 'failed' || i.status === 'dead').length ?? 0;
 
   return (
     <div className={s.backdrop} onClick={onClose} role="presentation">
@@ -104,7 +104,7 @@ export function BatchJobs({ onClose }: { onClose: () => void }) {
                     <span className={s.historyId}>{j.id}</span>
                     <span className={s.topic}>
                       {j.topics} 条 · {j.counts.done ?? 0} 完成
-                      {j.counts.failed ? ` / ${j.counts.failed} 失败` : ''}
+                      {(j.counts.failed ?? 0) + (j.counts.dead ?? 0) ? ` / ${(j.counts.failed ?? 0) + (j.counts.dead ?? 0)} 失败` : ''}
                     </span>
                     <button
                       type="button"
@@ -162,9 +162,11 @@ export function BatchJobs({ onClose }: { onClose: () => void }) {
             <ul className={s.list}>
               {job.items.map((it, i) => (
                 <li key={i} className={s.item}>
-                  <span className={`${s.badge} ${s[it.status] ?? ''}`}>
+                  <span className={`${s.badge} ${s[it.status] ?? (it.status === 'dead' ? s.failed : '')}`}>
                     {it.status === 'done'
                       ? '完成'
+                      : it.status === 'dead'
+                        ? '死信'
                       : it.status === 'failed'
                         ? '失败'
                         : it.status === 'running'

@@ -1,6 +1,8 @@
 ---
 name: campus-content-plan
 description: 港城莞内容策划 skill。当用户要按节点（开学、毕业、招生、五一、十一、圣诞/元旦、校庆、科研、活动）策划公众号/小红书选题、排期、想多个选题角度时使用。结合本校真实素材与 13 所对标高校公众号写法，输出选题清单并落成 Markdown 草稿文件。
+handler: plan_content
+version: "1.0.0"
 ---
 
 # 内容策划

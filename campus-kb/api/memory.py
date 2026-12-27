@@ -6,6 +6,9 @@
 - 存储位置：CAMPUS_SESSION_DIR，默认 <KB>/data/sessions（Docker 里挂卷持久化）
 - 安全：sessionId 只允许 [A-Za-z0-9_-]{1,64}，杜绝路径穿越
 - 限长：最多 MAX_TURNS 轮，超出丢弃最早的轮次，控制 token 与磁盘占用
+- 上下文压缩：被移出窗口的旧轮次压成受限期摘要（brief，上限 MAX_BRIEF_CHARS 字），
+  与最近 KEEP_RECENT_TURNS 轮原文一起构成 Agent 的 modelHistory；
+  旧轮次不再整段进入 prompt，但关键问答应仍在摘要里可追溯
 - 只存问答文本，不存工具轨迹；前端 UI 状态由浏览器自行恢复
 - 草稿状态单独存 `drafts/<sessionId>.json`，供「跨轮续稿」：
 
@@ -28,7 +31,10 @@ from typing import Any
 
 KB = Path(__file__).resolve().parent.parent
 MAX_TURNS = 12
+KEEP_RECENT_TURNS = 6
+MAX_BRIEF_CHARS = 600
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_CITATION = re.compile(r"\[A\d+\]")
 
 
 def session_dir() -> Path:
@@ -42,35 +48,135 @@ def _path(session_id: str) -> Path:
     return session_dir() / f"{session_id}.json"
 
 
-def load(session_id: str) -> list[dict[str, str]]:
-    """读取会话历史；文件损坏或非法 id 时返回空，不阻断问答。"""
-    try:
-        raw = json.loads(_path(session_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+def _clean_turns(turns: Any) -> list[dict[str, str]]:
+    if not isinstance(turns, list):
         return []
-    turns = raw.get("turns", []) if isinstance(raw, dict) else []
     return [
         {"role": t["role"], "content": t["content"]}
         for t in turns
         if isinstance(t, dict)
         and t.get("role") in ("user", "assistant")
         and isinstance(t.get("content"), str)
-    ][-MAX_TURNS * 2:]
+    ]
+
+
+def _load_raw(session_id: str) -> dict[str, Any]:
+    """读原始落盘结构：{turns, brief}；文件损坏/非法 id 时返回空结构，不阻断问答。"""
+    try:
+        raw = json.loads(_path(session_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"turns": [], "brief": ""}
+    if not isinstance(raw, dict):
+        return {"turns": [], "brief": ""}
+    brief = raw.get("brief")
+    return {"turns": _clean_turns(raw.get("turns", [])), "brief": brief if isinstance(brief, str) else ""}
+
+
+def load(session_id: str) -> list[dict[str, str]]:
+    """读取会话历史；文件损坏或非法 id 时返回空，不阻断问答。"""
+    return _load_raw(session_id)["turns"][-MAX_TURNS * 2:]
+
+
+def _key_sentence(text: str, limit: int) -> str:
+    """抽取式摘要：去掉引用标与排版噪声，取第一句，截断到 limit 字。"""
+    text = _CITATION.sub("", text or "")
+    text = re.sub(r"^[#>*\-\s]+", "", text, flags=re.M)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    for mark in ("。", "！", "？", "!", "?", "\n"):
+        idx = text.find(mark)
+        if 0 <= idx < limit:
+            text = text[: idx + 1]
+            break
+    if len(text) > limit:
+        text = text[: limit - 1].rstrip("，、；：,;: ") + "…"
+    return text
+
+
+def _summarize_turns(turns: list[dict[str, str]]) -> list[str]:
+    """把成对轮次压成短行：问：…｜答：…；单独一轮也保留。"""
+    lines: list[str] = []
+    i = 0
+    while i < len(turns):
+        cur = turns[i]
+        nxt = turns[i + 1] if i + 1 < len(turns) else None
+        if cur["role"] == "user" and nxt is not None and nxt["role"] == "assistant":
+            q = _key_sentence(cur["content"], 40)
+            a = _key_sentence(nxt["content"], 60)
+            if q or a:
+                lines.append(f"- 问：{q}｜答：{a}")
+            i += 2
+            continue
+        content = _key_sentence(cur["content"], 60)
+        if content:
+            who = "用户" if cur["role"] == "user" else "助手"
+            lines.append(f"- {who}：{content}")
+        i += 1
+    return lines
+
+
+def merge_brief(
+    previous: str,
+    turns: list[dict[str, str]],
+    *,
+    budget: int | None = None,
+) -> str:
+    """把 turns 摘要并入旧 brief，并从最早的行开始丢弃，总字数不超过 budget。
+
+    保留最近的信息优先：预算不够时先丢老摘要里更早的行，再丢新摘要里更早的行。
+    """
+    limit = MAX_BRIEF_CHARS if budget is None else max(0, budget)
+    if limit == 0:
+        return ""
+    lines = [line.strip() for line in (previous or "").splitlines() if line.strip()]
+    lines.extend(_summarize_turns(turns))
+    while len(lines) > 1 and sum(len(line) + 1 for line in lines) > limit:
+        lines.pop(0)
+    out = "\n".join(lines)
+    if len(out) > limit:
+        out = out[-limit:]
+        # 截断后尽量从完整行开始，避免半行
+        if "\n" in out:
+            out = out.split("\n", 1)[1]
+    return out
+
+
+def context(session_id: str) -> dict[str, Any]:
+    """给 Agent 的受限上下文：早前摘要 brief + 最近 KEEP_RECENT_TURNS 轮原文。
+
+    落盘窗口（MAX_TURNS 轮）里比最近窗口更早的轮次，在这里临时压进 brief，
+    所以每轮 prompt 永远只有「一份受限 brief + 最近几轮原文」。
+    """
+    raw = _load_raw(session_id)
+    turns = raw["turns"]
+    brief = raw["brief"]
+    keep = KEEP_RECENT_TURNS * 2
+    if len(turns) > keep:
+        brief = merge_brief(brief, turns[:-keep])
+        turns = turns[-keep:]
+    return {"brief": brief, "turns": turns}
 
 
 def append(session_id: str, question: str, answer: str) -> None:
-    """追加一轮问答；写入用临时文件 + 原子替换，避免并发写坏文件。"""
+    """追加一轮问答；超出窗口的旧轮次压进 brief；临时文件 + 原子替换写盘。"""
     if not answer.strip():
         return
-    turns = load(session_id) + [
+    raw = _load_raw(session_id)
+    turns = raw["turns"] + [
         {"role": "user", "content": question},
         {"role": "assistant", "content": answer},
     ]
-    turns = turns[-MAX_TURNS * 2:]
+    brief = raw["brief"]
+    limit = MAX_TURNS * 2
+    while len(turns) > limit:
+        brief = merge_brief(brief, turns[:2])
+        turns = turns[2:]
     target = _path(session_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, Any] = {
         "turns": turns,
+        "brief": brief,
         "updatedAt": datetime.now(timezone.utc).isoformat(),
     }
     tmp = target.with_suffix(f".{os.getpid()}.tmp")

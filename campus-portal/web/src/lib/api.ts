@@ -1036,11 +1036,12 @@ export async function listTraces(limit = 20): Promise<TraceListResponse> {
 
 export interface JobItem {
   readonly topic: string;
-  readonly status: 'pending' | 'running' | 'done' | 'failed';
+  readonly status: 'pending' | 'running' | 'done' | 'failed' | 'dead';
   readonly runId?: string | null;
   readonly draftId?: string | null;
   readonly title?: string;
   readonly error?: string | null;
+  readonly attempts?: number;
 }
 
 export interface JobDetail {
@@ -1062,6 +1063,7 @@ export interface JobSummary {
     readonly running: number;
     readonly done: number;
     readonly failed: number;
+    readonly dead?: number;
   };
   readonly createdAt: string;
 }

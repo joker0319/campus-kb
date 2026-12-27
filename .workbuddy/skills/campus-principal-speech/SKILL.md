@@ -1,6 +1,8 @@
 ---
 name: campus-principal-speech
 description: 港城莞校长致辞 skill。当用户要在某个活动（开学典礼、毕业典礼、签约、揭牌、论坛、校庆、教师节、迎新等）写校长/领导致辞稿、讲话稿时使用。致辞绑定活动内容与该场合的学校素材，产出可作为草稿文件继续编辑的致辞稿。
+handler: write_speech
+version: "1.0.0"
 ---
 
 # 校长致辞
