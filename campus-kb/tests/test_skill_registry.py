@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -173,3 +174,225 @@ class TestAgentBrief:
         msgs = agent._build_messages("你好", [], brief="")
         assert msgs[0]["content"] == agent.SYSTEM_PROMPT
         assert len(msgs) == 2
+
+
+class TestInstructions:
+    """SKILL.md 的 `## 执行指令` 就是执行提示词：解析、热加载、驱动真实执行。"""
+
+    def test_parse_keeps_numbered_subheading_and_stops_at_next_section(self) -> None:
+        text = (
+            "---\nname: x\n---\n\n## 用途\n说明\n\n"
+            "## 执行指令\n\n规则：\n## 1. 小节\n- 版本1要点\n\n## 边界\n尾部说明"
+        )
+        assert skill_registry.parse_instructions(text) == "规则：\n## 1. 小节\n- 版本1要点"
+
+    def test_parse_returns_empty_without_section(self) -> None:
+        assert skill_registry.parse_instructions("---\nname: x\n---\n\n# 标题\n正文") == ""
+
+    def test_repo_skills_have_instructions_and_mcp_tool(self) -> None:
+        meta = skill_registry.get_skill("campus-content-plan")
+        assert meta is not None
+        assert meta["hasInstructions"] is True and meta["mcpTool"] == "content_plan"
+        text = skill_registry.instructions("campus-content-plan")
+        assert "选题清单" in text and "借鉴要点" in text
+        assert skill_registry.get_skill("campus-principal-speech")["mcpTool"] == "principal_speech"
+
+    def test_instructions_hot_reload(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        root = tmp_path / "skills"
+        md = _write_skill(
+            root,
+            "campus-content-plan",
+            "---\nname: campus-content-plan\ndescription: 甲\nhandler: plan_content\n---\n"
+            "## 执行指令\n\n旧指令\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        assert skill_registry.instructions("campus-content-plan") == "旧指令"
+        md.write_text(
+            "---\nname: campus-content-plan\ndescription: 甲\nhandler: plan_content\n---\n"
+            "## 执行指令\n\n热更新后的新指令（更长一些）\n",
+            encoding="utf-8",
+        )
+        assert "热更新后的新指令" in skill_registry.instructions("campus-content-plan")
+
+
+class TestSkillMdDrivesExecution:
+    def test_plan_content_uses_instructions_from_skill_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "skills"
+        _write_skill(
+            root,
+            "campus-content-plan",
+            "---\nname: campus-content-plan\ndescription: 覆盖\nhandler: plan_content\n---\n"
+            "## 执行指令\n\n【自定义执行指令】只按这段执行 SENTINEL-PLAN\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["system"] = system_prompt
+            return "# 内容策划｜开学｜公众号\n"
+
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        asyncio.run(skills.plan_content("开学", count=1))
+        assert "SENTINEL-PLAN" in captured["system"]
+        # 代码里的默认策划提示词没有生效；事实红线仍由代码追加
+        assert "你是香港城市大学（东莞）媒体传讯处的内容策划编辑" not in captured["system"]
+        assert "【事实与引用红线" in captured["system"]
+
+    def test_speech_uses_instructions_from_skill_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "skills"
+        _write_skill(
+            root,
+            "campus-principal-speech",
+            "---\nname: campus-principal-speech\ndescription: 覆盖\nhandler: write_speech\n---\n"
+            "## 执行指令\n\n【自定义致辞指令】SENTINEL-SPEECH\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["system"] = system_prompt
+            return "# 在开学典礼上的致辞\n\n各位来宾：\n"
+
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        asyncio.run(skills.write_speech("开学典礼", event="2027年开学典礼"))
+        assert "SENTINEL-SPEECH" in captured["system"]
+        assert "【事实与引用红线" in captured["system"]
+        # 文风档仍由代码拼接在后面
+        assert "致辞" in captured["system"]
+
+    def test_news_uses_instructions_from_skill_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "skills"
+        _write_skill(
+            root,
+            "campus-news-release",
+            "---\nname: campus-news-release\ndescription: 覆盖\nhandler: write_news\n---\n"
+            "## 执行指令\n\n【自定义新闻指令】SENTINEL-NEWS\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        seen: dict[str, str] = {}
+
+        async def fake_compose(topic, rules, **kwargs):
+            seen["extra"] = kwargs.get("extra_instructions", "")
+            return {"article": {"title": "标题"}, "markdown": "# 标题\n\n正文"}
+
+        monkeypatch.setattr(skills.compose, "compose_article", fake_compose)
+        asyncio.run(skills.write_news("我校", "举行签约仪式", rules=[]))
+        assert "SENTINEL-NEWS" in seen["extra"]
+        assert "【事实与引用红线" in seen["extra"]
+
+
+class TestInstructions:
+    """SKILL.md 的 `## 执行指令` 就是执行提示词：解析、热加载、驱动真实执行。"""
+
+    def test_parse_keeps_numbered_subheading_and_stops_at_next_section(self) -> None:
+        text = (
+            "---\nname: x\n---\n\n## 用途\n说明\n\n"
+            "## 执行指令\n\n规则：\n## 1. 小节\n- 版本1要点\n\n## 边界\n尾部说明"
+        )
+        assert skill_registry.parse_instructions(text) == "规则：\n## 1. 小节\n- 版本1要点"
+
+    def test_parse_returns_empty_without_section(self) -> None:
+        assert skill_registry.parse_instructions("---\nname: x\n---\n\n# 标题\n正文") == ""
+
+    def test_repo_skills_have_instructions_and_mcp_tool(self) -> None:
+        meta = skill_registry.get_skill("campus-content-plan")
+        assert meta is not None
+        assert meta["hasInstructions"] is True and meta["mcpTool"] == "content_plan"
+        text = skill_registry.instructions("campus-content-plan")
+        assert "选题清单" in text and "借鉴要点" in text
+        assert skill_registry.get_skill("campus-principal-speech")["mcpTool"] == "principal_speech"
+
+    def test_instructions_hot_reload(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        root = tmp_path / "skills"
+        md = _write_skill(
+            root,
+            "campus-content-plan",
+            "---\nname: campus-content-plan\ndescription: 甲\nhandler: plan_content\n---\n"
+            "## 执行指令\n\n旧指令\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        assert skill_registry.instructions("campus-content-plan") == "旧指令"
+        md.write_text(
+            "---\nname: campus-content-plan\ndescription: 甲\nhandler: plan_content\n---\n"
+            "## 执行指令\n\n热更新后的新指令（更长一些）\n",
+            encoding="utf-8",
+        )
+        assert "热更新后的新指令" in skill_registry.instructions("campus-content-plan")
+
+
+class TestSkillMdDrivesExecution:
+    def test_plan_content_uses_instructions_from_skill_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "skills"
+        _write_skill(
+            root,
+            "campus-content-plan",
+            "---\nname: campus-content-plan\ndescription: 覆盖\nhandler: plan_content\n---\n"
+            "## 执行指令\n\n【自定义执行指令】只按这段执行 SENTINEL-PLAN\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["system"] = system_prompt
+            return "# 内容策划｜开学｜公众号\n"
+
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        asyncio.run(skills.plan_content("开学", count=1))
+        assert "SENTINEL-PLAN" in captured["system"]
+        # 代码里的默认策划提示词没有生效；事实红线仍由代码追加
+        assert "你是香港城市大学（东莞）媒体传讯处的内容策划编辑" not in captured["system"]
+        assert "【事实与引用红线" in captured["system"]
+
+    def test_speech_uses_instructions_from_skill_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "skills"
+        _write_skill(
+            root,
+            "campus-principal-speech",
+            "---\nname: campus-principal-speech\ndescription: 覆盖\nhandler: write_speech\n---\n"
+            "## 执行指令\n\n【自定义致辞指令】SENTINEL-SPEECH\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        captured: dict[str, str] = {}
+
+        async def fake_call(system_prompt: str, user_prompt: str, settings=None, client=None) -> str:
+            captured["system"] = system_prompt
+            return "# 在开学典礼上的致辞\n\n各位来宾：\n"
+
+        monkeypatch.setattr(skills, "_call_text", fake_call)
+        asyncio.run(skills.write_speech("开学典礼", event="2027年开学典礼"))
+        assert "SENTINEL-SPEECH" in captured["system"]
+        assert "【事实与引用红线" in captured["system"]
+        # 文风档仍由代码拼接在后面
+        assert "致辞" in captured["system"]
+
+    def test_news_uses_instructions_from_skill_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = tmp_path / "skills"
+        _write_skill(
+            root,
+            "campus-news-release",
+            "---\nname: campus-news-release\ndescription: 覆盖\nhandler: write_news\n---\n"
+            "## 执行指令\n\n【自定义新闻指令】SENTINEL-NEWS\n",
+        )
+        monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+        seen: dict[str, str] = {}
+
+        async def fake_compose(topic, rules, **kwargs):
+            seen["extra"] = kwargs.get("extra_instructions", "")
+            return {"article": {"title": "标题"}, "markdown": "# 标题\n\n正文"}
+
+        monkeypatch.setattr(skills.compose, "compose_article", fake_compose)
+        asyncio.run(skills.write_news("我校", "举行签约仪式", rules=[]))
+        assert "SENTINEL-NEWS" in seen["extra"]
+        assert "【事实与引用红线" in seen["extra"]

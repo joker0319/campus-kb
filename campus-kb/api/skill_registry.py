@@ -5,7 +5,9 @@
 的 frontmatter，运行时扫描并按 mtime/size 热加载：
 
 - 元数据：SKILL.md 开头 `--- ... ---` 里的 key: value
-  （name / description / handler / version / enabled），不用 yaml 依赖；
+  （name / description / handler / version / enabled / mcp_tool），不用 yaml 依赖；
+- 执行指令：SKILL.md 正文里的 `## 执行指令` 一节就是模型系统提示词，运行时由
+  `instructions()` 读出交给 skill 执行器（缺省时回退到代码里的内置提示词）；
 - 目录来源（按顺序合并，同名先找到的优先）：
   1. CAMPUS_SKILLS_DIR（可用 os.pathsep 配多个目录）
   2. <KB>/skills
@@ -26,6 +28,7 @@ from typing import Any
 
 KB = Path(__file__).resolve().parent.parent
 _FRONT = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
+_SECTION = re.compile(r"^##\s*执行指令\s*$(.*?)(?=^##\s+(?![0-9])|\Z)", re.M | re.S)
 
 # 未在 frontmatter 写 handler 时的兜底映射
 _DEFAULT_HANDLERS = {
@@ -34,7 +37,7 @@ _DEFAULT_HANDLERS = {
     "campus-principal-speech": "write_speech",
 }
 
-_cache: dict[str, Any] = {"sig": None, "skills": {}}
+_cache: dict[str, Any] = {"sig": None, "skills": {}, "instructions": {}}
 
 
 def skill_roots() -> list[Path]:
@@ -69,8 +72,21 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return out
 
 
-def _discover() -> tuple[tuple[tuple[str, int, int], ...], dict[str, dict[str, Any]]]:
+def parse_instructions(text: str) -> str:
+    """从 SKILL.md 正文取 `## 执行指令` 一节（去掉 frontmatter 与 HTML 注释）。"""
+    body = _FRONT.sub("", text or "")
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    match = _SECTION.search(body)
+    return match.group(1).strip() if match else ""
+
+
+def _discover() -> tuple[
+    tuple[tuple[str, int, int], ...],
+    dict[str, dict[str, Any]],
+    dict[str, str],
+]:
     skills: dict[str, dict[str, Any]] = {}
+    instructions: dict[str, str] = {}
     signature: list[tuple[str, int, int]] = []
     seen_roots: set[Path] = set()
     for root in skill_roots():
@@ -94,30 +110,43 @@ def _discover() -> tuple[tuple[tuple[str, int, int], ...], dict[str, dict[str, A
                 continue
             handler = (meta.get("handler") or _DEFAULT_HANDLERS.get(name, "")).strip()
             enabled_raw = (meta.get("enabled") or "true").strip().lower()
+            body_instr = parse_instructions(text)
+            if body_instr:
+                instructions[name] = body_instr
             skills[name] = {
                 "name": name,
                 "description": meta.get("description", "").strip(),
                 "version": meta.get("version", "").strip() or "1",
                 "handler": handler,
                 "enabled": enabled_raw not in ("false", "0", "no", "off"),
+                "mcpTool": (meta.get("mcp_tool") or "").strip(),
+                "hasInstructions": bool(body_instr),
                 "source": str(md),
                 "chars": len(text),
             }
-    return tuple(signature), skills
+    return tuple(signature), skills, instructions
 
 
 def _loaded() -> dict[str, dict[str, Any]]:
-    sig, skills = _discover()
+    sig, skills, instructions = _discover()
     if _cache["sig"] != sig:
         _cache["sig"] = sig
         _cache["skills"] = skills
+        _cache["instructions"] = instructions
     return _cache["skills"]
+
+
+def instructions(name: str) -> str:
+    """取该 skill 在 SKILL.md `## 执行指令` 里声明的系统提示词；没有则返回空串。"""
+    _loaded()
+    return str(_cache["instructions"].get(name) or "")
 
 
 def reset_cache() -> None:
     """清空缓存，下一次查询强制重扫（测试用）。"""
     _cache["sig"] = None
     _cache["skills"] = {}
+    _cache["instructions"] = {}
 
 
 def list_skills(*, include_disabled: bool = False) -> list[dict[str, Any]]:

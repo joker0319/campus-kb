@@ -22,6 +22,8 @@
 from __future__ import annotations
 
 import argparse
+import inspect
+import json
 import re
 from typing import Any
 
@@ -29,7 +31,7 @@ from mcp.server.mcpserver import MCPServer
 
 import checker
 
-from . import agent, compose, deepseek, figures, skills
+from . import agent, compose, deepseek, figures, skill_registry, skills
 
 mcp = MCPServer(
     name="campus-kb",
@@ -37,7 +39,7 @@ mcp = MCPServer(
         "香港城市大学（东莞）媒体传讯处内容知识库服务："
         "写作规范与档案检索（search_rules / search_archive / compare_rule_versions / archive_timeline）、"
         "稿件规范校验（review_draft）、公众号/小红书成稿（draft_article / recommend_figures），"
-        "以及内容策划 / 新闻稿 / 校长致辞三个 skill（content_plan / news_release / principal_speech）。"
+        "以及由 SKILL.md 注册表动态提供的 skill 工具（内容策划 / 新闻稿 / 校长致辞等，见 list_skills）。"
         "校验结论只复述 review_draft 工具返回的命中，不得自行增减严重程度；"
         "成稿正文中的事实以工具返回结果为准。"
     ),
@@ -201,91 +203,114 @@ async def recommend_figures(markdown: str) -> str:
     return compose.figures_to_markdown(figs)
 
 
-# ---------------------------------------------------------------- 三个 skill
+# ---------------------------------------------------------------- skill（由 SKILL.md 注册表动态注册）
+
+_BASE_TOOLS = frozenset({
+    "search_rules",
+    "search_archive",
+    "compare_rule_versions",
+    "archive_timeline",
+    "topic_ideas",
+    "review_draft",
+    "draft_article",
+    "recommend_figures",
+    "list_skills",
+})
+_FALLBACK_TOOL_NAMES = {
+    "campus-content-plan": "content_plan",
+    "campus-news-release": "news_release",
+    "campus-principal-speech": "principal_speech",
+}
+_skill_tool_names: set[str] = set()
+
+
+def _tool_name(meta: dict[str, Any]) -> str:
+    """MCP 工具名：优先 SKILL.md 的 mcp_tool，其次内置映射，最后由 skill 名派生。"""
+    name = str(meta.get("mcpTool") or "").strip() or _FALLBACK_TOOL_NAMES.get(str(meta.get("name")), "")
+    if not name:
+        name = "skill_" + re.sub(r"[^0-9a-zA-Z]+", "_", str(meta.get("name") or "")).strip("_")
+    return name
+
+
+def _format_skill_result(res: dict[str, Any]) -> str:
+    markdown = str(res.get("markdown") or "")
+    draft = str(res.get("draftPath") or "")
+    if res.get("kind") == "news":
+        structured = {
+            "title": res.get("title", ""),
+            "platform": res.get("platform"),
+            "style": res.get("style"),
+            "mode": (res.get("citations") or {}).get("mode", ""),
+            "review": (res.get("review") or {}).get("counts", {}),
+        }
+        return _format_draft(structured, markdown, draft)
+    return f"草稿文件：{draft}\n\n---\n\n{markdown}"
+
+
+def _wrap_skill(meta: dict[str, Any]):
+    """把注册表里的一个 skill 包成 MCP 工具；参数签名取自 handler，分发走 run_skill。"""
+    skill_name = str(meta["name"])
+    tool_name = _tool_name(meta)
+
+    async def _tool(**kwargs: Any) -> str:
+        try:
+            res = await skill_registry.run_skill(
+                skill_name, kwargs, rules=_rules(), settings=_settings()
+            )
+        except (deepseek.DeepSeekNotConfigured, deepseek.DeepSeekUnavailable, ValueError) as exc:
+            return _error_text(exc)
+        return _format_skill_result(res)
+
+    handler = getattr(skills, str(meta.get("handler") or ""), None)
+    if callable(handler):
+        params = [
+            param
+            for key, param in inspect.signature(handler).parameters.items()
+            if key not in ("rules", "settings", "client", "instructions")
+            and param.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        ]
+        _tool.__signature__ = inspect.Signature(params, return_annotation=str)  # type: ignore[attr-defined]
+    _tool.__name__ = tool_name
+    _tool.__doc__ = str(meta.get("description") or f"{skill_name} skill")
+    return tool_name, _tool
+
+
+def sync_skill_tools() -> list[str]:
+    """按注册表同步 MCP skill 工具：新增/启用的加上，停用/移除的摘掉。
+
+    工具名与参数都来自 SKILL.md（mcp_tool + handler 签名），所以新增一个
+    SKILL.md 并重启服务即可多一个 MCP 工具，不用在 MCP 服务里写死。
+    """
+    desired: dict[str, Any] = {}
+    for meta in skill_registry.list_skills():
+        if not meta.get("handler"):
+            continue
+        name, tool = _wrap_skill(meta)
+        if name in _BASE_TOOLS:
+            continue
+        desired[name] = tool
+    for name in sorted(_skill_tool_names - set(desired)):
+        try:
+            mcp.remove_tool(name)
+        except Exception:  # noqa: BLE001 - 移除失败不阻塞其它工具注册
+            pass
+        _skill_tool_names.discard(name)
+    for name, tool in desired.items():
+        if name in _skill_tool_names:
+            continue
+        mcp.add_tool(tool, name=name, description=str(tool.__doc__ or name))
+        _skill_tool_names.add(name)
+    return sorted(_skill_tool_names)
 
 
 @mcp.tool()
-async def content_plan(
-    node: str,
-    period: str = "",
-    platform: str = "wechat",
-    count: int = 5,
-    focus: str = "",
-) -> str:
-    """内容策划：按节点（开学/毕业/招生/科研/活动/节日/校庆等）给出可直接执行的选题清单、发布时机与写法参考。
-
-    node：节点；period：档期如「2027-03」；platform：wechat/xhs；count：1–12；focus：侧重方向。
-    """
-    try:
-        res = await skills.plan_content(
-            node, period=period, platform=platform, count=count, focus=focus,
-            rules=_rules(), settings=_settings(),
-        )
-    except (deepseek.DeepSeekNotConfigured, deepseek.DeepSeekUnavailable, ValueError) as exc:
-        return _error_text(exc)
-    return f"草稿文件：{res['draftPath']}\n\n---\n\n{res['markdown']}"
+def list_skills() -> str:
+    """列出当前可用的 skill 及其元数据（名称、说明、版本、是否启用、对应 MCP 工具名）。"""
+    items = skill_registry.list_skills()
+    return json.dumps({"total": len(items), "items": items}, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def news_release(
-    who: str,
-    what: str,
-    when: str = "",
-    where: str = "",
-    result: str = "",
-    background: str = "",
-    requirements: str = "",
-) -> str:
-    """新闻稿：把「谁、何时、何地、做了什么、成果」等要素写成可发布新闻稿（含引用与发前检查）。
-
-    who：人物/主体；what：做了什么；其余要素、成果、背景、额外要求按需填写。
-    """
-    try:
-        res = await skills.write_news(
-            who, what, when=when, where=where, result=result,
-            background=background, requirements=requirements,
-            rules=_rules(), settings=_settings(),
-        )
-    except (deepseek.DeepSeekNotConfigured, deepseek.DeepSeekUnavailable, ValueError) as exc:
-        return _error_text(exc)
-    structured = {
-        "title": res.get("title", ""),
-        "platform": res.get("platform"),
-        "style": res.get("style"),
-        "mode": (res.get("citations") or {}).get("mode", ""),
-        "review": (res.get("review") or {}).get("counts", {}),
-    }
-    return _format_draft(structured, str(res.get("markdown") or ""), str(res.get("draftPath") or ""))
-
-
-@mcp.tool()
-async def principal_speech(
-    occasion: str,
-    event: str = "",
-    speaker: str = "校长",
-    speaker_name: str = "",
-    date: str = "",
-    place: str = "",
-    audience: str = "",
-    highlights: str = "",
-    length: str = "",
-    requirements: str = "",
-) -> str:
-    """校长致辞：围绕具体活动（开学典礼/毕业典礼/签约/揭牌/论坛/校庆等）生成致辞稿。
-
-    occasion：场合；event：活动名称；speaker：讲话人职务；speaker_name 留空时不会编造姓名；
-    highlights：要提到的活动亮点；length：篇幅要求（默认 1000 字左右）。
-    """
-    try:
-        res = await skills.write_speech(
-            occasion, event=event, speaker=speaker, speaker_name=speaker_name,
-            date=date, place=place, audience=audience, highlights=highlights,
-            length=length, requirements=requirements,
-            rules=_rules(), settings=_settings(),
-        )
-    except (deepseek.DeepSeekNotConfigured, deepseek.DeepSeekUnavailable, ValueError) as exc:
-        return _error_text(exc)
-    return f"草稿文件：{res['draftPath']}\n\n---\n\n{res['markdown']}"
+sync_skill_tools()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -294,6 +319,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="streamable-http 监听地址")
     parser.add_argument("--port", type=int, default=8010, help="streamable-http 监听端口")
     args = parser.parse_args(argv)
+    sync_skill_tools()
     if args.transport == "stdio":
         mcp.run()
     else:

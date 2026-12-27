@@ -1,6 +1,6 @@
 # MCP 工具服务（campus-kb）
 
-把 Agent 工具与三个 skill 暴露成标准 MCP Server，外部 Claude Desktop / Claude Code / Cursor / WorkBuddy 等支持 MCP 的客户端无需本机 CLI 包装，直接调用知识库与写作能力。
+把 Agent 工具与 skill 暴露成标准 MCP Server，外部 Claude Desktop / Claude Code / Cursor / WorkBuddy 等支持 MCP 的客户端无需本机 CLI 包装，直接调用知识库与写作能力。三个内容 skill 的工具由 `SKILL.md` 注册表动态注册（工具名取 frontmatter 的 `mcp_tool`，参数取自 handler 签名，执行提示词取正文 `## 执行指令`）。
 
 ## 启动
 
@@ -68,6 +68,7 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 | `review_draft(content)` | 确定性规则引擎校验稿件 | 否 |
 | `draft_article(topic, platform, style)` | 成稿：检索素材 → 生成 → 引用核对 → 规范检查 → 配图 | 是 |
 | `recommend_figures(markdown)` | 给正文每一节匹配往期配图占位与图注 | 否 |
+| `list_skills()` | 列出注册表里的 skill 元数据（名称、版本、启用状态、对应 MCP 工具） | 否 |
 | `content_plan(node, period, platform, count, focus)` | 内容策划：节点选题清单（注入节点卡 + 标题卡） | 是 |
 | `news_release(who, what, when, where, result, background, requirements)` | 新闻稿：要素成稿 + 发前检查 | 是 |
 | `principal_speech(occasion, event, speaker, ...)` | 校长致辞：按活动内容写致辞 | 是 |
@@ -75,14 +76,15 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 说明：
 - 生成类工具（`draft_article` / 三个 skill）返回内容含标题、模式、发前检查、草稿文件路径与 Markdown 正文；草稿同时落盘到 `campus-kb/data/skill-drafts/`（本地，不入库）。
 - `draft_article`、`recommend_figures`、`principal_speech` 等不跨调用保留状态；改稿请重新调用 `draft_article` 或在对话里让模型基于返回的 Markdown 调整。
-- 三个 skill 与 CLI（`tools/skill_cli.py`）、FastAPI（`/api/skills/*`）共用 `api/skills.py` 实现，不会出现两套行为。
+- 三个 skill 与 CLI（`tools/skill_cli.py`）、FastAPI（`/api/skills/run`）共用 `api/skills.py` 实现，不会出现两套行为。
+- 三个 skill 工具由 `api/skill_registry.py` 扫描 `SKILL.md` 后动态注册：新增一个 skill 目录并重启即多一个 MCP 工具；把 `enabled` 改为 `false` 对应工具会被摘掉（`sync_skill_tools()`）。工具的系统提示词来自 `SKILL.md` 的 `## 执行指令`，改该段即可生效，不用改代码。
 
 ## 与现有入口的关系
 
 | 入口 | 说明 |
 |---|---|
 | `POST /api/agent`、`/api/agent/stream` | 站内「资料库查询」助手使用，同一批 Agent 工具 |
-| `POST /api/skills/{plan,news,speech}` | 站内「策划工具」页使用 |
+| `GET /api/skills`、`POST /api/skills/run` | 站内「策划工具」页使用（按 skill 名经注册表分发；旧 `/api/skills/{plan,news,speech}` 保留兼容） |
 | `tools/skill_cli.py` | 给老师的 skill 安装包调用（含参考卡与语料，进程内跑） |
 | `api/mcp_server.py` | 本文件，给外部 MCP 客户端调用 |
 
@@ -93,4 +95,4 @@ cd campus-kb
 CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py
 ```
 
-覆盖：工具清单、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）。
+覆盖：工具清单、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）。

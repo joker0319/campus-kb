@@ -107,13 +107,16 @@ describe('策划工具页', () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(urlOf(url)).toBe('/api/skills/plan');
+    expect(urlOf(url)).toBe('/api/skills/run');
     expect(JSON.parse(bodyOf(init))).toEqual({
-      node: '开学',
-      period: '2026-09',
-      platform: 'wechat',
-      count: 3,
-      focus: '迎新服务',
+      skill: 'campus-content-plan',
+      params: {
+        node: '开学',
+        period: '2026-09',
+        platform: 'wechat',
+        count: 3,
+        focus: '迎新服务',
+      },
     });
     expect(screen.getByText('对标写法参考 1 篇（只借写法，不作事实来源）')).toBeTruthy();
     expect(screen.getByText('开学典礼举行')).toBeTruthy();
@@ -146,16 +149,19 @@ describe('策划工具页', () => {
       expect(screen.getByText('草稿文件：/data/skill-drafts/news-1.md')).toBeTruthy(),
     );
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(urlOf(url)).toBe('/api/skills/news');
+    expect(urlOf(url)).toBe('/api/skills/run');
     expect(JSON.parse(bodyOf(init))).toEqual({
-      who: '香港城市大学（东莞）',
-      what: '举行招生宣讲会',
-      when: '2026-12-18',
-      where: '东莞松山湖',
-      result: '300 人参加',
-      background: '',
-      requirements: '',
-      platform: 'wechat',
+      skill: 'campus-news-release',
+      params: {
+        who: '香港城市大学（东莞）',
+        what: '举行招生宣讲会',
+        when: '2026-12-18',
+        where: '东莞松山湖',
+        result: '300 人参加',
+        background: '',
+        requirements: '',
+        platform: 'wechat',
+      },
     });
     expect(screen.getByText('未发现问题')).toBeTruthy();
   });
@@ -186,18 +192,21 @@ describe('策划工具页', () => {
       expect(screen.getByText('草稿文件：/data/skill-drafts/speech-1.md')).toBeTruthy(),
     );
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(urlOf(url)).toBe('/api/skills/speech');
+    expect(urlOf(url)).toBe('/api/skills/run');
     expect(JSON.parse(bodyOf(init))).toEqual({
-      occasion: '开学典礼',
-      event: '2027年开学典礼',
-      speaker: '校长',
-      speakerName: '',
-      date: '',
-      place: '',
-      audience: '2027级新生',
-      highlights: '科研进展',
-      length: '',
-      requirements: '',
+      skill: 'campus-principal-speech',
+      params: {
+        occasion: '开学典礼',
+        event: '2027年开学典礼',
+        speaker: '校长',
+        speaker_name: '',
+        date: '',
+        place: '',
+        audience: '2027级新生',
+        highlights: '科研进展',
+        length: '',
+        requirements: '',
+      },
     });
     expect(screen.getByText(/大家好！/)).toBeTruthy();
   });

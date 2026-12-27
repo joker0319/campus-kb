@@ -336,6 +336,18 @@ def _clean_internal_terms(markdown: str) -> str:
     return text
 
 
+def _skill_instructions(name: str, default: str) -> str:
+    """取 SKILL.md `## 执行指令` 作为系统提示词；没有则回退到代码内置默认。
+
+    这样改 SKILL.md 就能调整 skill 行为（热加载），不用改代码或重启；
+    事实红线仍由代码统一追加，避免被误删。
+    """
+    from . import skill_registry
+
+    text = skill_registry.instructions(name).strip()
+    return text or default
+
+
 async def _call_text(
     system_prompt: str,
     user_prompt: str,
@@ -351,7 +363,7 @@ async def _call_text(
 
 # ---------------------------------------------------------------- 1. 内容策划
 
-PLAN_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的内容策划编辑。
+PLAN_INSTRUCTIONS = """你是香港城市大学（东莞）媒体传讯处的内容策划编辑。
 根据用户给的节点、档期与平台，结合【本校素材】与【对标写法参考】，输出可直接执行的选题清单。
 
 规则：
@@ -368,7 +380,8 @@ PLAN_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的内容策
 - 内容要点：...
 - 借鉴要点：...
 （编号连续，共 N 条，N 按用户要求）
-""" + _FACT_GUARDRAIL
+"""
+PLAN_SYSTEM = PLAN_INSTRUCTIONS + _FACT_GUARDRAIL  # 兼容旧引用；执行时以 SKILL.md 为准
 
 
 async def plan_content(
@@ -410,7 +423,8 @@ async def plan_content(
         + f"{ref_block}\n"
         f"请按模板输出 {count} 条选题，直接输出 Markdown。"
     )
-    markdown = _clean_internal_terms(await _call_text(PLAN_SYSTEM, user_prompt, settings, client))
+    system_prompt = _skill_instructions("campus-content-plan", PLAN_INSTRUCTIONS) + _FACT_GUARDRAIL
+    markdown = _clean_internal_terms(await _call_text(system_prompt, user_prompt, settings, client))
     title = f"内容策划｜{node}｜{label}"
     draft = save_draft("plan", title, markdown)
     return {
@@ -423,6 +437,16 @@ async def plan_content(
 
 
 # ---------------------------------------------------------------- 2. 新闻稿
+
+NEWS_INSTRUCTIONS = """你是香港城市大学（东莞）媒体传讯处的新闻稿撰稿人。把用户给出的「谁、何时、何地、做了什么、成果」等要素写成可直接发布的公众号新闻稿。
+
+写作要求：
+1. 标题简洁有力，不夸张、不标题党；出现学校时用规范全称「香港城市大学（东莞）」或简称「港城莞」。
+2. 导语用一句话交代清楚人物/事件/时间/地点与成果，不复述首段。
+3. 正文分小标题、段落简洁完整，先写事实与成果，再补背景；承载事实的段落按素材编号标注引用 [A#]。
+4. 要素缺失时用泛化表述或省略，不得编造人名、职务、日期、数字、奖项。
+5. 只写新闻稿正文，不写「以下是新闻稿」之类的说明，不用代码围栏。"""
+
 
 def news_topic(
     who: str,
@@ -478,7 +502,10 @@ async def write_news(
     query = " ".join(x.strip() for x in (what, who, result, where) if x and x.strip())
     refs = benchmark_refs(query=query, k=3)
     title_block = title_pattern_block(node=occasion_node(topic))
-    extra = "\n".join(p for p in (title_block, _ref_block(refs, _NEWS_REF_PURPOSE), _FACT_GUARDRAIL) if p)
+    instructions = _skill_instructions("campus-news-release", NEWS_INSTRUCTIONS)
+    extra = "\n".join(
+        p for p in (instructions, title_block, _ref_block(refs, _NEWS_REF_PURPOSE), _FACT_GUARDRAIL) if p
+    )
 
     data = await compose.compose_article(
         topic, rules or [], settings=settings, client=client,
@@ -516,7 +543,7 @@ def _review_markdown(markdown: str, rules: list[dict[str, Any]]) -> dict[str, An
         ],
     }
 
-SPEECH_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的讲稿撰稿人，为学校领导撰写活动致辞稿。
+SPEECH_INSTRUCTIONS = """你是香港城市大学（东莞）媒体传讯处的讲稿撰稿人，为学校领导撰写活动致辞稿。
 
 规则：
 1. 致辞必须围绕【活动要素】里的场合与活动内容写：把活动主题、意义、亮点自然落到「场合意义」「期望寄语」里，不要写成任何场合都能用的通用套话。
@@ -526,7 +553,8 @@ SPEECH_SYSTEM = """你是香港城市大学（东莞）媒体传讯处的讲稿�
 5. 篇幅与时长按用户要求；没给就写 1000 字左右（约 6–8 分钟）。
 6. 结构参考：称呼问候 → 场合与意义 → 回顾与学校进展（只写素材里有的）→ 期望/寄语 → 致谢与祝愿。
 7. 【标题范式卡】与对标参考只借结构与句式：不得照抄原句，不得在致辞中出现对标高校的校名（含简称）、人名或其数据。
-""" + _FACT_GUARDRAIL
+"""
+SPEECH_SYSTEM = SPEECH_INSTRUCTIONS + _FACT_GUARDRAIL  # 兼容旧引用；执行时以 SKILL.md 为准
 
 _OCCASION_NODES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("开学", "迎新", "入学"), "开学"),
@@ -595,8 +623,11 @@ async def write_speech(
         + (f"{ref_block}\n" if ref_block else "")
         + "请直接输出致辞正文（Markdown），不要解释。"
     )
+    speech_instructions = _skill_instructions("campus-principal-speech", SPEECH_INSTRUCTIONS)
     markdown = _clean_internal_terms(
-        await _call_text(f"{SPEECH_SYSTEM}\n{style_block}\n", user_prompt, settings, client)
+        await _call_text(
+            f"{speech_instructions}{_FACT_GUARDRAIL}\n{style_block}\n", user_prompt, settings, client
+        )
     )
     title = f"在{event.strip() or occasion}上的致辞"
     draft = save_draft("speech", title, markdown)

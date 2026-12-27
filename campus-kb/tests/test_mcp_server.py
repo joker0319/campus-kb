@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from api import deepseek, mcp_server, skills
+from api import deepseek, mcp_server, skill_registry, skills
 
 KB_ROOT = Path(__file__).resolve().parent.parent
 
@@ -24,6 +25,7 @@ EXPECTED_TOOLS = {
     "review_draft",
     "draft_article",
     "recommend_figures",
+    "list_skills",
     "content_plan",
     "news_release",
     "principal_speech",
@@ -159,3 +161,97 @@ def test_stdio_server_handshake_and_call() -> None:
                 assert "规则引擎校验完成" in _text(called)
 
     asyncio.run(scenario())
+
+
+def test_list_skills_tool_exposes_registry() -> None:
+    result = asyncio.run(mcp_server.mcp.call_tool("list_skills", {}))
+    data = json.loads(_text(result))
+    names = {m["name"] for m in data["items"]}
+    assert {"campus-content-plan", "campus-news-release", "campus-principal-speech"} <= names
+    plan = next(m for m in data["items"] if m["name"] == "campus-content-plan")
+    assert plan["mcpTool"] == "content_plan" and plan["hasInstructions"] is True
+    assert plan["version"] == "1.0.0"
+
+
+def test_skill_tools_sync_with_registry(
+    mock_cfg: deepseek.Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SKILL.md 增删改 → MCP 工具随之增减（禁用 content-plan 摘掉 content_plan，新 skill 自动出现）。"""
+    root = tmp_path / "skills"
+    files = {
+        "campus-content-plan": (
+            "---\nname: campus-content-plan\ndescription: 停用\nhandler: plan_content\n"
+            "enabled: false\nmcp_tool: content_plan\n---\n## 执行指令\n\nx\n"
+        ),
+        "demo-plan": (
+            "---\nname: demo-plan\ndescription: 演示 skill\nhandler: plan_content\n"
+            "mcp_tool: demo_plan\n---\n## 执行指令\n\n演示指令\n"
+        ),
+    }
+    for folder, body in files.items():
+        target = root / folder / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+    monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+    skill_registry.reset_cache()
+    try:
+        added = mcp_server.sync_skill_tools()
+        assert "demo_plan" in added and "content_plan" not in added
+        names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+        assert "demo_plan" in names and "content_plan" not in names
+        assert {"news_release", "principal_speech", "list_skills"} <= names
+        # 动态注册的工具可直接调用（走 run_skill → plan_content）
+        result = asyncio.run(mcp_server.mcp.call_tool("demo_plan", {"node": "开学", "count": 1}))
+        assert "草稿文件：" in _text(result)
+    finally:
+        monkeypatch.delenv("CAMPUS_SKILLS_DIR", raising=False)
+        skill_registry.reset_cache()
+        mcp_server.sync_skill_tools()
+    assert "content_plan" in {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+
+
+def test_list_skills_tool_exposes_registry() -> None:
+    result = asyncio.run(mcp_server.mcp.call_tool("list_skills", {}))
+    data = json.loads(_text(result))
+    names = {m["name"] for m in data["items"]}
+    assert {"campus-content-plan", "campus-news-release", "campus-principal-speech"} <= names
+    plan = next(m for m in data["items"] if m["name"] == "campus-content-plan")
+    assert plan["mcpTool"] == "content_plan" and plan["hasInstructions"] is True
+    assert plan["version"] == "1.0.0"
+
+
+def test_skill_tools_sync_with_registry(
+    mock_cfg: deepseek.Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SKILL.md 增删改 → MCP 工具随之增减（禁用 content-plan 摘掉 content_plan，新 skill 自动出现）。"""
+    root = tmp_path / "skills"
+    files = {
+        "campus-content-plan": (
+            "---\nname: campus-content-plan\ndescription: 停用\nhandler: plan_content\n"
+            "enabled: false\nmcp_tool: content_plan\n---\n## 执行指令\n\nx\n"
+        ),
+        "demo-plan": (
+            "---\nname: demo-plan\ndescription: 演示 skill\nhandler: plan_content\n"
+            "mcp_tool: demo_plan\n---\n## 执行指令\n\n演示指令\n"
+        ),
+    }
+    for folder, body in files.items():
+        target = root / folder / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+    monkeypatch.setenv("CAMPUS_SKILLS_DIR", str(root))
+    skill_registry.reset_cache()
+    try:
+        added = mcp_server.sync_skill_tools()
+        assert "demo_plan" in added and "content_plan" not in added
+        names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
+        assert "demo_plan" in names and "content_plan" not in names
+        assert {"news_release", "principal_speech", "list_skills"} <= names
+        # 动态注册的工具可直接调用（走 run_skill → plan_content）
+        result = asyncio.run(mcp_server.mcp.call_tool("demo_plan", {"node": "开学", "count": 1}))
+        assert "草稿文件：" in _text(result)
+    finally:
+        monkeypatch.delenv("CAMPUS_SKILLS_DIR", raising=False)
+        skill_registry.reset_cache()
+        mcp_server.sync_skill_tools()
+    assert "content_plan" in {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}

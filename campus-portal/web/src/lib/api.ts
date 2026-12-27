@@ -1242,11 +1242,42 @@ export interface SkillSpeechInput {
   readonly requirements?: string;
 }
 
-async function postSkill(path: string, payload: unknown, fallback: string): Promise<SkillResult> {
-  const r = await authFetch(path, {
+/** SKILL.md 注册表里的 skill 名称：前端只按名调用，是否启用/提示词都以注册表为准。 */
+export const SKILL_NAMES = {
+  plan: 'campus-content-plan',
+  news: 'campus-news-release',
+  speech: 'campus-principal-speech',
+} as const;
+
+export interface SkillMeta {
+  readonly name: string;
+  readonly description: string;
+  readonly version: string;
+  readonly handler: string;
+  readonly enabled: boolean;
+  readonly mcpTool?: string;
+  readonly hasInstructions?: boolean;
+  readonly source: string;
+  readonly chars: number;
+}
+
+/** 读取动态 skill 注册表（扫描 SKILL.md 得到的可用 skill 元数据）。 */
+export async function listSkills(): Promise<readonly SkillMeta[]> {
+  const r = await authFetch('/api/skills');
+  if (!r.ok) throw new Error(`获取 skill 列表失败（${r.status}）`);
+  const data = (await r.json()) as { items?: readonly SkillMeta[] };
+  return data.items ?? [];
+}
+
+async function runSkill(
+  skill: string,
+  params: Record<string, unknown>,
+  fallback: string,
+): Promise<SkillResult> {
+  const r = await authFetch('/api/skills/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ skill, params }),
   });
   if (!r.ok) {
     const data = (await r.json().catch(() => null)) as { detail?: unknown } | null;
@@ -1256,17 +1287,18 @@ async function postSkill(path: string, payload: unknown, fallback: string): Prom
   return (await r.json()) as SkillResult;
 }
 
-/** 内容策划：按节点出选题清单，落一份草稿文件。 */
+/** 内容策划：按节点出选题清单，落一份草稿文件（经注册表按名分发）。 */
 export function postSkillPlan(input: SkillPlanInput): Promise<SkillResult> {
-  return postSkill('/api/skills/plan', input, '内容策划生成失败');
+  return runSkill(SKILL_NAMES.plan, { ...input }, '内容策划生成失败');
 }
 
-/** 新闻稿：要素卡 → 新闻稿正文，落一份草稿文件。 */
+/** 新闻稿：要素卡 → 新闻稿正文，落一份草稿文件（经注册表按名分发）。 */
 export function postSkillNews(input: SkillNewsInput): Promise<SkillResult> {
-  return postSkill('/api/skills/news', input, '新闻稿生成失败');
+  return runSkill(SKILL_NAMES.news, { ...input }, '新闻稿生成失败');
 }
 
-/** 校长致辞：活动要素 → 致辞稿，落一份草稿文件。 */
+/** 校长致辞：活动要素 → 致辞稿，落一份草稿文件（经注册表按名分发）。 */
 export function postSkillSpeech(input: SkillSpeechInput): Promise<SkillResult> {
-  return postSkill('/api/skills/speech', input, '致辞生成失败');
+  const { speakerName = '', ...rest } = input;
+  return runSkill(SKILL_NAMES.speech, { ...rest, speaker_name: speakerName }, '致辞生成失败');
 }
