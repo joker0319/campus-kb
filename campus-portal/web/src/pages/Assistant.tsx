@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   clearAgentMemory,
   streamAgent,
+  streamAgentMulti,
   type AgentResult,
   type AgentStep,
   type ChatTurn,
+  type CollabEvent,
+  type MultiAgentResult,
 } from '../lib/api';
 import { SoftBackdrop } from '../components/SoftBackdrop';
 import { AppRail } from '../components/AppRail';
@@ -12,6 +15,7 @@ import { ComposeAvatar, ComposeTitle } from '../components/ComposeAvatar';
 import { ComposeComposer } from '../components/ComposeComposer';
 import cs from '../styles/composeChat.module.css';
 import { ComposeReply } from '../components/ComposeReply';
+import { CollabPanel } from '../components/CollabPanel';
 import { stepToComposeResult } from '../lib/composeReply';
 import {
   deleteDraftRemote,
@@ -28,6 +32,12 @@ type Turn = {
   readonly id: number;
   readonly query: string;
   readonly result?: AgentResult;
+  /** 本回合使用的协作模式：单 Agent 工具循环 / 多 Agent 事件驱动 */
+  readonly mode?: 'agent' | 'multi';
+  /** 多 Agent 回合的实时任务板事件（流式过程中累积，完成后清空） */
+  readonly liveEvents?: readonly CollabEvent[];
+  /** 多 Agent 回合的最终结果（任务板 + 验收 + 草稿） */
+  readonly multi?: MultiAgentResult;
   readonly error?: string;
   readonly pending?: boolean;
   /** 流式过程中已收到的回答文本与工具轨迹，done 后立刻清空 */
@@ -219,6 +229,7 @@ export default function Assistant() {
   const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
   const [sessionId, setSessionId] = useState<string>(restoreSession);
   const [turns, setTurns] = useState<readonly Turn[]>(restoreTurns);
+  const [mode, setMode] = useState<'agent' | 'multi'>('agent');
   // 回合递增 id：初始值取已恢复回合的最大 id，避免与历史 id 撞号
   const [seq, setSeq] = useState<number>(() => turns.reduce((max, t) => Math.max(max, t.id), 0));
 
@@ -280,20 +291,55 @@ export default function Assistant() {
     const query = draft.trim();
     if (!query || turns.some((t) => t.pending)) return;
     const id = seq + 1;
+    const useMulti = mode === 'multi';
     setSeq(id);
-    setTurns((prev) => [...prev, { id, query, pending: true }]);
+    setTurns((prev) => [...prev, { id, query, pending: true, mode }]);
     setScrollToId(id);
     setDraft('');
 
     // 把本轮之前的对话带进上下文；只取 user/assistant 文本，工具轨迹不入库
-    const history: ChatTurn[] = turns.flatMap((t) =>
-      t.result
+    const history: ChatTurn[] = turns.flatMap((t) => {
+      const answer = t.result?.answer ?? t.multi?.answer;
+      return answer
         ? [
             { role: 'user' as const, content: t.query },
-            { role: 'assistant' as const, content: t.result.answer },
+            { role: 'assistant' as const, content: answer },
           ]
-        : [],
-    );
+        : [];
+    });
+
+    if (useMulti) {
+      // 多 Agent 协作：不走逐字回放，任务板事件实时推进，done 后一次性给出结果
+      try {
+        const result = await streamAgentMulti(
+          query,
+          history,
+          {
+            onMeta: (meta) => patch(id, { model: meta.model }),
+            onEvent: (event) =>
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === id ? { ...t, liveEvents: [...(t.liveEvents ?? []), event] } : t,
+                ),
+              ),
+          },
+          sessionId,
+        );
+        patch(id, {
+          multi: result,
+          model: result.model,
+          pending: false,
+          liveEvents: undefined,
+        });
+      } catch (err: unknown) {
+        patch(id, {
+          error: err instanceof Error ? err.message : '调用失败',
+          pending: false,
+          liveEvents: undefined,
+        });
+      }
+      return;
+    }
 
     // 模型 chunk 不均匀，逐字回放避免回答「一堆一堆」地跳。
     // 定义在 try 之外：出错时也要能停掉，否则回放会继续覆盖已清空的状态
@@ -360,6 +406,26 @@ export default function Assistant() {
             </a>
             <span className={cs.barName}>资料库查询</span>
             <span className={cs.barTag}>查规范、翻档案、问选题，对话里直接用</span>
+            <div className={s.modeSwitch} role="group" aria-label="协作模式">
+              <button
+                type="button"
+                className={mode === 'agent' ? `${s.modeBtn} ${s.modeBtnActive}` : s.modeBtn}
+                aria-pressed={mode === 'agent'}
+                onClick={() => setMode('agent')}
+                title="单 Agent：模型自选工具，逐个执行"
+              >
+                单 Agent
+              </button>
+              <button
+                type="button"
+                className={mode === 'multi' ? `${s.modeBtn} ${s.modeBtnActive}` : s.modeBtn}
+                aria-pressed={mode === 'multi'}
+                onClick={() => setMode('multi')}
+                title="多 Agent：共享任务板 + 能力声明 + 协调器调度"
+              >
+                多 Agent 协作
+              </button>
+            </div>
             <button
               type="button"
               className={cs.newChat}
@@ -400,9 +466,13 @@ export default function Assistant() {
                     <div className={cs.userBubble}>{t.query}</div>
                     {t.pending ? (
                       <div className={cs.botMsg}>
-                        <span className={s.ansTool}>Agent</span>
+                        <span className={s.ansTool}>
+                          {t.mode === 'multi' ? '多 Agent' : 'Agent'}
+                        </span>
                         {t.model ? <span className={s.ansAi}>{t.model}</span> : null}
-                        {t.streamText ? (
+                        {t.mode === 'multi' ? (
+                          <CollabPanel events={t.liveEvents ?? []} pending />
+                        ) : t.streamText ? (
                           <p className={`${s.ansSummary} ${s.ansAiText}`}>
                             {cleanAnswer(t.streamText)}
                             <span className={s.streamCursor} aria-hidden="true" />
@@ -414,7 +484,7 @@ export default function Assistant() {
                               : '正在判断该用哪个工具…'}
                           </p>
                         )}
-                        {t.streamSteps && t.streamSteps.length > 0 ? (
+                        {t.mode !== 'multi' && t.streamSteps && t.streamSteps.length > 0 ? (
                           <StepsView steps={t.streamSteps} />
                         ) : null}
                       </div>
@@ -422,6 +492,19 @@ export default function Assistant() {
                       <div className={cs.botMsg}>
                         <p className={cs.errorText}>查询失败：{t.error}</p>
                         <p className={s.ansEmpty}>请确认后端服务正常，或稍后重试。</p>
+                      </div>
+                    ) : t.multi ? (
+                      <div className={cs.botMsg}>
+                        <span className={s.ansTool}>多 Agent</span>
+                        <span className={s.ansAi}>{t.multi.intent?.label ?? '协作'}</span>
+                        <p className={`${s.ansSummary} ${s.ansAiText}`}>
+                          {cleanAnswer(t.multi.answer)}
+                        </p>
+                        <CollabPanel result={t.multi} />
+                        <p className={s.ansAiNote}>
+                          多 Agent
+                          协作由协调器调度：理解、风险、上下文、成稿、质检、后处理、回复分工协作；事实与结论只来自本地知识库与规则引擎。
+                        </p>
                       </div>
                     ) : t.result ? (
                       <div className={cs.botMsg}>
@@ -454,7 +537,11 @@ export default function Assistant() {
             onSend={() => void send()}
             placeholder="今天帮你查点什么？问规范、翻档案、找选题，一句话就行"
             ariaLabel="助手输入框"
-            hint="资料库查询 · Enter 发送 · Shift+Enter 换行"
+            hint={
+              mode === 'multi'
+                ? '多 Agent 协作 · Enter 发送 · Shift+Enter 换行'
+                : '资料库查询 · Enter 发送 · Shift+Enter 换行'
+            }
             disabled={turns.some((t) => t.pending)}
             sendLabel="发送"
             minLength={1}

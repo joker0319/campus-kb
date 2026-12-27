@@ -314,6 +314,178 @@ export async function streamAgent(
   return box.result;
 }
 
+/** 多 Agent 协作（event_driven_multi_agent）：注册表、任务板与验收（见 campus-kb/api/multi_agent.py） */
+export interface AgentProfileInfo {
+  readonly name: string;
+  readonly role: string;
+  readonly description: string;
+  readonly capabilities: readonly string[];
+  readonly cost: number;
+  readonly priority: number;
+}
+
+export interface CollabTask {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly capability: string;
+  readonly status: string;
+  readonly agent: string;
+  readonly role: string;
+  readonly round: number;
+  readonly cost: number;
+  readonly summary: string;
+  readonly detail?: string;
+  readonly error?: string;
+  readonly dependsOn?: readonly string[];
+}
+
+export interface CollabEvent {
+  readonly type: string;
+  readonly seq?: number;
+  readonly at?: number;
+  readonly round?: number;
+  readonly actor?: string;
+  readonly taskId?: string | null;
+  readonly message?: string;
+  readonly kind?: string;
+  readonly role?: string;
+  readonly capability?: string;
+  readonly approved?: boolean;
+  readonly required?: number;
+  readonly remaining?: number;
+  readonly accepted?: boolean;
+  readonly [key: string]: unknown;
+}
+
+export interface CollabCheck {
+  readonly name: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export interface CollabAcceptance {
+  readonly accepted: boolean;
+  readonly checks: readonly CollabCheck[];
+  readonly reasons: readonly string[];
+}
+
+export interface CollabBoardSummary {
+  readonly runId: string;
+  readonly question: string;
+  readonly rounds: number;
+  readonly vetoed: boolean;
+  readonly budget: { readonly used: number; readonly limit: number };
+  readonly counts: Record<string, number>;
+  readonly tasks: readonly CollabTask[];
+  readonly events: readonly CollabEvent[];
+  readonly artifacts: readonly string[];
+}
+
+export interface MultiAgentResult {
+  readonly answer: string;
+  readonly accepted: boolean;
+  readonly acceptance: CollabAcceptance;
+  readonly intent: {
+    readonly kind?: string;
+    readonly label?: string;
+    readonly reason?: string;
+    readonly params?: Record<string, unknown>;
+  };
+  readonly runtime: string;
+  readonly model: string;
+  readonly runId?: string;
+  readonly rounds?: number;
+  readonly budget: { readonly used: number; readonly limit: number };
+  readonly agents: readonly AgentProfileInfo[];
+  readonly steps: readonly CollabTask[];
+  readonly board: CollabBoardSummary;
+  /** 成稿意图带完整草稿，结构与 /api/compose 相同，可直接交给成稿卡片渲染 */
+  readonly draft?: Record<string, unknown>;
+  readonly plan?: { readonly kind?: string; readonly title?: string; readonly markdown?: string };
+}
+
+export interface MultiAgentStreamHandlers {
+  onMeta?: (meta: { model?: string; agents?: readonly AgentProfileInfo[] }) => void;
+  /** 任务板事件：task.published / task.claimed / task.completed / budget.exhausted / acceptance 等 */
+  onEvent?: (event: CollabEvent) => void;
+  onDone?: (result: MultiAgentResult) => void;
+}
+
+type MultiAgentStreamFrame = CollabEvent & {
+  model?: string;
+  agents?: readonly AgentProfileInfo[];
+  result?: MultiAgentResult;
+  message?: string;
+};
+
+/** 多 Agent 协作流式接口：任务板事件实时下发，done 时给出完整结果与验收结论。 */
+export async function streamAgentMulti(
+  message: string,
+  history: readonly ChatTurn[] = [],
+  handlers: MultiAgentStreamHandlers = {},
+  sessionId?: string,
+  signal?: AbortSignal,
+): Promise<MultiAgentResult> {
+  const r = await authFetch('/api/agent/multi/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ message, history, sessionId: sessionId || undefined }),
+    signal,
+  });
+  if (!r.ok) {
+    const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
+    throw new Error(detail?.detail || `多 Agent 接口返回 ${r.status}`);
+  }
+  if (!r.body) throw new Error('当前浏览器不支持流式读取');
+
+  const reader = r.body.getReader();
+  const decoder = new TextDecoder();
+  const box: { result: MultiAgentResult | null } = { result: null };
+  let buffer = '';
+
+  const handle = (frame: string) => {
+    const line = frame.split('\n').find((ln) => ln.startsWith('data:'));
+    if (!line) return;
+    let event: MultiAgentStreamFrame;
+    try {
+      event = JSON.parse(line.slice(5).trim()) as MultiAgentStreamFrame;
+    } catch {
+      return;
+    }
+    if (event.type === 'meta') {
+      handlers.onMeta?.({ model: event.model, agents: event.agents });
+    } else if (event.type === 'done' && event.result) {
+      box.result = event.result;
+      handlers.onDone?.(event.result);
+    } else if (event.type === 'error') {
+      throw new Error(event.message || '多 Agent 调用失败，请重试');
+    } else {
+      handlers.onEvent?.(event);
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut = buffer.indexOf('\n\n');
+      while (cut >= 0) {
+        const frame = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        handle(frame);
+        cut = buffer.indexOf('\n\n');
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!box.result) throw new Error('回答中断，没有收到完整结果');
+  return box.result;
+}
+
 /** POST /api/compose 文章生成（见 campus-kb/api/compose.py / schemas.py） */
 export interface ComposeSource {
   readonly ref: string;

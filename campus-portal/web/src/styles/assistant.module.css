@@ -598,3 +598,188 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* 单 Agent / 多 Agent 模式切换 */
+.modeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--sunk);
+  border: 1px solid var(--line);
+}
+.modeBtn {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 140ms ease,
+    background 140ms ease;
+}
+.modeBtn:hover:not(.modeBtnActive) {
+  color: var(--brand);
+}
+.modeBtnActive {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+/* 多 Agent 协作任务板 */
+.collab {
+  margin: 4px 0 10px;
+  padding: 12px 13px;
+  border: 1px solid color-mix(in srgb, var(--brand) 18%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--sunk) 62%, var(--surface));
+}
+.collabHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+.collabTitle {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.collabMeta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.collabEmpty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.collabFeed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.collabFeedItem {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.collabActor {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--brand);
+  border: 1px solid color-mix(in srgb, var(--brand) 35%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.collabMsg {
+  word-break: break-word;
+}
+.collabAccepted,
+.collabRejected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 8px 10px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+.collabAccepted {
+  background: color-mix(in srgb, var(--ok, #2f8f5b) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ok, #2f8f5b) 28%, var(--line));
+}
+.collabRejected {
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--line));
+}
+.collabReasons {
+  color: var(--ink-2);
+  word-break: break-word;
+}
+.collabChecks {
+  width: 100%;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.collabTasks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.collabTask {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.collabTask[data-status='failed'],
+.collabTask[data-status='skipped'],
+.collabTask[data-status='cancelled'] {
+  opacity: 0.78;
+}
+.collabTaskHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.collabRole {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--paper);
+  background: var(--ink);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.collabTaskTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.collabStatus {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.collabTask[data-status='done'] .collabStatus {
+  color: var(--brand);
+}
+.collabTask[data-status='failed'] .collabStatus {
+  color: var(--warn);
+}
+.collabTaskSummary {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-3);
+  word-break: break-word;
+}
+.collabDraft {
+  margin-top: 10px;
+}

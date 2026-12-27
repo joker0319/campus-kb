@@ -578,3 +578,41 @@ class DeadLetterItem(BaseModel):
 class DeadLetterListResponse(BaseModel):
     total: int
     items: list[DeadLetterItem]
+
+
+class AgentInfo(BaseModel):
+    """多 Agent 注册表里一个 Agent 的能力声明。"""
+
+    name: str
+    role: str
+    description: str
+    capabilities: list[str]
+    cost: int
+    priority: int
+
+
+class AgentsResponse(BaseModel):
+    runtime: str
+    budget: int
+    maxRounds: int
+    maxTasks: int
+    agents: list[AgentInfo]
+
+
+class MultiAgentResponse(BaseModel):
+    """一次事件驱动多 Agent 协作的完整结果（含任务板与最终验收）。"""
+
+    answer: str
+    accepted: bool
+    acceptance: dict
+    intent: dict
+    runtime: str
+    model: str
+    runId: str | None = None
+    rounds: int | None = None
+    budget: dict
+    agents: list[AgentInfo]
+    steps: list[dict]
+    board: dict
+    draft: dict | None = None
+    plan: dict | None = None

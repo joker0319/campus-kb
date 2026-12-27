@@ -42,6 +42,7 @@ from . import jobs as jobs_store  # noqa: E402
 from . import feedback  # noqa: E402
 from . import figures  # noqa: E402
 from . import memory  # noqa: E402
+from . import multi_agent  # noqa: E402
 from . import pipeline  # noqa: E402
 from . import search as corpus_search  # noqa: E402
 from . import skill_registry  # noqa: E402
@@ -54,6 +55,8 @@ from .schemas import (  # noqa: E402
     OutlineReviseRequest,
     AgentRequest,
     AgentResponse,
+    AgentsResponse,
+    MultiAgentResponse,
     ArchiveArticleResponse,
     ArchiveResponse,
     AuthCodeRequest,
@@ -444,6 +447,82 @@ async def clear_agent_memory(session_id: str, user: UserDep) -> dict[str, bool]:
     """清空会话记忆，供前端「新对话」调用；非法 id 视为无记录，不报错。"""
     memory.clear(session_id)
     return {"ok": True}
+
+
+@app.get("/api/agents", response_model=AgentsResponse)
+def list_agents(user: UserDep) -> AgentsResponse:
+    """多 Agent 协作注册表：每个 Agent 的职责与能力声明、默认预算与轮次上限。"""
+    return AgentsResponse(**multi_agent.registry())
+
+
+@app.post("/api/agent/multi", response_model=MultiAgentResponse)
+async def agent_multi(req: AgentRequest, engine: EngineDep, user: UserDep) -> MultiAgentResponse:
+    """多 Agent 协作（event_driven_multi_agent）：共享任务板 + 能力声明 + 协调器控制。
+
+    与 /api/agent 并存：这里固定走事件驱动多 Agent 运行时，返回任务板、事件流与最终验收。
+    未配置密钥 503；上游失败 502；参数校验失败 400。
+    """
+    try:
+        history, brief = _agent_context(req)
+        result = await multi_agent.run_multi_agent(
+            req.message, engine[0], history=history, session_id=req.sessionId or None, brief=brief
+        )
+    except deepseek.DeepSeekNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except deepseek.DeepSeekUnavailable as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if req.sessionId:
+        memory.append(req.sessionId, req.message, result["answer"])
+    return MultiAgentResponse(**result)
+
+
+@app.post("/api/agent/multi/stream")
+async def agent_multi_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
+    """多 Agent 协作流式版（SSE）：meta → 任务板事件 → acceptance → done。
+
+    事件类型：run.started / task.published / task.claimed / task.completed /
+    task.failed / task.skipped / task.cancelled / budget.exhausted / run.vetoed /
+    acceptance / run.finished / done / error。
+    """
+    if not deepseek.get_settings().configured:
+        raise HTTPException(
+            status_code=503,
+            detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥",
+        )
+
+    history, brief = _agent_context(req)
+
+    async def frames():
+        try:
+            async for event in multi_agent.run_multi_agent_stream(
+                req.message, engine[0], history=history, session_id=req.sessionId or None, brief=brief
+            ):
+                if event.get("type") == "done" and req.sessionId:
+                    answer = (event.get("result") or {}).get("answer", "")
+                    memory.append(req.sessionId, req.message, answer)
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except (
+            deepseek.DeepSeekUnavailable,
+            deepseek.DeepSeekNotConfigured,
+            KeyError,
+            IndexError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            payload = {"type": "error", "message": str(exc)}
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/compose")

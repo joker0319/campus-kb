@@ -297,6 +297,11 @@ def reply(messages: list[dict[str, Any]], *, json_mode: bool = False,
             "（离线演示模式）根据知识库片段，相关口径以规则与档案原文为准；"
             "当前为 mock 模型，未调用真实模型生成回答。"
         )
+    elif "【多Agent自由问答】" in system:
+        content = (
+            "（离线演示模式）当前为 mock 模型，未调用真实模型；"
+            "可以问我规范、档案与选题，或让我成稿。"
+        )
     else:
         content = "文风以短句、第一人称见长，语气亲切自然，段落简短，常用场景切入与互动提问。（离线演示）"
     return {"content": content, "tool_calls": []}

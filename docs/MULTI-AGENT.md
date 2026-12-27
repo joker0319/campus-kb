@@ -1,0 +1,134 @@
+# 多 Agent 协作（event_driven_multi_agent）
+
+把内容助手的职责从「一个系统提示词 + 一串工具」拆成 **7 个各管一段的 Agent**，跑在事件驱动运行时上：共享任务板、能力声明、协调器统一控制轮次 / 预算 / 安全审查 / 最终采纳。
+
+设计参考 MindBridge 的多 Agent 协作思路（`event_driven_multi_agent`），并按本项目的业务落成可运行实现：
+
+- 单一 prompt 很难同时兼顾「理解、风险、上下文、回复、后处理」——例如写稿前要先拦风险、查规范要只看规则库、校验结论必须来自规则引擎而不是模型、成稿后还要经发前检查与输出审查；
+- 把职责拆开后，每类 Agent 只做一件事，各自的能力声明、预算成本、是否接单都写在注册表里，协调器不直接调 Agent，只经任务板发布任务、监听事件、决定最终是否采纳。
+
+## 模块
+
+| 文件 | 作用 |
+| --- | --- |
+| `campus-kb/api/agent_runtime.py` | 与业务无关的调度内核：`TaskBoard`、`BaseAgent`、`AgentProfile`、`AgentOutput`、`Budget`、`run_event_driven` |
+| `campus-kb/api/multi_agent.py` | 7 个内容业务 Agent、确定性意图判定、工作流（事件 → 后续任务）、验收规则、对外入口 |
+| `campus-kb/api/main.py` | `GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream` |
+| `campus-portal/web/src/components/CollabPanel.tsx` | 助手页「多 Agent 协作」模式的任务板 / 事件流 / 验收 / 成稿卡片 |
+| `campus-kb/tests/test_agent_runtime.py` | 运行时 21 条：能力认领、优先级、依赖、预算、否决、超时重试、预算退还、并发取消、产物隔离、轮次、任务上限 |
+| `campus-kb/tests/test_multi_agent.py` | 业务 54 条：意图与多轮追问、各流程端到端、修订与降级、安全拦截、验收、流式、接口契约、任务限制配置 |
+
+## 职责拆分
+
+| Agent | 角色 | capabilities | 价格 | 做什么 |
+| --- | --- | --- | --- | --- |
+| `interpreter` | 理解 | `understand` | 0 | 确定性规则判意图（规范 / 档案 / 校验 / 成稿 / 策划 / 选题 / 自由问答），抽平台、关键词、月份、策划节点等参数 |
+| `guardian` | 风险 | `safety` | 0 | 输入与输出安全审查（复用 `risk.check_topic`：敏感主题、主权表述、提示注入），命中即 `approved=False` 一票否决 |
+| `researcher` | 上下文 | `context` | 0 | 规范检索、档案检索、档案时间线、往期选题：只用本地规则库与档案库，结果带出处 |
+| `writer` | 成稿 | `compose` | 1 | 公众号 / 小红书成稿、按发前检查结果修订、内容策划（`skills.plan_content`） |
+| `checker` | 质检 | `review` | 0 | 规则引擎校验（`checker.py`）与成稿发前检查，只报命中、不改结论 |
+| `post` | 后处理 | `postprocess` | 0 | 配图占位匹配（`compose.attach_figures`），失败不阻断回复 |
+| `responder` | 回复 | `respond` | 0（自由问答 1） | 按意图只复述板上证据组织答复；只有自由问答才调模型 |
+
+`GET /api/agents` 返回同一份注册表，前端与文档都读它。
+
+## 事件驱动流程
+
+1. 协调器在任务板发布 `understand` 任务，按能力声明找 Agent；`interpreter` 接手产出意图；
+2. 任务完成事件触发 `safety.input`；输入被拦截则协调器立刻停止并返回拒答，**不调用模型**；
+3. 通过后按意图发布业务任务，完成事件继续派生后续任务：
+
+| 意图 | 任务链 |
+| --- | --- |
+| 规范查询 `rules` | `context.rules` → `respond` → `safety.output` |
+| 档案检索 `archive` | `context.archive` 或 `context.timeline` → `respond` → `safety.output` |
+| 选题参谋 `topics` | `context.topics` → `respond` → `safety.output` |
+| 稿件校验 `review` | `review.draft` → `respond` → `safety.output` |
+| 文章成稿 `write` | `compose.article` → `review.article` →（有 error 且预算允许）`revise.article` → `review.article` → `postprocess.article` → `respond` → `safety.output` |
+| 内容策划 `plan` | `compose.plan` → `respond` → `safety.output` |
+| 自由问答 `chat` | `respond`（调模型）→ `safety.output` |
+
+- 阶段之间不直接调用，只通过黑板产物交换：`intent` / `evidence` / `draft` / `review` / `figures` / `plan` / `reply` / `safety.input` / `safety.output` / `revision`；
+- 同轮就绪的任务并发执行（`asyncio.wait`，先完成先处理），完成顺序回写任务板；某个任务否决时立即取消同轮仍在运行的兄弟任务并退回其预算；
+- 每个任务的状态变化都落事件：`run.started`、`task.published`、`task.claimed`、`task.completed`、`task.failed`、`task.retry`、`task.skipped`、`task.cancelled`、`run.vetoed`、`budget.exhausted`、`run.stalled`、`rounds.exhausted`、`acceptance`、`run.finished`；
+- 产物按任务隔离：`TaskBoard.task_artifacts[taskId]` 保存每个任务自己的产物，并发检索 / 检查写同名 `evidence` / `review` 时不会互相覆盖，`artifacts` 仍保留最新值供回复组装。
+
+### 协调器控制
+
+| 控制项 | 默认 | 说明 |
+| --- | --- | --- |
+| 轮次上限 | 12（`CAMPUS_MULTI_AGENT_MAX_ROUNDS`） | 每轮派发一批就绪任务；成稿 + 修订 + 复检 + 后处理 + 输出审查约 9 轮。超限补发 `rounds.exhausted`、未完成任务跳过 |
+| 模型调用预算 | 4（`CAMPUS_MULTI_AGENT_BUDGET`） | 按任务声明 cost 扣减（成稿 / 修订 / 策划 / 自由问答各 1）；预算不足跳过任务并标记验收不通过，可选修订则跳过并保留草稿；任务失败 / 超时 / 被否决取消会退回预算 |
+| 单任务超时 | 90 秒（`CAMPUS_MULTI_AGENT_TASK_TIMEOUT`） | 单个任务执行超过时限按失败处理并退回预算，避免模型卡住拖垮整次协作 |
+| 任务重试 | 2 次（`CAMPUS_MULTI_AGENT_TASK_ATTEMPTS`） | 任务失败 / 超时自动重试，发 `task.retry` 事件并重新扣费；耗尽后记 `failed`，依赖它的任务跳过 |
+| 任务上限 | 16 | 防止工作流异常膨胀，超限 `task.rejected` |
+| 安全审查 | 两处 | 输入审查在检索 / 成稿前，输出审查扫描成稿正文 + 回复；任何一处 `approved=False` → 一票否决、取消待办、不采纳、拦截内容不下发 |
+| 最终采纳 | 5 项检查 | 安全审查通过 / 必要产物存在 / 回复已生成 / 成稿时发前检查零 error / 预算未耗尽；任一不通过 → `accepted=False` 并给出原因，回复仍如实返回并标注未通过原因 |
+
+失败与降级：
+
+- 单个任务异常 / 超时先按上限重试（默认 2 次），仍失败记 `failed` 且不残留预算占用；依赖它的任务被跳过（详情标注阻塞依赖）并记 `run.stalled`；
+- 自动修订失败不覆盖原稿，保留原稿与问题清单继续复检、回复与验收；
+- 配图失败跳过配图，不影响回复。
+
+## 接口
+
+```http
+GET  /api/agents               注册表（Agent 职责 / 能力 / 成本 / 默认轮次预算）
+POST /api/agent/multi          运行一次，返回 MultiAgentResponse（answer/accepted/acceptance/intent/board/draft...）
+POST /api/agent/multi/stream   同一运行，SSE 事件流：meta → 任务板事件 → acceptance → run.finished → done（或 error）
+```
+
+请求体同 `/api/agent`：`{"message": "...", "history": [...], "sessionId": "..."}`。意图判定会读 `history` 解析追问：「那再写一篇」沿用上一轮主题与平台，「那 10 月呢」沿用选题范围并换月份，「第 2 点展开」交给自由问答结合历史展开。与单 Agent 共用会话记忆与草稿：
+
+- `done` 后问答追加到 `memory`（`sessionId` 存在时）；
+- 成稿意图成功后写回会话草稿（`memory.save_draft`），切回单 Agent 助手可以接着改稿 / 配图 / 导出；
+- 校验类意图的短指令（如「帮我检查一下」）会优先检查会话最近一份草稿。
+
+SSE 事件示例（节选）：
+
+```json
+{"type":"meta","runtime":"event_driven_multi_agent","model":"deepseek-chat","agents":[...],"maxRounds":12,"budget":4}
+{"type":"run.started","seq":1,"actor":"coordinator","message":"协调器启动：7 个 Agent 待命，轮次上限 12，模型调用预算 4"}
+{"type":"task.published","seq":2,"taskId":"t1","message":"理解用户请求","capability":"understand","kind":"understand"}
+{"type":"task.claimed","seq":3,"actor":"interpreter","taskId":"t1","message":"理解｜interpreter 接手「理解用户请求」","role":"理解","cost":0}
+{"type":"task.completed","seq":4,"actor":"interpreter","taskId":"t1","message":"意图：规范查询（命中规范类问法）"}
+...
+{"type":"acceptance","message":"最终采纳：通过","acceptance":{"accepted":true,"checks":[...],"reasons":[]}}
+{"type":"run.finished","message":"运行结束：5 轮，预算 0/4，已采纳","accepted":true}
+{"type":"done","result":{"answer":"...","accepted":true,...}}
+```
+
+前端入口：助手页顶部在「单 Agent / 多 Agent 协作」间切换；多 Agent 模式运行中实时展示共享任务板事件，完成后展示任务列表、验收结论与成稿卡片。
+
+## 配置
+
+`.env.example` 新增：
+
+```dotenv
+# 可选：多 Agent 协作（api/multi_agent.py）
+CAMPUS_MULTI_AGENT_BUDGET=4
+CAMPUS_MULTI_AGENT_MAX_ROUNDS=12
+# 单个任务最长执行秒数与最多尝试次数（含首次；失败/超时自动重试）
+CAMPUS_MULTI_AGENT_TASK_TIMEOUT=90
+CAMPUS_MULTI_AGENT_TASK_ATTEMPTS=2
+```
+
+`CAMPUS_AI_PROVIDER=mock` 时全流程离线可跑（意图 → 风控 → 检索 → 回复 / 成稿 → 输出审查 → 验收），用于演示与测试。
+
+## 扩展
+
+- **加一个 Agent**：继承 `BaseAgent`，声明 `profile = AgentProfile(name, role, description, capabilities, cost, priority)`，实现 `accepts(task, board)`（可按任务参数补充拒绝条件）与 `handle(task, board, context)` 返回 `AgentOutput`，再加入 `build_agents()` 与（必要时）`_workflow` 的分支；
+- **改工作流**：只改 `_workflow(board, task, output)`，在任务完成事件后发布后续任务；不需要改运行时；
+- **改验收**：只改 `acceptance(board)`，往 `checks` 加检查项即可；
+- **对话式「聊天追问」**：`interpreter` 目前是确定性规则，不花预算、可复现；如果以后要接模型判意图，保持「解析结果写入 `intent` 产物」的契约，其余工作流不用动。
+
+## 测试
+
+```bash
+cd campus-kb
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py
+cd ../campus-portal/web && npx vitest run src/pages/Assistant.multi.test.tsx
+```
+
+后端 75 条（运行时 21 + 业务 54），前端 5 条；后端全量 757 条、前端全量 176 条均通过。
