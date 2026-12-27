@@ -16,8 +16,11 @@ mock provider 不联网、不读密钥，按提示词结构产出可跑通链路
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -26,7 +29,7 @@ import httpx
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import mock_llm, search as corpus_search
+from . import mock_llm, observability, search as corpus_search
 
 KB = Path(__file__).resolve().parent.parent
 
@@ -130,6 +133,166 @@ def get_settings() -> Settings:
     return Settings()
 
 
+# ---------------------------------------------------------------- token 估算与按 Agent 模型路由
+
+
+def estimate_tokens(text: str) -> int:
+    """粗估一段文本的 token 数：中文按 1 字 1 token、其它字符按 4 字符 1 token。
+
+    真实计费以上游返回的 usage 为准；这里只给 mock、上游未带 usage 的兼容服务兜底。
+    """
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    other = len(text) - cjk
+    return max(1, cjk + math.ceil(other / 4))
+
+
+def estimate_usage(messages: list[dict[str, Any]], completion: str) -> dict[str, int]:
+    """估算一次对话的 prompt / completion / total token 数。"""
+    prompt = 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            prompt += estimate_tokens(content)
+        elif content:
+            prompt += estimate_tokens(json.dumps(content, ensure_ascii=False))
+    completion_tokens = estimate_tokens(completion or "")
+    return {
+        "promptTokens": prompt,
+        "completionTokens": completion_tokens,
+        "totalTokens": prompt + completion_tokens,
+    }
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    """单个 Agent 的模型覆盖：留空表示沿用全局默认。"""
+
+    model: str = ""
+    temperature: float | None = None
+    max_tokens: int | None = None
+
+    def snapshot(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if self.model:
+            out["model"] = self.model
+        if self.temperature is not None:
+            out["temperature"] = self.temperature
+        if self.max_tokens is not None:
+            out["maxTokens"] = self.max_tokens
+        return out
+
+
+@dataclass
+class ModelRouter:
+    """按 Agent 名解析模型覆盖；没有配置的 Agent 使用全局默认配置。"""
+
+    default_model: str
+    specs: dict[str, ModelSpec] = field(default_factory=dict)
+
+    def resolve(self, agent: str) -> ModelSpec:
+        return self.specs.get((agent or "").strip().lower(), ModelSpec())
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "defaultModel": self.default_model,
+            "agents": {name: spec.snapshot() for name, spec in sorted(self.specs.items())},
+        }
+
+
+def _parse_kv(raw: str) -> dict[str, str]:
+    """解析 `writer=deepseek-reasoner,responder=deepseek-chat` 形式的环境变量。"""
+    out: dict[str, str] = {}
+    for part in re.split(r"[,;，；\n]", raw or ""):
+        item = part.strip()
+        if not item:
+            continue
+        sep = "=" if "=" in item else (":" if ":" in item else "")
+        if not sep:
+            continue
+        name, _, value = item.partition(sep)
+        name, value = name.strip().lower(), value.strip()
+        if name and value:
+            out[name] = value
+    return out
+
+
+def build_model_router(cfg: Settings, env: Mapping[str, str] | None = None) -> ModelRouter:
+    """从环境变量构建按 Agent 的模型路由。
+
+    - CAMPUS_AGENT_MODELS=writer=deepseek-reasoner,responder=deepseek-chat
+    - CAMPUS_AGENT_TEMPERATURES=writer=0.5,responder=0.2（0–2）
+    - CAMPUS_AGENT_MAX_TOKENS=writer=2000（正整数）
+
+    非法项静默忽略，不让配置错误拖垮主流程。
+    """
+    source = os.environ if env is None else env
+    models = _parse_kv(source.get("CAMPUS_AGENT_MODELS", ""))
+    temps = _parse_kv(source.get("CAMPUS_AGENT_TEMPERATURES", ""))
+    max_tokens = _parse_kv(source.get("CAMPUS_AGENT_MAX_TOKENS", ""))
+
+    specs: dict[str, ModelSpec] = {}
+    for name in sorted(set(models) | set(temps) | set(max_tokens)):
+        temperature: float | None = None
+        if name in temps:
+            try:
+                value = float(temps[name])
+            except ValueError:
+                value = -1.0
+            if 0.0 <= value <= 2.0:
+                temperature = value
+        limit: int | None = None
+        if name in max_tokens:
+            try:
+                value_int = int(max_tokens[name])
+            except ValueError:
+                value_int = 0
+            if value_int > 0:
+                limit = value_int
+        specs[name] = ModelSpec(
+            model=models.get(name, ""),
+            temperature=temperature,
+            max_tokens=limit,
+        )
+    return ModelRouter(default_model=cfg.model, specs=specs)
+
+
+def _effective_model(cfg: Settings, overrides: dict[str, Any]) -> str:
+    """当前作用域覆盖后的模型名；mock 下固定为 mock。"""
+    if cfg.provider == "mock":
+        return "mock"
+    override = str(overrides.get("model") or "").strip()
+    if override:
+        return override
+    return cfg.model
+
+
+def _apply_overrides(
+    overrides: dict[str, Any], temperature: float
+) -> tuple[float, int | None]:
+    """把作用域里的温度/上限覆盖应用到本次请求。"""
+    effective_temperature = temperature
+    raw_temp = overrides.get("temperature")
+    if raw_temp is not None:
+        try:
+            value = float(raw_temp)
+        except (TypeError, ValueError):
+            value = temperature
+        if 0.0 <= value <= 2.0:
+            effective_temperature = value
+    max_tokens: int | None = None
+    raw_limit = overrides.get("maxTokens")
+    if raw_limit is not None:
+        try:
+            parsed = int(raw_limit)
+        except (TypeError, ValueError):
+            parsed = 0
+        if parsed > 0:
+            max_tokens = parsed
+    return effective_temperature, max_tokens
+
+
 def _terms(text: str, limit: int = 12) -> list[str]:
     """提取检索词：英文按词，中文按 2-gram，避免整句 AND 检索必然落空。"""
     parts = re.findall(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]+", text.lower())
@@ -217,8 +380,8 @@ def build_context(
 
 # ---------------------------------------------------------------- provider 连接
 
-def _connection(cfg: Settings) -> tuple[str, str, str]:
-    """当前 provider 的 (base_url, api_key, model)；未配置或未知 provider 直接报错。"""
+def _connection(cfg: Settings, model_override: str = "") -> tuple[str, str, str]:
+    """当前 provider 的 (base_url, api_key, model)；model_override 非空时替换模型名。"""
     p = cfg.provider
     if p not in PROVIDERS:
         raise DeepSeekNotConfigured(
@@ -227,13 +390,13 @@ def _connection(cfg: Settings) -> tuple[str, str, str]:
     if p == "deepseek":
         if not cfg.deepseek_api_key.strip():
             raise DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
-        return cfg.deepseek_base_url, cfg.deepseek_api_key, cfg.deepseek_model
+        return cfg.deepseek_base_url, cfg.deepseek_api_key, model_override.strip() or cfg.deepseek_model
     if p == "openai":
         if not cfg.openai_api_key.strip():
             raise DeepSeekNotConfigured("未配置 OPENAI_API_KEY（或改用 CAMPUS_AI_PROVIDER=deepseek / mock）")
-        return cfg.openai_base_url, cfg.openai_api_key, cfg.openai_model
+        return cfg.openai_base_url, cfg.openai_api_key, model_override.strip() or cfg.openai_model
     if p == "ollama":
-        return cfg.ollama_base_url, "", cfg.ollama_model
+        return cfg.ollama_base_url, "", model_override.strip() or cfg.ollama_model
     return "", "", "mock"  # mock 不走网络
 
 
@@ -276,16 +439,26 @@ async def chat(
     provider=mock 时直接返回离线占位内容，不建连接、不读密钥。
     """
     if cfg.provider == "mock":
-        return mock_llm.reply(messages, json_mode=json_mode, tools=tools)
+        result = mock_llm.reply(messages, json_mode=json_mode, tools=tools)
+        content = str(result.get("content") or "")
+        usage = estimate_usage(messages, content)
+        result = {**result, "model": "mock", "usage": usage}
+        observability.report_usage({"model": "mock", "provider": "mock", **usage, "estimated": True})
+        return result
 
+    overrides = observability.current_model_override()
+    model = _effective_model(cfg, overrides)
+    temperature, max_tokens = _apply_overrides(overrides, temperature)
     url = chat_url(cfg)
-    _base, api_key, model = _connection(cfg)
+    _base, api_key, _default_model = _connection(cfg)
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "stream": False,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if tools:
@@ -303,9 +476,41 @@ async def chat(
                 response.raise_for_status()
                 data = response.json()
         message = data["choices"][0]["message"]
+        content = message.get("content") or ""
+        raw_usage = data.get("usage") if isinstance(data, dict) else None
+        estimated = not (
+            isinstance(raw_usage, dict)
+            and any(
+                raw_usage.get(key) is not None
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            )
+        )
+        if estimated:
+            usage = estimate_usage(messages, content)
+        else:
+            prompt_tokens = int(raw_usage.get("prompt_tokens") or 0)
+            completion_tokens = int(raw_usage.get("completion_tokens") or 0)
+            total_tokens = int(
+                raw_usage.get("total_tokens") or prompt_tokens + completion_tokens
+            )
+            usage = {
+                "promptTokens": prompt_tokens,
+                "completionTokens": completion_tokens,
+                "totalTokens": total_tokens,
+            }
+        observability.report_usage(
+            {
+                "model": model,
+                "provider": cfg.provider,
+                **usage,
+                "estimated": estimated,
+            }
+        )
         return {
-            "content": message.get("content") or "",
+            "content": content,
             "tool_calls": message.get("tool_calls") or [],
+            "model": model,
+            "usage": usage,
         }
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
         raise DeepSeekUnavailable(f"{error_label}：{exc}") from exc
@@ -332,21 +537,30 @@ async def stream_chat(
         text = mock_llm.reply(messages, json_mode=json_mode, tools=tools).get("content") or ""
         for piece in mock_llm.stream_pieces(text):
             yield {"content": piece}
+        usage = estimate_usage(messages, text)
+        observability.report_usage({"model": "mock", "provider": "mock", **usage, "estimated": True})
         return
 
+    overrides = observability.current_model_override()
+    model = _effective_model(cfg, overrides)
+    temperature, max_tokens = _apply_overrides(overrides, temperature)
     url = chat_url(cfg)
-    _base, api_key, model = _connection(cfg)
+    _base, api_key, _default_model = _connection(cfg)
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "stream": True,
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
+
+    collected: list[str] = []
 
     async def _iter(http: httpx.AsyncClient) -> AsyncIterator[dict[str, Any]]:
         async with http.stream("POST", url, headers=_headers(api_key), json=payload) as response:
@@ -366,6 +580,8 @@ async def stream_chat(
                     continue
                 delta = choices[0].get("delta") or {}
                 if delta.get("content") is not None or delta.get("tool_calls"):
+                    if isinstance(delta.get("content"), str):
+                        collected.append(delta["content"])
                     yield delta
 
     try:
@@ -376,6 +592,10 @@ async def stream_chat(
             async with httpx.AsyncClient(timeout=timeout) as http:
                 async for delta in _iter(http):
                     yield delta
+        usage = estimate_usage(messages, "".join(collected))
+        observability.report_usage(
+            {"model": model, "provider": cfg.provider, **usage, "estimated": True}
+        )
     except httpx.HTTPError as exc:
         raise DeepSeekUnavailable(f"{error_label}：{exc}") from exc
 

@@ -44,6 +44,7 @@ from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import multi_agent  # noqa: E402
 from . import pipeline  # noqa: E402
+from . import runlog  # noqa: E402
 from . import search as corpus_search  # noqa: E402
 from . import skill_registry  # noqa: E402
 from . import skills as skill_services  # noqa: E402
@@ -90,6 +91,9 @@ from .schemas import (  # noqa: E402
     SaveFinalRequest,
     Finding,
     PipelineRequest,
+    RunListResponse,
+    RunStatsResponse,
+    RunSummary,
     TraceListResponse,
     TraceRun,
     ReviewFileResponse,
@@ -707,6 +711,34 @@ def get_trace(run_id: str, user: UserDep) -> dict:
     """一次运行的完整步骤（含每步耗时与摘要）。"""
     try:
         record = trace_store.load_run(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if record is None:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    return record
+
+
+# ---------- 多 Agent 运行日志（JSONL 落盘 + runId 查询 + 指标聚合）----------
+
+
+@app.get("/api/runs", response_model=RunListResponse)
+def list_agent_runs(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> RunListResponse:
+    """最近 N 次多 Agent 运行摘要（按开始时间倒序）。"""
+    items = [RunSummary(**x) for x in runlog.list_runs(limit=limit)]
+    return RunListResponse(total=len(items), items=items)
+
+
+@app.get("/api/runs/stats", response_model=RunStatsResponse)
+def agent_run_stats(user: UserDep) -> RunStatsResponse:
+    """多 Agent 运行聚合指标：采纳率、平均轮次/耗时、token、按 Agent/模型/意图分布。"""
+    return RunStatsResponse(**runlog.stats())
+
+
+@app.get("/api/runs/{run_id}")
+def get_agent_run(run_id: str, user: UserDep) -> dict:
+    """一次多 Agent 运行的完整记录：头部信息 + 事件流 + 收尾汇总。"""
+    try:
+        record = runlog.load_run(run_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if record is None:

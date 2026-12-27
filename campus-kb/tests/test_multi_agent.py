@@ -22,6 +22,12 @@ def rules() -> list[dict[str, Any]]:
     return checker.load_rules()[0]
 
 
+@pytest.fixture(autouse=True)
+def _isolated_data(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """运行日志与其它 data/ 文件写到临时目录，避免单测污染本地运行记录。"""
+    monkeypatch.setenv("CAMPUS_DATA_DIR", str(tmp_path))
+
+
 @pytest.fixture()
 def session_tmp(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setenv("CAMPUS_SESSION_DIR", str(tmp_path / "sessions"))

@@ -14,9 +14,10 @@
 协调器统一控制轮次、模型调用预算、安全否决与最终采纳。
 
 对外入口：
-- GET  /api/agents              注册表（每个 Agent 的职责与能力声明）
+- GET  /api/agents              注册表（每个 Agent 的职责、能力声明与生效模型）
 - POST /api/agent/multi        运行一次多 Agent 协作，返回完整结果与任务板快照
 - POST /api/agent/multi/stream 同样的运行，事件实时下发（SSE）
+- GET  /api/runs /api/runs/{id} /api/runs/stats  运行日志与指标聚合（api/runlog.py）
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from typing import Any, AsyncIterator, Callable
 import httpx
 
 from . import agent as agent_tools
-from . import compose, deepseek, memory, pipeline, risk, skills
+from . import compose, deepseek, memory, pipeline, risk, runlog, skills
 from .agent_runtime import (
     AgentOutput,
     AgentProfile,
@@ -80,6 +81,23 @@ def default_task_timeout() -> float:
 def default_task_attempts() -> int:
     """单任务最多尝试次数，可用 CAMPUS_MULTI_AGENT_TASK_ATTEMPTS 调整（1–5）。"""
     return _env_int("CAMPUS_MULTI_AGENT_TASK_ATTEMPTS", DEFAULT_TASK_ATTEMPTS, 1, 5)
+
+
+def default_model_router(cfg: deepseek.Settings | None = None) -> deepseek.ModelRouter:
+    """按 Agent 的模型路由（CAMPUS_AGENT_MODELS / _TEMPERATURES / _MAX_TOKENS）。"""
+    settings = cfg or deepseek.get_settings()
+    return deepseek.build_model_router(settings)
+
+
+def _apply_router(agents: list[BaseAgent], cfg: deepseek.Settings) -> list[BaseAgent]:
+    """把路由解析出的模型/温度/上限写到各 Agent 的能力声明上（展示与执行共用）。"""
+    router = default_model_router(cfg)
+    for agent in agents:
+        spec = router.resolve(agent.profile.name)
+        agent.profile.model = spec.model or cfg.model
+        agent.profile.temperature = spec.temperature
+        agent.profile.max_tokens = spec.max_tokens
+    return agents
 
 
 # ---------------------------------------------------------------- 意图理解（确定性规则）
@@ -681,9 +699,14 @@ def build_agents(session_draft: dict[str, Any] | None = None) -> list[BaseAgent]
     ]
 
 
-def registered_agents() -> list[dict[str, Any]]:
-    """注册表快照：给文档、接口与控制台看每个 Agent 的职责与能力声明。"""
-    return [agent.info() for agent in build_agents()]
+def registered_agents(cfg: deepseek.Settings | None = None) -> list[dict[str, Any]]:
+    """注册表快照：给文档、接口与控制台看每个 Agent 的职责、能力声明与当前生效模型。"""
+    agents = build_agents()
+    try:
+        _apply_router(agents, cfg or deepseek.get_settings())
+    except Exception:  # 只读展示接口，配置读取失败不影响注册表本身
+        pass
+    return [agent.info() for agent in agents]
 
 
 # ---------------------------------------------------------------- 回复组装（只复述证据）
@@ -1100,24 +1123,60 @@ async def run_multi_agent(
         history=history or [],
         brief=brief,
     )
+    resolved_rounds = max_rounds if max_rounds is not None else default_max_rounds()
+    resolved_budget = budget_limit if budget_limit is not None else default_budget()
+
+    def sink(event: dict[str, Any]) -> None:
+        # 事件先给调用方（如 SSE 队列），再顺序追加到 JSONL；落盘失败不影响主流程
+        if on_event is not None:
+            on_event(event)
+        runlog.append_event(board.run_id, event)
+
     board = TaskBoard(
         q,
-        budget_limit=budget_limit if budget_limit is not None else default_budget(),
+        budget_limit=resolved_budget,
         max_tasks=MAX_TASKS,
-        on_event=on_event,
+        on_event=sink,
     )
-    agents = build_agents(session_draft=saved_draft)
-    outcome = await run_event_driven(
-        board,
-        agents,
-        initial_tasks=[{"kind": "understand", "capability": "understand", "title": "理解用户请求"}],
-        on_task_done=_workflow,
-        accept=acceptance,
-        max_rounds=max_rounds if max_rounds is not None else default_max_rounds(),
-        context=ctx,
-        task_timeout=default_task_timeout(),
-        max_attempts=default_task_attempts(),
+    agents = _apply_router(build_agents(session_draft=saved_draft), cfg)
+    runlog.start_run(
+        board.run_id,
+        question=q,
+        runtime=RUNTIME_NAME,
+        model=cfg.model,
+        agents=[a.info() for a in agents],
+        budget=resolved_budget,
+        max_rounds=resolved_rounds,
     )
+    try:
+        outcome = await run_event_driven(
+            board,
+            agents,
+            initial_tasks=[{"kind": "understand", "capability": "understand", "title": "理解用户请求"}],
+            on_task_done=_workflow,
+            accept=acceptance,
+            max_rounds=resolved_rounds,
+            context=ctx,
+            task_timeout=default_task_timeout(),
+            max_attempts=default_task_attempts(),
+        )
+    except Exception as exc:  # 运行期异常也要留下收尾汇总，便于复盘
+        runlog.finish_run(
+            board.run_id,
+            {
+                "accepted": False,
+                "error": str(exc) or exc.__class__.__name__,
+                "rounds": board.round,
+                "budget": board.budget.snapshot(),
+                "tokens": dict(board.tokens),
+                "usage": list(board.usage),
+                "durationMs": int(board.events[-1]["at"]) if board.events else 0,
+                "model": cfg.model,
+                "intent": {},
+                "vetoed": board.vetoed,
+            },
+        )
+        raise
 
     intent = board.get("intent") or {}
     kind = str(intent.get("kind") or "chat")
@@ -1151,6 +1210,7 @@ async def run_multi_agent(
         except (ValueError, OSError):
             pass
 
+    duration_ms = int(board.events[-1]["at"]) if board.events else 0
     result: dict[str, Any] = {
         "answer": answer.strip(),
         "accepted": bool(outcome.get("accepted")),
@@ -1161,6 +1221,9 @@ async def run_multi_agent(
         "runId": outcome.get("runId"),
         "rounds": outcome.get("rounds"),
         "budget": outcome.get("budget"),
+        "tokens": dict(board.tokens),
+        "usage": list(board.usage),
+        "durationMs": duration_ms,
         "agents": [a.info() for a in agents],
         "steps": _steps_from_board(board),
         "board": outcome.get("snapshot") or board.summary(),
@@ -1169,6 +1232,23 @@ async def run_multi_agent(
         result["draft"] = draft
     if plan is not None:
         result["plan"] = plan
+    runlog.finish_run(
+        board.run_id,
+        {
+            "accepted": bool(outcome.get("accepted")),
+            "error": None,
+            "rounds": outcome.get("rounds"),
+            "budget": outcome.get("budget"),
+            "tokens": dict(board.tokens),
+            "usage": list(board.usage),
+            "durationMs": duration_ms,
+            "model": cfg.model,
+            "intent": {"kind": kind, "label": str(intent.get("label") or "")},
+            "vetoed": bool(outcome.get("vetoed")),
+            "veto": outcome.get("veto"),
+            "answerLength": len(answer.strip()),
+        },
+    )
     return result
 
 
@@ -1223,7 +1303,8 @@ async def run_multi_agent_stream(
         "type": "meta",
         "runtime": RUNTIME_NAME,
         "model": cfg.model,
-        "agents": registered_agents(),
+        "models": default_model_router(cfg).snapshot(),
+        "agents": registered_agents(cfg),
         "maxRounds": max_rounds if max_rounds is not None else default_max_rounds(),
         "budget": budget_limit if budget_limit is not None else default_budget(),
     }
@@ -1242,13 +1323,18 @@ async def run_multi_agent_stream(
 
 
 def registry() -> dict[str, Any]:
-    """GET /api/agents 的返回：运行时名称、默认预算/轮次与 Agent 注册表。"""
+    """GET /api/agents 的返回：运行时名称、默认预算/轮次、Agent 注册表与模型路由。"""
+    try:
+        models = default_model_router(deepseek.get_settings()).snapshot()
+    except Exception:
+        models = {}
     return {
         "runtime": RUNTIME_NAME,
         "budget": default_budget(),
         "maxRounds": default_max_rounds(),
         "maxTasks": MAX_TASKS,
         "agents": registered_agents(),
+        "models": models,
     }
 
 
@@ -1257,6 +1343,7 @@ __all__ = [
     "acceptance",
     "build_agents",
     "build_answer",
+    "default_model_router",
     "detect_intent",
     "registered_agents",
     "registry",

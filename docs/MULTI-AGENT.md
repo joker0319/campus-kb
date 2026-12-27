@@ -13,10 +13,13 @@
 | --- | --- |
 | `campus-kb/api/agent_runtime.py` | 与业务无关的调度内核：`TaskBoard`、`BaseAgent`、`AgentProfile`、`AgentOutput`、`Budget`、`run_event_driven` |
 | `campus-kb/api/multi_agent.py` | 7 个内容业务 Agent、确定性意图判定、工作流（事件 → 后续任务）、验收规则、对外入口 |
-| `campus-kb/api/main.py` | `GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream` |
+| `campus-kb/api/observability.py` | contextvars 钩子：把当前任务的模型参数覆盖与模型调用用量传到 `deepseek.chat` |
+| `campus-kb/api/runlog.py` | 运行日志：每轮事件按 JSONL 追加落盘（`data/runs/<runId>.jsonl`）、runId 查询与指标聚合 |
+| `campus-kb/api/main.py` | `GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream`、`GET /api/runs`、`GET /api/runs/{runId}`、`GET /api/runs/stats` |
 | `campus-portal/web/src/components/CollabPanel.tsx` | 助手页「多 Agent 协作」模式的任务板 / 事件流 / 验收 / 成稿卡片 |
 | `campus-kb/tests/test_agent_runtime.py` | 运行时 21 条：能力认领、优先级、依赖、预算、否决、超时重试、预算退还、并发取消、产物隔离、轮次、任务上限 |
 | `campus-kb/tests/test_multi_agent.py` | 业务 54 条：意图与多轮追问、各流程端到端、修订与降级、安全拦截、验收、流式、接口契约、任务限制配置 |
+| `campus-kb/tests/test_observability.py` | 可观测性 15 条：token 估算、模型路由、用量采集与并发隔离、JSONL 往返与聚合、接口与鉴权 |
 
 ## 职责拆分
 
@@ -50,7 +53,7 @@
 
 - 阶段之间不直接调用，只通过黑板产物交换：`intent` / `evidence` / `draft` / `review` / `figures` / `plan` / `reply` / `safety.input` / `safety.output` / `revision`；
 - 同轮就绪的任务并发执行（`asyncio.wait`，先完成先处理），完成顺序回写任务板；某个任务否决时立即取消同轮仍在运行的兄弟任务并退回其预算；
-- 每个任务的状态变化都落事件：`run.started`、`task.published`、`task.claimed`、`task.completed`、`task.failed`、`task.retry`、`task.skipped`、`task.cancelled`、`run.vetoed`、`budget.exhausted`、`run.stalled`、`rounds.exhausted`、`acceptance`、`run.finished`；
+- 每个任务的状态变化都落事件：`run.started`、`task.published`、`task.claimed`、`task.completed`、`task.failed`、`task.retry`、`task.skipped`、`task.cancelled`、`model.usage`、`run.vetoed`、`budget.exhausted`、`run.stalled`、`rounds.exhausted`、`acceptance`、`run.finished`；
 - 产物按任务隔离：`TaskBoard.task_artifacts[taskId]` 保存每个任务自己的产物，并发检索 / 检查写同名 `evidence` / `review` 时不会互相覆盖，`artifacts` 仍保留最新值供回复组装。
 
 ### 协调器控制
@@ -71,12 +74,23 @@
 - 自动修订失败不覆盖原稿，保留原稿与问题清单继续复检、回复与验收；
 - 配图失败跳过配图，不影响回复。
 
+### 可观测性：用量、模型路由与运行日志
+
+- **按 Agent 配模型**：`AgentProfile` 支持 `model` / `temperature` / `max_tokens`，`deepseek.build_model_router` 从 `CAMPUS_AGENT_MODELS` / `CAMPUS_AGENT_TEMPERATURES` / `CAMPUS_AGENT_MAX_TOKENS` 解析覆盖（如 `writer=deepseek-reasoner,responder=deepseek-chat`）。调度执行任务前用 `observability.model_scope` 写入覆盖，`deepseek.chat / stream_chat` 自动改请求的 `model` / `temperature` / `max_tokens`，没有配置的 Agent 沿用全局模型；`/api/agents` 的 `models` 与每个 Agent 的 `model` 字段展示当前生效配置。
+- **token 计量**：`deepseek.chat` 返回 `usage` 并把 `{model, provider, promptTokens, completionTokens, totalTokens, estimated}` 上报给 `observability.usage_scope`；上游带 `usage` 用真实值，mock / 未返回时按字符粗估并标 `estimated=true`。`TaskBoard.record_usage` 按发起任务与 Agent 归属，累加到 `Task.tokens` / `board.tokens`，并发任务通过 contextvars 隔离，发 `model.usage` 事件。
+- **JSONL 运行日志**：`data/runs/<runId>.jsonl` 每行一个对象：首行 `record=run`（提问截断 500 字、运行时、模型、Agent、预算、轮次上限）、中间 `record=event`（任务板事件原样追加）、末行 `record=summary`（采纳、轮次、预算、token、各 Agent 用量、耗时、意图、否决与错误）。事件发生时顺序追加，进程中途崩溃仍保留已发生事件；落盘失败静默跳过，不影响主流程。
+- **查询与聚合**：`GET /api/runs?limit=20` 最近运行摘要（按开始时间倒序）；`GET /api/runs/{runId}` 返回头部 + 全部事件 + 汇总（非法 id 400、不存在 404）；`GET /api/runs/stats` 聚合采纳率、否决数、未收尾数、平均轮次 / 耗时、token 总量，以及按 Agent / 模型 / 意图的分布。
+- **响应字段**：`MultiAgentResponse` 新增 `tokens`（本次总量）、`usage`（每次调用明细）、`durationMs`；任务快照新增 `tokens` / `model` / `durationMs`。SSE 的 `meta` 增加 `models`（路由快照），`done.result` 带同样字段。
+
 ## 接口
 
 ```http
-GET  /api/agents               注册表（Agent 职责 / 能力 / 成本 / 默认轮次预算）
-POST /api/agent/multi          运行一次，返回 MultiAgentResponse（answer/accepted/acceptance/intent/board/draft...）
+GET  /api/agents               注册表（Agent 职责 / 能力 / 成本 / 生效模型 / 默认轮次预算与模型路由）
+POST /api/agent/multi          运行一次，返回 MultiAgentResponse（answer/accepted/acceptance/intent/board/tokens/draft...）
 POST /api/agent/multi/stream   同一运行，SSE 事件流：meta → 任务板事件 → acceptance → run.finished → done（或 error）
+GET  /api/runs                 最近多 Agent 运行摘要（?limit=1..100）
+GET  /api/runs/stats           聚合指标：采纳率 / 平均轮次与耗时 / token / 按 Agent、模型、意图分布
+GET  /api/runs/{runId}         一次运行完整记录：头部 + 事件流 + 汇总
 ```
 
 请求体同 `/api/agent`：`{"message": "...", "history": [...], "sessionId": "..."}`。意图判定会读 `history` 解析追问：「那再写一篇」沿用上一轮主题与平台，「那 10 月呢」沿用选题范围并换月份，「第 2 点展开」交给自由问答结合历史展开。与单 Agent 共用会话记忆与草稿：
@@ -112,9 +126,13 @@ CAMPUS_MULTI_AGENT_MAX_ROUNDS=12
 # 单个任务最长执行秒数与最多尝试次数（含首次；失败/超时自动重试）
 CAMPUS_MULTI_AGENT_TASK_TIMEOUT=90
 CAMPUS_MULTI_AGENT_TASK_ATTEMPTS=2
+# 可选：按 Agent 配模型 / 温度 / 输出上限（name=value，逗号分隔；不填沿用全局模型）
+# CAMPUS_AGENT_MODELS=writer=deepseek-reasoner,responder=deepseek-chat
+# CAMPUS_AGENT_TEMPERATURES=writer=0.5,responder=0.2
+# CAMPUS_AGENT_MAX_TOKENS=writer=2000
 ```
 
-`CAMPUS_AI_PROVIDER=mock` 时全流程离线可跑（意图 → 风控 → 检索 → 回复 / 成稿 → 输出审查 → 验收），用于演示与测试。
+`CAMPUS_AI_PROVIDER=mock` 时全流程离线可跑（意图 → 风控 → 检索 → 回复 / 成稿 → 输出审查 → 验收），用于演示与测试。运行日志写在 `data/runs/`（`CAMPUS_DATA_DIR` 可改根目录），已加入 `.gitignore`。
 
 ## 扩展
 
@@ -127,8 +145,8 @@ CAMPUS_MULTI_AGENT_TASK_ATTEMPTS=2
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py
 cd ../campus-portal/web && npx vitest run src/pages/Assistant.multi.test.tsx
 ```
 
-后端 75 条（运行时 21 + 业务 54），前端 5 条；后端全量 757 条、前端全量 176 条均通过。
+后端 90 条（运行时 21 + 业务 54 + 可观测性 15），前端 5 条；后端全量 772 条、前端全量 176 条均通过。

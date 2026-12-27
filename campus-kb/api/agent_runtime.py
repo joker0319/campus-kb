@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
+from . import observability
+
 
 # ---------------------------------------------------------------- 数据结构
 
@@ -46,6 +48,9 @@ class Task:
     error: str = ""
     attempts: int = 0
     artifacts: dict[str, Any] = field(default_factory=dict)
+    tokens: int = 0
+    model: str = ""
+    duration_ms: int = 0
     round: int = 0
     created_round: int = 0
 
@@ -61,6 +66,9 @@ class Task:
             "round": self.round,
             "cost": self.cost,
             "attempts": self.attempts,
+            "tokens": self.tokens,
+            "model": self.model,
+            "durationMs": self.duration_ms,
             "summary": self.summary,
             "detail": self.detail,
             "error": self.error,
@@ -79,16 +87,25 @@ class AgentProfile:
     capabilities: frozenset[str]
     cost: int = 0
     priority: int = 50
+    model: str = ""
+    temperature: float | None = None
+    max_tokens: int | None = None
 
     def snapshot(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "role": self.role,
             "description": self.description,
             "capabilities": sorted(self.capabilities),
             "cost": self.cost,
             "priority": self.priority,
+            "model": self.model,
         }
+        if self.temperature is not None:
+            out["temperature"] = self.temperature
+        if self.max_tokens is not None:
+            out["maxTokens"] = self.max_tokens
+        return out
 
 
 @dataclass
@@ -169,6 +186,13 @@ class TaskBoard:
         self.task_artifacts: dict[str, dict[str, Any]] = {}
         self.flags: dict[str, Any] = {}
         self.events: list[dict[str, Any]] = []
+        # 模型调用用量：每次调用一条（含任务/Agent/模型/token），并汇总总数
+        self.usage: list[dict[str, Any]] = []
+        self.tokens: dict[str, int] = {
+            "promptTokens": 0,
+            "completionTokens": 0,
+            "totalTokens": 0,
+        }
         self.budget = Budget(limit=max(0, int(budget_limit)))
         self.max_tasks = max(1, int(max_tasks))
         self.round = 0
@@ -207,6 +231,44 @@ class TaskBoard:
             except Exception:  # 事件消费方（如 SSE 队列）异常不能拖垮调度
                 pass
         return event
+
+    def record_usage(self, task: Task, agent: "BaseAgent", record: dict[str, Any]) -> None:
+        """登记一次模型调用用量：归到发起它的任务与 Agent，并累加到任务/全局 token。"""
+        prompt = int(record.get("promptTokens") or 0)
+        completion = int(record.get("completionTokens") or 0)
+        total = int(record.get("totalTokens") or prompt + completion)
+        model = str(record.get("model") or "")
+        entry: dict[str, Any] = {
+            "taskId": task.id,
+            "kind": task.kind,
+            "agent": agent.profile.name,
+            "role": agent.profile.role,
+            "model": model,
+            "provider": str(record.get("provider") or ""),
+            "promptTokens": prompt,
+            "completionTokens": completion,
+            "totalTokens": total,
+            "estimated": bool(record.get("estimated")),
+        }
+        self.usage.append(entry)
+        task.tokens += total
+        if model:
+            task.model = model
+        self.tokens["promptTokens"] += prompt
+        self.tokens["completionTokens"] += completion
+        self.tokens["totalTokens"] += total
+        self.emit(
+            "model.usage",
+            actor=agent.profile.name,
+            task=task,
+            message=f"{model or '模型'} 调用：{total} tokens（输入 {prompt} / 输出 {completion}）",
+            model=model,
+            provider=entry["provider"],
+            promptTokens=prompt,
+            completionTokens=completion,
+            totalTokens=total,
+            estimated=entry["estimated"],
+        )
 
     # ---- 任务 ----
     def publish(
@@ -297,6 +359,9 @@ class TaskBoard:
             role=task.role,
             approved=bool(output.approved),
             artifacts=sorted((output.artifacts or {}).keys()),
+            durationMs=task.duration_ms,
+            tokens=task.tokens,
+            model=task.model,
         )
 
     def fail(self, task: Task, error: str, *, agent: "BaseAgent | None" = None) -> None:
@@ -389,6 +454,8 @@ class TaskBoard:
             "vetoed": self.vetoed,
             "budget": self.budget.snapshot(),
             "counts": counts,
+            "tokens": dict(self.tokens),
+            "usage": list(self.usage),
             "tasks": tasks,
             "events": list(self.events),
             "artifacts": sorted(self.artifacts.keys()),
@@ -438,19 +505,32 @@ async def _execute(
     *,
     timeout: float | None = None,
 ) -> tuple[AgentOutput | None, str | None]:
+    """执行单个任务：透传该 Agent 的模型配置、采集模型用量并累计耗时。"""
+    scope = {
+        "model": agent.profile.model,
+        "temperature": agent.profile.temperature,
+        "maxTokens": agent.profile.max_tokens,
+    }
+    started = time.monotonic()
     try:
-        coro = agent.handle(task, board, context)
-        if timeout is not None and timeout > 0:
-            output = await asyncio.wait_for(coro, timeout=timeout)
-        else:
-            output = await coro
-        return output, None
+        with (
+            observability.usage_scope(lambda rec: board.record_usage(task, agent, rec)),
+            observability.model_scope(scope),
+        ):
+            coro = agent.handle(task, board, context)
+            if timeout is not None and timeout > 0:
+                output = await asyncio.wait_for(coro, timeout=timeout)
+            else:
+                output = await coro
+            return output, None
     except asyncio.TimeoutError:
         return None, f"任务超时（{timeout:g}s）"
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # 单个任务异常记失败，不拖垮其它任务
         return None, str(exc) or exc.__class__.__name__
+    finally:
+        task.duration_ms += max(0, int((time.monotonic() - started) * 1000))
 
 
 def _pick_agent(task: Task, agents: list[BaseAgent], board: TaskBoard) -> BaseAgent | None:
@@ -733,11 +813,14 @@ async def run_event_driven(
         vetoed=board.vetoed,
         rounds=board.round,
         budget=board.budget.snapshot(),
+        tokens=dict(board.tokens),
     )
     return {
         "runId": board.run_id,
         "rounds": board.round,
         "budget": board.budget.snapshot(),
+        "tokens": dict(board.tokens),
+        "usage": list(board.usage),
         "accepted": bool(acceptance.get("accepted")),
         "acceptance": acceptance,
         "vetoed": board.vetoed,

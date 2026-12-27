@@ -589,6 +589,9 @@ class AgentInfo(BaseModel):
     capabilities: list[str]
     cost: int
     priority: int
+    model: str = ""
+    temperature: float | None = None
+    maxTokens: int | None = None
 
 
 class AgentsResponse(BaseModel):
@@ -597,6 +600,7 @@ class AgentsResponse(BaseModel):
     maxRounds: int
     maxTasks: int
     agents: list[AgentInfo]
+    models: dict = Field(default_factory=dict)
 
 
 class MultiAgentResponse(BaseModel):
@@ -611,8 +615,50 @@ class MultiAgentResponse(BaseModel):
     runId: str | None = None
     rounds: int | None = None
     budget: dict
+    tokens: dict = Field(default_factory=dict)
+    usage: list[dict] = Field(default_factory=list)
+    durationMs: int = 0
     agents: list[AgentInfo]
     steps: list[dict]
     board: dict
     draft: dict | None = None
     plan: dict | None = None
+
+
+class RunSummary(BaseModel):
+    """一次多 Agent 运行的摘要（列表页用）。"""
+
+    runId: str
+    at: int = 0
+    question: str = ""
+    runtime: str = ""
+    model: str = ""
+    accepted: bool = False
+    error: str | None = None
+    rounds: int = 0
+    durationMs: int = 0
+    tokens: dict = Field(default_factory=dict)
+    intentKind: str = ""
+    eventCount: int = 0
+
+
+class RunListResponse(BaseModel):
+    total: int
+    items: list[RunSummary]
+
+
+class RunStatsResponse(BaseModel):
+    """多 Agent 运行聚合指标（/api/runs/stats）。"""
+
+    totalRuns: int = 0
+    acceptedRuns: int = 0
+    acceptanceRate: float = 0.0
+    vetoedRuns: int = 0
+    unfinishedRuns: int = 0
+    avgRounds: float = 0.0
+    avgDurationMs: int = 0
+    tokens: dict = Field(default_factory=dict)
+    byAgent: dict = Field(default_factory=dict)
+    byModel: dict = Field(default_factory=dict)
+    byIntent: dict = Field(default_factory=dict)
+    eventCount: int = 0
