@@ -176,6 +176,44 @@ def _resolve_handler(meta: dict[str, Any]):
     return fn
 
 
+_RESERVED_PARAMS = ("rules", "settings", "client")
+
+
+def _prepare(name: str, params: dict[str, Any] | None) -> tuple[Any, dict[str, Any], set[str], dict[str, Any]]:
+    """校验 skill 可用性与必填参数，返回 (handler, 透传参数, 签名参数集, 元数据)。"""
+    meta = get_skill(name)
+    if meta is None:
+        raise ValueError(f"未注册的 skill：{name}")
+    if not meta["enabled"]:
+        raise ValueError(f"skill 已停用：{name}")
+    fn = _resolve_handler(meta)
+    sig = inspect.signature(fn)
+    accepted = set(sig.parameters)
+    given = {
+        k: v
+        for k, v in (params or {}).items()
+        if k in accepted and k not in _RESERVED_PARAMS
+    }
+    for key, parameter in sig.parameters.items():
+        if key in _RESERVED_PARAMS:
+            continue
+        if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            continue
+        if parameter.default is inspect.Parameter.empty and key not in given:
+            raise ValueError(f"skill {name} 缺少必填参数：{key}")
+    return fn, given, accepted, meta
+
+
+def validate_call(name: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """只做校验与参数清洗（不执行 handler），返回将被执行的参数。
+
+    用于异步任务入队前校验：skill 不存在/停用/缺必填参数在提交时就报错，
+    不要等后台任务跑起来才失败。
+    """
+    _fn, given, _accepted, _meta = _prepare(name, params)
+    return given
+
+
 async def run_skill(
     name: str,
     params: dict[str, Any] | None = None,
@@ -185,22 +223,7 @@ async def run_skill(
     client: Any = None,
 ) -> dict[str, Any]:
     """按注册名执行 skill：校验启用状态与必填参数，只透传 handler 接受的参数。"""
-    meta = get_skill(name)
-    if meta is None:
-        raise ValueError(f"未注册的 skill：{name}")
-    if not meta["enabled"]:
-        raise ValueError(f"skill 已停用：{name}")
-    fn = _resolve_handler(meta)
-    sig = inspect.signature(fn)
-    accepted = set(sig.parameters)
-    given = {k: v for k, v in (params or {}).items() if k in accepted}
-    for key, parameter in sig.parameters.items():
-        if key in ("rules", "settings", "client"):
-            continue
-        if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-            continue
-        if parameter.default is inspect.Parameter.empty and key not in given:
-            raise ValueError(f"skill {name} 缺少必填参数：{key}")
+    fn, given, accepted, _meta = _prepare(name, params)
     if "rules" in accepted:
         given["rules"] = rules or []
     if "settings" in accepted:

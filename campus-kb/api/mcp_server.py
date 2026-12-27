@@ -22,8 +22,10 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import inspect
 import json
+import logging
 import re
 from typing import Any
 
@@ -31,7 +33,9 @@ from mcp.server.mcpserver import MCPServer
 
 import checker
 
-from . import agent, compose, deepseek, figures, skill_registry, skills
+from . import agent, compose, deepseek, figures, jobs as jobs_store, mcp_guard, skill_registry, skills
+
+logger = logging.getLogger(__name__)
 
 mcp = MCPServer(
     name="campus-kb",
@@ -40,9 +44,12 @@ mcp = MCPServer(
         "写作规范与档案检索（search_rules / search_archive / compare_rule_versions / archive_timeline）、"
         "稿件规范校验（review_draft）、公众号/小红书成稿（draft_article / recommend_figures），"
         "以及由 SKILL.md 注册表动态提供的 skill 工具（内容策划 / 新闻稿 / 校长致辞等，见 list_skills）。"
+        "长任务可用 submit_article_job / submit_skill_job 提交为异步任务，再用 get_job 轮询；"
+        "HTTP 传输需在请求头带 API Key，工具调用按主体限流。"
         "校验结论只复述 review_draft 工具返回的命中，不得自行增减严重程度；"
         "成稿正文中的事实以工具返回结果为准。"
     ),
+    middleware=[mcp_guard.guard_middleware],
 )
 
 
@@ -203,6 +210,157 @@ async def recommend_figures(markdown: str) -> str:
     return compose.figures_to_markdown(figs)
 
 
+# ---------------------------------------------------------------- 异步任务（复用 jobs.py 幂等/重试/死信）
+
+_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
+_RUNNING_JOBS: set[str] = set()
+
+
+def _model_ready() -> str | None:
+    if not _settings().configured:
+        return "未配置模型密钥：请设置 DEEPSEEK_API_KEY 或 CAMPUS_AI_PROVIDER"
+    return None
+
+
+async def _run_job_bg(job_id: str) -> None:
+    try:
+        await jobs_store.run_job(job_id, _rules(), settings=_settings())
+    except Exception:  # noqa: BLE001 - 后台任务异常只记日志，状态已落盘
+        logger.exception("MCP 后台任务执行失败：%s", job_id)
+
+
+def _start_job(job_id: str) -> bool:
+    """在当前事件循环拉起任务；同一任务已在运行时跳过（防重复执行）。"""
+    if job_id in _RUNNING_JOBS:
+        return False
+    _RUNNING_JOBS.add(job_id)
+    task = asyncio.get_running_loop().create_task(_run_job_bg(job_id))
+    _BACKGROUND_TASKS.add(task)
+
+    def _done(t: asyncio.Task[Any]) -> None:
+        _BACKGROUND_TASKS.discard(t)
+        _RUNNING_JOBS.discard(job_id)
+
+    task.add_done_callback(_done)
+    return True
+
+
+def _job_submit_payload(job: dict[str, Any], *, replayed: bool) -> str:
+    data = jobs_store.summarize(job)
+    data.update({
+        "replayed": replayed,
+        "items": [
+            {"topic": it.get("topic"), "status": it.get("status"), "attempts": it.get("attempts", 0)}
+            for it in job.get("items") or []
+        ],
+    })
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def submit_article_job(
+    topics: list[str],
+    platform: str = "wechat",
+    style: str = "auto",
+    auto_revise: bool = True,
+    word_limit: int | None = None,
+    idempotency_key: str = "",
+) -> str:
+    """提交异步批量成稿任务（1–10 条选题），立即返回 jobId；用 get_job 轮询结果。
+
+    复用任务队列的幂等键、指数退避重试（最多 3 次）、死信与恢复机制。
+    idempotency_key 相同的重复提交返回原任务（replayed=true），不会重复建单。
+    """
+    missing = _model_ready()
+    if missing:
+        return _error_text(ValueError(missing))
+    try:
+        job = jobs_store.create_job(
+            topics,
+            platform=platform,
+            style=style,
+            auto_revise=auto_revise,
+            word_limit=word_limit,
+            idempotency_key=idempotency_key or None,
+        )
+    except ValueError as exc:
+        return _error_text(exc)
+    replayed = bool(job.get("replayed"))
+    if not replayed:
+        _start_job(job["id"])
+    return _job_submit_payload(job, replayed=replayed)
+
+
+@mcp.tool()
+async def submit_skill_job(
+    skill: str,
+    params: dict[str, Any] | None = None,
+    idempotency_key: str = "",
+) -> str:
+    """提交异步 skill 任务（内容策划 / 新闻稿 / 校长致辞），立即返回 jobId；用 get_job 轮询。
+
+    skill 填 list_skills 返回的 name（或 mcpTool 对应的 skill 名，如 campus-content-plan）；
+    params 为对应 skill 的参数对象（如 {"node": "开学", "count": 3}）。
+    提交前即校验 skill 是否存在/启用/必填参数齐全；后台执行复用同一套幂等、重试与死信机制。
+    """
+    missing = _model_ready()
+    if missing:
+        return _error_text(ValueError(missing))
+    name = str(skill or "").strip()
+    # 允许传 mcpTool 名（content_plan）或 skill name（campus-content-plan）
+    if name and skill_registry.get_skill(name) is None:
+        for meta in skill_registry.list_skills(include_disabled=True):
+            if meta.get("mcpTool") == name:
+                name = meta["name"]
+                break
+    try:
+        job = jobs_store.create_skill_job(
+            name, params or {}, idempotency_key=idempotency_key or None
+        )
+    except ValueError as exc:
+        return _error_text(exc)
+    replayed = bool(job.get("replayed"))
+    if not replayed:
+        _start_job(job["id"])
+    return _job_submit_payload(job, replayed=replayed)
+
+
+@mcp.tool()
+def get_job(job_id: str) -> str:
+    """查询异步任务进度与结果（JSON）：status、各条状态/重试次数，完成后含结果摘要或 skill 产出。"""
+    try:
+        job = jobs_store.load_job(job_id)
+    except ValueError as exc:
+        return _error_text(exc)
+    if job is None:
+        return _error_text(ValueError("任务不存在"))
+    return json.dumps(job, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+async def retry_job(job_id: str) -> str:
+    """重试/恢复异步任务：失败或死信条目重新入队；中断（停在 running）的任务从非终态条目续跑。"""
+    try:
+        job = jobs_store.load_job(job_id)
+    except ValueError as exc:
+        return _error_text(exc)
+    if job is None:
+        return _error_text(ValueError("任务不存在"))
+    if job_id in _RUNNING_JOBS:
+        return _error_text(ValueError("任务正在运行中，无需重试"))
+    try:
+        out = jobs_store.requeue_failed(job_id)
+    except ValueError:
+        try:
+            out = jobs_store.resume_job(job_id)
+        except ValueError as exc:
+            return _error_text(exc)
+    started = _start_job(job_id)
+    data = jobs_store.summarize(jobs_store.load_job(job_id) or job)
+    data.update({"restarted": started, **{k: v for k, v in out.items() if k in ("requeued", "resumed")}})
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
 # ---------------------------------------------------------------- skill（由 SKILL.md 注册表动态注册）
 
 _BASE_TOOLS = frozenset({
@@ -215,6 +373,10 @@ _BASE_TOOLS = frozenset({
     "draft_article",
     "recommend_figures",
     "list_skills",
+    "submit_article_job",
+    "submit_skill_job",
+    "get_job",
+    "retry_job",
 })
 _FALLBACK_TOOL_NAMES = {
     "campus-content-plan": "content_plan",

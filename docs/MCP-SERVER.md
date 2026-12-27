@@ -15,9 +15,26 @@ cd campus-kb && uv run python -m api.mcp_server
 campus-kb/.venv/bin/python campus-kb/tools/mcp_server.py --transport streamable-http --port 8010
 ```
 
-> `streamable-http` 模式没有内置鉴权，只应监听 `127.0.0.1` 或放在有鉴权的反向代理后，不要直接暴露公网。
+> `streamable-http` 模式强制 API Key 鉴权与按主体限流（见下一节）；默认只绑 `127.0.0.1`，公网部署仍建议放在反向代理后。
 
 依赖：`mcp>=2.4`（已写入 `campus-kb/pyproject.toml` 与 `uv.lock`）。模型配置沿用 `campus-kb/.env`，与 FastAPI 服务共用；`CAMPUS_AI_PROVIDER=mock` 可无密钥离线跑通全流程（只做演示，产出不是真稿）。
+
+## 鉴权与限流（`api/mcp_guard.py`）
+
+由 `MCPServer(middleware=[guard_middleware])` 在最外层拦截每个入站请求：
+
+- **HTTP 鉴权**：请求头带 `X-API-Key: <key>` 或 `Authorization: Bearer <key>`。密钥来自
+  `CAMPUS_MCP_API_KEY`（单客户端）或 `CAMPUS_MCP_API_KEYS=claude:key-a,cursor:key-b`（多客户端，按客户端分别限流）；
+  未配置任何密钥时 HTTP 请求全部拒绝（fail closed），比较使用 `hmac.compare_digest`。鉴权失败返回 JSON-RPC 错误码 `-32001`。
+- **stdio**：本机受信任通道（由客户端直接拉起进程），不要求 API Key，主体记为 `stdio`。
+- **限流**：按调用主体统计 `tools/call`，滑动窗口默认 **60 次 / 60 秒**，用 `CAMPUS_MCP_RATE_LIMIT` 与 `CAMPUS_MCP_RATE_WINDOW` 调整；
+  `initialize` / `tools/list` 等发现请求不占额度。超限返回 JSON-RPC 错误码 `-32029`，并提示剩余等待秒数。
+
+```bash
+# 启动带鉴权的 HTTP 服务
+CAMPUS_MCP_API_KEYS="claude:sk-key-a,cursor:sk-key-b" \
+  campus-kb/.venv/bin/python campus-kb/tools/mcp_server.py --transport streamable-http --port 8010
+```
 
 ## 客户端配置
 
@@ -50,11 +67,16 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 {
   "mcpServers": {
     "campus-kb": {
-      "url": "http://127.0.0.1:8010/mcp"
+      "url": "http://127.0.0.1:8010/mcp",
+      "headers": {
+        "X-API-Key": "sk-your-mcp-key"
+      }
     }
   }
 }
 ```
+
+> 服务端需配置同名密钥（`CAMPUS_MCP_API_KEY` 或 `CAMPUS_MCP_API_KEYS` 里的某一项）；否则 HTTP 请求会被拒绝。
 
 ## 工具清单
 
@@ -72,12 +94,31 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 | `content_plan(node, period, platform, count, focus)` | 内容策划：节点选题清单（注入节点卡 + 标题卡） | 是 |
 | `news_release(who, what, when, where, result, background, requirements)` | 新闻稿：要素成稿 + 发前检查 | 是 |
 | `principal_speech(occasion, event, speaker, ...)` | 校长致辞：按活动内容写致辞 | 是 |
+| `submit_article_job(topics, platform, style, auto_revise, word_limit, idempotency_key)` | 提交异步批量成稿任务，立即返回 jobId | 否（后台执行时） |
+| `submit_skill_job(skill, params, idempotency_key)` | 提交异步 skill 任务（内容策划/新闻稿/致辞），立即返回 jobId | 否（后台执行时） |
+| `get_job(job_id)` | 查询任务进度与结果（JSON），完成后含草稿路径/正文或成稿摘要 | 否 |
+| `retry_job(job_id)` | 失败/死信条目重排重跑；中断任务（停在 running）恢复续跑 | 否 |
 
 说明：
 - 生成类工具（`draft_article` / 三个 skill）返回内容含标题、模式、发前检查、草稿文件路径与 Markdown 正文；草稿同时落盘到 `campus-kb/data/skill-drafts/`（本地，不入库）。
 - `draft_article`、`recommend_figures`、`principal_speech` 等不跨调用保留状态；改稿请重新调用 `draft_article` 或在对话里让模型基于返回的 Markdown 调整。
 - 三个 skill 与 CLI（`tools/skill_cli.py`）、FastAPI（`/api/skills/run`）共用 `api/skills.py` 实现，不会出现两套行为。
 - 三个 skill 工具由 `api/skill_registry.py` 扫描 `SKILL.md` 后动态注册：新增一个 skill 目录并重启即多一个 MCP 工具；把 `enabled` 改为 `false` 对应工具会被摘掉（`sync_skill_tools()`）。工具的系统提示词来自 `SKILL.md` 的 `## 执行指令`，改该段即可生效，不用改代码。
+
+## 异步任务（复用 `api/jobs.py`）
+
+长任务（批量成稿 / 三个 skill）可走异步任务，避免客户端同步等待模型生成：
+
+1. `submit_article_job` 或 `submit_skill_job` 立即返回 `{id, status: "pending", replayed, items}`；
+   后台在 MCP 服务进程内用 `asyncio` 任务执行 `jobs.run_job`。
+2. 客户端用 `get_job(job_id)` 轮询，`status` 为 `done` 时 skill 任务在 `items[0].result` 返回完整结果
+   （含 `markdown` / `draftPath`），成稿任务返回 `items[].title/counts/runId/draftId`。
+3. 复用现有任务治理：`idempotency_key` 幂等键（重复提交返回原任务 `replayed=true`，同键不同参数报错）、
+   失败指数退避重试（默认 3 次，封顶 8s）、重试耗尽进死信（`status="dead"`）、`retry_job` 重放死信，
+   以及进程中断后对 `running/pending` 条目的恢复（`jobs.resume_job`）。
+4. 任务落盘 `data/jobs/<jobId>.json`，与 FastAPI `/api/jobs*` 共用同一套记录，网页端也能看到 MCP 提交的任务。
+5. `submit_skill_job` 的 `skill` 可用 `SKILL.md` 的 name（`campus-content-plan`）或 `mcp_tool`（`content_plan`）；
+   入队前即校验 skill 存在/启用/必填参数，参数不合法直接报错返回，不入队。
 
 ## 与现有入口的关系
 
@@ -92,7 +133,9 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_jobs.py
 ```
 
-覆盖：工具清单、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）。
+覆盖：工具清单（16 个：13 个内置工具含 4 个异步任务 + 3 个动态 skill）、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）；
+鉴权与限流（多 key 解析、Header/Bearer、未配置拒绝、滑动窗口超限、主体隔离、发现请求不占额度）；
+异步任务（skill 入队校验/参数清洗/幂等重放/后台执行/轮询取结果/死信重排/中断恢复、成稿任务失败进死信再重试成功）。

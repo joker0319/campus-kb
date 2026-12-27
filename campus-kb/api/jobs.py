@@ -159,8 +159,10 @@ def summarize(job: dict[str, Any]) -> dict[str, Any]:
             counts[st] += 1
     return {
         "id": job.get("id"),
+        "kind": job.get("kind") or "article",
+        "skill": job.get("skill") or "",
         "topics": len(items) or len(job.get("topics") or []),
-        "platform": job.get("platform") or "wechat",
+        "platform": job.get("platform") or ("skill" if job.get("kind") == "skill" else "wechat"),
         "status": job.get("status") or "pending",
         "counts": counts,
         "createdAt": job.get("createdAt") or "",
@@ -174,16 +176,33 @@ def _idem_path(key: str) -> Path:
     return jobs_dir() / "idem" / f"{digest}.json"
 
 
+def _validate_idem_key(idempotency_key: str | None) -> str | None:
+    key = (idempotency_key or "").strip() or None
+    if key is not None and not IDEM_KEY_RE.fullmatch(key):
+        raise ValueError("幂等键格式不正确（仅支持字母、数字、_ . : -，最多 128 位）")
+    return key
+
+
 def _fingerprint(
-    topics: list[str], platform: str, style: str, auto_revise: bool, word_limit: int | None
+    topics: list[str],
+    platform: str,
+    style: str,
+    auto_revise: bool,
+    word_limit: int | None,
+    *,
+    kind: str = "article",
+    skill: str = "",
+    params: dict[str, Any] | None = None,
 ) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "topics": topics,
         "platform": platform,
         "style": style,
         "autoRevise": auto_revise,
         "wordLimit": word_limit,
     }
+    if kind != "article" or skill or params is not None:
+        payload.update({"kind": kind, "skill": skill, "params": params or {}})
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -289,61 +308,15 @@ def _p95(values: list[float]) -> float:
 
 # ---------- 创建与执行 ----------
 
-def create_job(
-    topics: list[str],
+def _save_new_job(
+    job: dict[str, Any],
     *,
-    platform: str = styles.DEFAULT_PLATFORM,
-    style: str = "auto",
-    auto_revise: bool = True,
-    word_limit: int | None = None,
-    idempotency_key: str | None = None,
+    key: str | None,
+    fingerprint: str,
+    claim: Path | None,
+    started: float,
 ) -> dict[str, Any]:
-    """登记一批任务；校验选题数量与长度；带 idempotency_key 时重复提交返回原任务。"""
-    started = time.perf_counter()
-    clean = [t.strip() for t in topics if t and t.strip()]
-    if not clean:
-        raise ValueError("至少需要一条选题")
-    if len(clean) > MAX_TOPICS:
-        raise ValueError(f"一次最多提交 {MAX_TOPICS} 条选题")
-    for t in clean:
-        if len(t) < 2 or len(t) > 400:
-            raise ValueError("选题长度需在 2–400 字之间")
-
-    key = (idempotency_key or "").strip() or None
-    if key is not None and not IDEM_KEY_RE.fullmatch(key):
-        raise ValueError("幂等键格式不正确（仅支持字母、数字、_ . : -，最多 128 位）")
-
-    fingerprint = _fingerprint(clean, platform, style, auto_revise, word_limit)
-    claim: Path | None = None
-    if key is not None:
-        claim, existing = _claim_idem(key, fingerprint)
-        if existing is not None:
-            replayed = dict(existing)
-            replayed["replayed"] = True
-            return replayed
-
-    job: dict[str, Any] = {
-        "id": new_job_id(),
-        "topics": clean,
-        "platform": platform,
-        "style": style,
-        "autoRevise": auto_revise,
-        "wordLimit": word_limit,
-        "status": "pending",
-        "createdAt": _now(),
-        "items": [
-            {
-                "topic": t,
-                "status": "pending",
-                "attempts": 0,
-                "runId": None,
-                "draftId": None,
-                "title": "",
-                "error": None,
-            }
-            for t in clean
-        ],
-    }
+    """落盘新任务并写幂等映射；失败时释放抢占的幂等键。"""
     if key is not None:
         job["idempotencyKey"] = key
     try:
@@ -367,6 +340,132 @@ def create_job(
         raise
     _record_enqueue(job["id"], (time.perf_counter() - started) * 1000)
     return job
+
+
+def _claim_for_create(
+    key: str | None, fingerprint: str
+) -> tuple[Path | None, dict[str, Any] | None]:
+    if key is None:
+        return None, None
+    claim, existing = _claim_idem(key, fingerprint)
+    if existing is not None:
+        replayed = dict(existing)
+        replayed["replayed"] = True
+        return None, replayed
+    return claim, None
+
+
+def _new_item(topic: str) -> dict[str, Any]:
+    return {
+        "topic": topic,
+        "status": "pending",
+        "attempts": 0,
+        "runId": None,
+        "draftId": None,
+        "title": "",
+        "error": None,
+    }
+
+
+def create_job(
+    topics: list[str],
+    *,
+    platform: str = styles.DEFAULT_PLATFORM,
+    style: str = "auto",
+    auto_revise: bool = True,
+    word_limit: int | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """登记一批成稿任务；校验选题数量与长度；带 idempotency_key 时重复提交返回原任务。"""
+    started = time.perf_counter()
+    clean = [t.strip() for t in topics if t and t.strip()]
+    if not clean:
+        raise ValueError("至少需要一条选题")
+    if len(clean) > MAX_TOPICS:
+        raise ValueError(f"一次最多提交 {MAX_TOPICS} 条选题")
+    for t in clean:
+        if len(t) < 2 or len(t) > 400:
+            raise ValueError("选题长度需在 2–400 字之间")
+
+    key = _validate_idem_key(idempotency_key)
+    fingerprint = _fingerprint(clean, platform, style, auto_revise, word_limit)
+    claim, replayed = _claim_for_create(key, fingerprint)
+    if replayed is not None:
+        return replayed
+
+    job: dict[str, Any] = {
+        "id": new_job_id(),
+        "kind": "article",
+        "topics": clean,
+        "platform": platform,
+        "style": style,
+        "autoRevise": auto_revise,
+        "wordLimit": word_limit,
+        "status": "pending",
+        "createdAt": _now(),
+        "items": [_new_item(t) for t in clean],
+    }
+    return _save_new_job(job, key=key, fingerprint=fingerprint, claim=claim, started=started)
+
+
+def create_skill_job(
+    skill: str,
+    params: dict[str, Any] | None = None,
+    *,
+    label: str = "",
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """登记一条 skill 异步任务（单条目）。
+
+    入队前经 skill_registry 校验 skill 存在/启用/必填参数齐全并清洗参数，
+    入队后复用同一套幂等键、指数退避重试、死信与恢复机制。
+    """
+    from . import skill_registry
+
+    started = time.perf_counter()
+    name = str(skill or "").strip()
+    if not name:
+        raise ValueError("缺少 skill 名称")
+    meta = skill_registry.get_skill(name)
+    if meta is None:
+        raise ValueError(f"未注册的 skill：{name}")
+    clean_params = skill_registry.validate_call(name, params or {})
+    title_label = (label or "").strip()
+    if not title_label:
+        hint = ""
+        for key in ("node", "occasion", "what", "topic", "focus", "title"):
+            value = clean_params.get(key)
+            if isinstance(value, str) and value.strip():
+                hint = value.strip()[:30]
+                break
+        title_label = f"{name}：{hint}" if hint else f"{name} 异步任务"
+    if len(title_label) > 400:
+        title_label = title_label[:400]
+
+    key = _validate_idem_key(idempotency_key)
+    fingerprint = _fingerprint(
+        [title_label], "", "", False, None, kind="skill", skill=name, params=clean_params
+    )
+    claim, replayed = _claim_for_create(key, fingerprint)
+    if replayed is not None:
+        return replayed
+
+    job: dict[str, Any] = {
+        "id": new_job_id(),
+        "kind": "skill",
+        "skill": name,
+        "params": clean_params,
+        "label": title_label,
+        "topics": [title_label],
+        "platform": meta.get("platform") or "",
+        "style": "",
+        "autoRevise": False,
+        "wordLimit": None,
+        "status": "pending",
+        "createdAt": _now(),
+        "items": [_new_item(title_label)],
+    }
+    return _save_new_job(job, key=key, fingerprint=fingerprint, claim=claim, started=started)
 
 
 def _add_to_drafts(email: str, topic: str, result: dict[str, Any]) -> str | None:
@@ -420,11 +519,31 @@ async def _run_once(
     return result
 
 
-async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") -> dict[str, Any]:
-    """后台逐步执行：逐条跑流水线；单条失败不中断其它条。
+async def _run_skill_once(
+    job: dict[str, Any], rules: list[dict[str, Any]], settings: Any
+) -> dict[str, Any]:
+    from . import deepseek, skill_registry
+
+    return await skill_registry.run_skill(
+        str(job.get("skill") or ""),
+        job.get("params") or {},
+        rules=rules,
+        settings=settings if settings is not None else deepseek.get_settings(),
+    )
+
+
+async def run_job(
+    job_id: str,
+    rules: list[dict[str, Any]],
+    *,
+    email: str = "",
+    settings: Any = None,
+) -> dict[str, Any]:
+    """后台逐步执行：成稿任务逐条跑流水线，skill 任务执行对应 handler；单条失败不中断其它条。
 
     失败条目按指数退避自动重试，超过上限记为死信（dead）；
-    风险拦截为确定性失败，不重试。已完成的条目跳过（支持崩溃后重跑续作）。
+    风险拦截（成稿选题）与 skill 参数/状态错误为确定性失败，不重试。
+    已完成的条目跳过（支持崩溃后重跑续作）。
     """
     job = load_job(job_id)
     if job is None:
@@ -437,20 +556,22 @@ async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") 
     job.setdefault("startedAt", _now())
     _write(job)
 
+    kind = job.get("kind") or "article"
     limit = _max_attempts()
     for item in job["items"]:
         if item.get("status") in TERMINAL_ITEM:
             continue
         topic = item["topic"]
-        # 输入侧风险闸门：命中即该条失败，不调模型，也不重试
-        risk_res = risk.check_topic(topic)
-        if risk_res.blocked:
-            item["status"] = "failed"
-            item["error"] = "输入风险拦截：" + "；".join(h.message for h in risk_res.hits)
-            item.setdefault("attempts", 0)
-            item["finishedAt"] = _now()
-            _write(job)
-            continue
+        if kind != "skill":
+            # 输入侧风险闸门：命中即该条失败，不调模型，也不重试
+            risk_res = risk.check_topic(topic)
+            if risk_res.blocked:
+                item["status"] = "failed"
+                item["error"] = "输入风险拦截：" + "；".join(h.message for h in risk_res.hits)
+                item.setdefault("attempts", 0)
+                item["finishedAt"] = _now()
+                _write(job)
+                continue
 
         attempt = int(item.get("attempts") or 0)
         while True:
@@ -459,8 +580,20 @@ async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") 
             item["status"] = "running"
             item.pop("nextRetryAt", None)
             _write(job)
-            recorder = _recorder(job, topic)
+            recorder: RunRecorder | None = None
             try:
+                if kind == "skill":
+                    result = await _run_skill_once(job, rules, settings)
+                    item["status"] = "done"
+                    item["title"] = str(result.get("title") or topic)
+                    if result.get("draftPath"):
+                        item["draftPath"] = result.get("draftPath")
+                    item["result"] = result
+                    item["error"] = None
+                    item["finishedAt"] = _now()
+                    _write(job)
+                    break
+                recorder = _recorder(job, topic)
                 result = await _run_once(job, topic, rules, recorder)
                 recorder.finish(result)
                 item["status"] = "done"
@@ -476,17 +609,26 @@ async def run_job(job_id: str, rules: list[dict[str, Any]], *, email: str = "") 
                 break
             except pipeline.RiskBlocked as exc:
                 message = "；".join(h.message for h in exc.result.hits)
-                recorder.fail(message)
-                item["runId"] = recorder.run_id
+                if recorder is not None:
+                    recorder.fail(message)
+                    item["runId"] = recorder.run_id
                 item["status"] = "failed"
                 item["error"] = "输入风险拦截：" + message
                 item["finishedAt"] = _now()
                 _write(job)
                 break
             except Exception as exc:  # 单条失败继续下一条；可重试则退避后重试
+                if kind == "skill" and isinstance(exc, ValueError):
+                    # skill 已停用/缺参数等确定性错误：直接失败，不重试
+                    item["status"] = "failed"
+                    item["error"] = str(exc) or exc.__class__.__name__
+                    item["finishedAt"] = _now()
+                    _write(job)
+                    break
                 message = str(exc) or exc.__class__.__name__
-                recorder.fail(message)
-                item["runId"] = recorder.run_id
+                if recorder is not None:
+                    recorder.fail(message)
+                    item["runId"] = recorder.run_id
                 item["error"] = message
                 if attempt < limit:
                     delay = retry_delay(attempt)
@@ -539,7 +681,7 @@ def requeue_failed(job_id: str) -> dict[str, Any]:
             it["status"] = "pending"
             it["attempts"] = 0
             it["error"] = None
-            for field in ("deadAt", "finishedAt", "nextRetryAt"):
+            for field in ("deadAt", "finishedAt", "nextRetryAt", "result", "draftPath", "title"):
                 it.pop(field, None)
             count += 1
     if count == 0:
@@ -548,6 +690,30 @@ def requeue_failed(job_id: str) -> dict[str, Any]:
     job.pop("finishedAt", None)
     _write(job)
     return {"id": job["id"], "status": job["status"], "requeued": count}
+
+
+def resume_job(job_id: str) -> dict[str, Any]:
+    """恢复中断任务：把非终态条目统一重置为 pending，等调用方重新 run_job。
+
+    用于进程崩溃/重启后任务停在 running、条目停在 running 的场景（没有 failed/dead
+    可重放时）。已完成/失败/死信条目保持原样，不会被重跑。
+    """
+    job = load_job(job_id)
+    if job is None:
+        raise ValueError("任务不存在")
+    count = 0
+    for it in job.get("items") or []:
+        status = it.get("status") or "pending"
+        if status in ("running", "pending"):
+            count += 1
+            it["status"] = "pending"
+            it.pop("nextRetryAt", None)
+    if count == 0:
+        raise ValueError("没有中断的条目可恢复")
+    job["status"] = "pending"
+    job.pop("finishedAt", None)
+    _write(job)
+    return {"id": job["id"], "status": job["status"], "resumed": count}
 
 
 def stats() -> dict[str, Any]:
