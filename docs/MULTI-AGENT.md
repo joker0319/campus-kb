@@ -15,11 +15,14 @@
 | `campus-kb/api/multi_agent.py` | 7 个内容业务 Agent、确定性意图判定、工作流（事件 → 后续任务）、验收规则、对外入口 |
 | `campus-kb/api/observability.py` | contextvars 钩子：把当前任务的模型参数覆盖与模型调用用量传到 `deepseek.chat` |
 | `campus-kb/api/runlog.py` | 运行日志：每轮事件按 JSONL 追加落盘（`data/runs/<runId>.jsonl`）、runId 查询与指标聚合 |
+| `campus-kb/api/artifacts.py` | 产物契约：按产物名（intent / safety.* / evidence / draft / review / reply / plan / revision / figures）定义 pydantic 模型并校验 |
+| `campus-kb/api/privacy.py` | PII 脱敏：身份证、手机号、邮箱、银行卡打码；用于日志落盘与历史注入前 |
 | `campus-kb/api/main.py` | `GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream`、`GET /api/runs`、`GET /api/runs/{runId}`、`GET /api/runs/stats` |
 | `campus-portal/web/src/components/CollabPanel.tsx` | 助手页「多 Agent 协作」模式的任务板 / 事件流 / 验收 / 成稿卡片 |
 | `campus-kb/tests/test_agent_runtime.py` | 运行时 21 条：能力认领、优先级、依赖、预算、否决、超时重试、预算退还、并发取消、产物隔离、轮次、任务上限 |
 | `campus-kb/tests/test_multi_agent.py` | 业务 54 条：意图与多轮追问、各流程端到端、修订与降级、安全拦截、验收、流式、接口契约、任务限制配置 |
 | `campus-kb/tests/test_observability.py` | 可观测性 15 条：token 估算、模型路由、用量采集与并发隔离、JSONL 往返与聚合、接口与鉴权 |
+| `campus-kb/tests/test_guardrails.py` | 安全与契约 33 条：产物契约校验与失败重试、输出安全扩面、PII 脱敏、token 预算 |
 
 ## 职责拆分
 
@@ -62,11 +65,13 @@
 | --- | --- | --- |
 | 轮次上限 | 12（`CAMPUS_MULTI_AGENT_MAX_ROUNDS`） | 每轮派发一批就绪任务；成稿 + 修订 + 复检 + 后处理 + 输出审查约 9 轮。超限补发 `rounds.exhausted`、未完成任务跳过 |
 | 模型调用预算 | 4（`CAMPUS_MULTI_AGENT_BUDGET`） | 按任务声明 cost 扣减（成稿 / 修订 / 策划 / 自由问答各 1）；预算不足跳过任务并标记验收不通过，可选修订则跳过并保留草稿；任务失败 / 超时 / 被否决取消会退回预算 |
+| token 预算 | 0 = 不启用（`CAMPUS_MULTI_AGENT_TOKEN_BUDGET`） | 可选的 token 硬上限：累计用量超出后发 `budget.exhausted(unit=token)`，不再派发 cost>0 的任务、不再重试；验收的「预算未耗尽」一并检查 |
 | 单任务超时 | 90 秒（`CAMPUS_MULTI_AGENT_TASK_TIMEOUT`） | 单个任务执行超过时限按失败处理并退回预算，避免模型卡住拖垮整次协作 |
-| 任务重试 | 2 次（`CAMPUS_MULTI_AGENT_TASK_ATTEMPTS`） | 任务失败 / 超时自动重试，发 `task.retry` 事件并重新扣费；耗尽后记 `failed`，依赖它的任务跳过 |
+| 任务重试 | 2 次（`CAMPUS_MULTI_AGENT_TASK_ATTEMPTS`） | 任务失败 / 超时 / 产物不符合契约自动重试，发 `task.retry` 事件并重新扣费；耗尽后记 `failed`，依赖它的任务跳过 |
 | 任务上限 | 16 | 防止工作流异常膨胀，超限 `task.rejected` |
-| 安全审查 | 两处 | 输入审查在检索 / 成稿前，输出审查扫描成稿正文 + 回复；任何一处 `approved=False` → 一票否决、取消待办、不采纳、拦截内容不下发 |
-| 最终采纳 | 5 项检查 | 安全审查通过 / 必要产物存在 / 回复已生成 / 成稿时发前检查零 error / 预算未耗尽；任一不通过 → `accepted=False` 并给出原因，回复仍如实返回并标注未通过原因 |
+| 产物契约 | 按产物名校验 | `TaskBoard(artifact_validator=artifacts.validate_artifacts)`：必填字段缺失 / 类型不对 / 意图枚举非法 → 任务当场失败并在错误里点名字段，不发下游 |
+| 安全审查 | 两处 | 输入审查在检索 / 成稿前；输出审查扫描成稿正文 + 来源引用文本 + 配图图注 + 策划 + 回复 + 最近 12 条历史助手回复；任何一处 `approved=False` → 一票否决、取消待办、不采纳、拦截内容不下发 |
+| 最终采纳 | 5 项检查 | 安全审查通过 / 必要产物存在 / 回复已生成 / 成稿时发前检查零 error / 预算未耗尽（次数与 token）；任一不通过 → `accepted=False` 并给出原因，回复仍如实返回并标注未通过原因 |
 
 失败与降级：
 
@@ -80,7 +85,20 @@
 - **token 计量**：`deepseek.chat` 返回 `usage` 并把 `{model, provider, promptTokens, completionTokens, totalTokens, estimated}` 上报给 `observability.usage_scope`；上游带 `usage` 用真实值，mock / 未返回时按字符粗估并标 `estimated=true`。`TaskBoard.record_usage` 按发起任务与 Agent 归属，累加到 `Task.tokens` / `board.tokens`，并发任务通过 contextvars 隔离，发 `model.usage` 事件。
 - **JSONL 运行日志**：`data/runs/<runId>.jsonl` 每行一个对象：首行 `record=run`（提问截断 500 字、运行时、模型、Agent、预算、轮次上限）、中间 `record=event`（任务板事件原样追加）、末行 `record=summary`（采纳、轮次、预算、token、各 Agent 用量、耗时、意图、否决与错误）。事件发生时顺序追加，进程中途崩溃仍保留已发生事件；落盘失败静默跳过，不影响主流程。
 - **查询与聚合**：`GET /api/runs?limit=20` 最近运行摘要（按开始时间倒序）；`GET /api/runs/{runId}` 返回头部 + 全部事件 + 汇总（非法 id 400、不存在 404）；`GET /api/runs/stats` 聚合采纳率、否决数、未收尾数、平均轮次 / 耗时、token 总量，以及按 Agent / 模型 / 意图的分布。
-- **响应字段**：`MultiAgentResponse` 新增 `tokens`（本次总量）、`usage`（每次调用明细）、`durationMs`；任务快照新增 `tokens` / `model` / `durationMs`。SSE 的 `meta` 增加 `models`（路由快照），`done.result` 带同样字段。
+- **响应字段**：`MultiAgentResponse` 新增 `tokens`（本次总量）、`usage`（每次调用明细）、`durationMs`、`tokenBudget`（`{used, limit}`）；任务快照新增 `tokens` / `model` / `durationMs`，任务板快照带 `tokenBudget`。SSE 的 `meta` 增加 `models`（路由快照）与 `tokenBudget`，`done.result` 带同样字段。
+
+### 安全与契约加固
+
+- **产物契约校验**：`artifacts.py` 用 pydantic 定义各产物最小契约（`extra="allow"`，只约束下游真正依赖的字段，新增业务字段不用改契约）：
+  - `intent`：`kind` 必须是 7 类之一，`label` / `reason` 必填，`params` 为对象；
+  - `safety.input` / `safety.output`：`blocked` 必填布尔，`hits` 列表；
+  - `evidence`：`structured` 必填对象；`draft`：`article` 对象与 `markdown` 文案必填；
+  - `review`：`counts` 对象必填；`reply`：`answer` 必填字符串；`plan`：`markdown` 必填；
+  - `revision`：`before` / `after` / `instruction`；`figures` 必须是对象列表；`revisionError` 必须是字符串；未登记产物名放行。
+  校验在调度侧 `_execute` 完成：不符合契约按任务失败处理，带字段名错误信息发 `task.failed` 并走既有重试；通用运行时默认不注入校验器，保持与业务解耦。
+- **输出安全扫描面扩全**：`_output_text` 除成稿正文、策划、回复外，还扫描成稿的来源引用文本（`sources[].text/title/file`）、草稿与任务板上的配图图注（`caption/sectionHeading/sourceTitle`），以及会话历史中最近 12 条助手回复——这些内容都会触达用户或进入下一轮模型上下文。
+- **PII 脱敏**：`privacy.py` 对 18 位身份证（校验出生日期）→ `[身份证已脱敏]`，手机号保留前 3 后 4（`138****5678`），邮箱保留首字符与域名（`a***@b.com`），16–19 位银行卡保留前 4 后 4。落点两处：`runlog` 每次写盘前对整条记录递归脱敏（问题原文、事件消息、收尾汇总），多 Agent 闲聊把历史消息与早前摘要注入模型前脱敏。**不改写**用户当前提问与最终回复。可用 `CAMPUS_PRIVACY_SANITIZE=0` 关闭。
+- **token 预算**：`TaskBoard(token_budget=N)` 在 `record_usage` 累计 token，首次超出时置 `token_shortfall` 并只发一次 `budget.exhausted(unit=token, used, limit)`；`run_event_driven` 在派发与重试前检查 `token_exhausted()`，跳过 `cost>0` 的任务（不调模型的任务照常完成）；验收的「预算未耗尽」把次数与 token 一起检查，detail 同时列出两者。默认 0 不启用，按次数的 `Budget` 保持原语义，两者可同时生效。
 
 ## 接口
 
@@ -126,13 +144,19 @@ CAMPUS_MULTI_AGENT_MAX_ROUNDS=12
 # 单个任务最长执行秒数与最多尝试次数（含首次；失败/超时自动重试）
 CAMPUS_MULTI_AGENT_TASK_TIMEOUT=90
 CAMPUS_MULTI_AGENT_TASK_ATTEMPTS=2
+# 可选：token 预算硬上限（0 = 不启用）
+# CAMPUS_MULTI_AGENT_TOKEN_BUDGET=50000
 # 可选：按 Agent 配模型 / 温度 / 输出上限（name=value，逗号分隔；不填沿用全局模型）
 # CAMPUS_AGENT_MODELS=writer=deepseek-reasoner,responder=deepseek-chat
 # CAMPUS_AGENT_TEMPERATURES=writer=0.5,responder=0.2
 # CAMPUS_AGENT_MAX_TOKENS=writer=2000
+# PII 脱敏（日志落盘与历史注入前）；设为 0 关闭
+CAMPUS_PRIVACY_SANITIZE=1
 ```
 
 `CAMPUS_AI_PROVIDER=mock` 时全流程离线可跑（意图 → 风控 → 检索 → 回复 / 成稿 → 输出审查 → 验收），用于演示与测试。运行日志写在 `data/runs/`（`CAMPUS_DATA_DIR` 可改根目录），已加入 `.gitignore`。
+
+`run_multi_agent` / `run_multi_agent_stream` 还支持调用级覆盖：`budget_limit`（次数）、`token_budget`（token，0 不启用）、`max_rounds`。
 
 ## 扩展
 
@@ -145,8 +169,8 @@ CAMPUS_MULTI_AGENT_TASK_ATTEMPTS=2
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py tests/test_guardrails.py
 cd ../campus-portal/web && npx vitest run src/pages/Assistant.multi.test.tsx
 ```
 
-后端 90 条（运行时 21 + 业务 54 + 可观测性 15），前端 5 条；后端全量 772 条、前端全量 176 条均通过。
+后端 123 条（运行时 21 + 业务 54 + 可观测性 15 + 安全与契约 33），前端 5 条；后端全量 805 条、前端全量 176 条均通过。

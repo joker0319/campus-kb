@@ -597,6 +597,7 @@ class AgentInfo(BaseModel):
 class AgentsResponse(BaseModel):
     runtime: str
     budget: int
+    tokenBudget: int = 0
     maxRounds: int
     maxTasks: int
     agents: list[AgentInfo]
@@ -615,6 +616,7 @@ class MultiAgentResponse(BaseModel):
     runId: str | None = None
     rounds: int | None = None
     budget: dict
+    tokenBudget: dict = Field(default_factory=dict)
     tokens: dict = Field(default_factory=dict)
     usage: list[dict] = Field(default_factory=list)
     durationMs: int = 0

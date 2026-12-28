@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import privacy
 from .feedback import data_dir
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -47,7 +48,8 @@ def _append(run_id: str, record: dict[str, Any]) -> None:
     path = _run_path(run_id)  # 校验 id 在 try 外，编程错误要暴露而不是静默
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        # 落盘前统一做 PII 脱敏：问题原文、事件消息、收尾汇总都不带原样手机号/邮箱/证件号
+        line = json.dumps(privacy.sanitize_obj(record), ensure_ascii=False, separators=(",", ":"))
         with path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except (OSError, TypeError, ValueError):
@@ -72,7 +74,7 @@ def start_run(
             "runId": run_id,
             "at": _now_ms(),
             "startedAt": datetime.now(timezone.utc).isoformat(),
-            "question": str(question or "")[:MAX_QUESTION_CHARS],
+            "question": privacy.sanitize_text(str(question or ""))[:MAX_QUESTION_CHARS],
             "runtime": runtime,
             "model": model,
             "agents": agents or [],

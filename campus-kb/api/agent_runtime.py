@@ -177,9 +177,15 @@ class TaskBoard:
         budget_limit: int = 4,
         max_tasks: int = 16,
         on_event: EventSink | None = None,
+        token_budget: int = 0,
+        history: list[dict[str, Any]] | None = None,
+        artifact_validator: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.run_id = run_id or new_run_id()
         self.question = question
+        # 会话历史与产物契约校验器由业务侧注入；通用运行时默认不启用
+        self.history = list(history or [])
+        self.artifact_validator = artifact_validator
         self.tasks: list[Task] = []
         self.artifacts: dict[str, Any] = {}
         # 按任务保存产物：并发任务写同名键（如 evidence / review）时互不覆盖，全局 artifacts 保留最新值
@@ -194,6 +200,9 @@ class TaskBoard:
             "totalTokens": 0,
         }
         self.budget = Budget(limit=max(0, int(budget_limit)))
+        # token 预算：0 表示不启用；超限后不再派发需要模型的任务
+        self.token_budget = max(0, int(token_budget))
+        self.token_shortfall = False
         self.max_tasks = max(1, int(max_tasks))
         self.round = 0
         self.vetoed = False
@@ -269,6 +278,33 @@ class TaskBoard:
             totalTokens=total,
             estimated=entry["estimated"],
         )
+        if (
+            self.token_budget > 0
+            and not self.token_shortfall
+            and self.tokens["totalTokens"] > self.token_budget
+        ):
+            self.token_shortfall = True
+            self.emit(
+                "budget.exhausted",
+                message=(
+                    f"token 用量超出预算（已用 {self.tokens['totalTokens']} / 上限 {self.token_budget}），"
+                    "后续不再派发需要模型的任务"
+                ),
+                unit="token",
+                used=self.tokens["totalTokens"],
+                limit=self.token_budget,
+            )
+
+    def token_exhausted(self) -> bool:
+        """token 预算是否已用尽（未配置 token 预算时恒为 False）。"""
+        return self.token_shortfall or (
+            self.token_budget > 0 and self.tokens["totalTokens"] > self.token_budget
+        )
+
+    def validate_artifacts(self, artifacts: dict[str, Any] | None) -> None:
+        """按注入的契约校验器检查产物；未注入校验器时直接放行。"""
+        if self.artifact_validator is not None:
+            self.artifact_validator(artifacts or {})
 
     # ---- 任务 ----
     def publish(
@@ -453,6 +489,7 @@ class TaskBoard:
             "rounds": self.round,
             "vetoed": self.vetoed,
             "budget": self.budget.snapshot(),
+            "tokenBudget": {"used": self.tokens["totalTokens"], "limit": self.token_budget},
             "counts": counts,
             "tokens": dict(self.tokens),
             "usage": list(self.usage),
@@ -522,6 +559,9 @@ async def _execute(
                 output = await asyncio.wait_for(coro, timeout=timeout)
             else:
                 output = await coro
+            if output is not None:
+                # 产物契约校验放在调度侧：不符合契约按任务失败处理，便于重试与定位
+                board.validate_artifacts(output.artifacts)
             return output, None
     except asyncio.TimeoutError:
         return None, f"任务超时（{timeout:g}s）"
@@ -621,6 +661,11 @@ async def run_event_driven(
                 kind=task.kind,
             )
             if cost > 0:
+                if board.token_exhausted():
+                    task.cost = 0
+                    return None, None, (
+                        f"token 预算已用尽（{board.tokens['totalTokens']}/{board.token_budget}），无法重试"
+                    )
                 if not board.budget.can_spend(cost):
                     board.budget_shortfall = True
                     board.emit(
@@ -688,6 +733,23 @@ async def run_event_driven(
                 )
                 continue
             cost = agent.cost_for(task)
+            if cost > 0 and board.token_exhausted():
+                board.skip(
+                    task,
+                    f"token 预算已用尽（{board.tokens['totalTokens']}/{board.token_budget}）",
+                )
+                board.emit(
+                    "budget.exhausted",
+                    task=task,
+                    message=(
+                        f"token 预算已用尽：已用 {board.tokens['totalTokens']} / "
+                        f"上限 {board.token_budget}，跳过「{task.title}」"
+                    ),
+                    unit="token",
+                    used=board.tokens["totalTokens"],
+                    limit=board.token_budget,
+                )
+                continue
             if not board.budget.can_spend(cost):
                 board.budget_shortfall = True
                 board.skip(task, f"模型调用预算不足（需 {cost}，剩余 {board.budget.remaining()}）")

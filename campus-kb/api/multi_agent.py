@@ -31,7 +31,7 @@ from typing import Any, AsyncIterator, Callable
 import httpx
 
 from . import agent as agent_tools
-from . import compose, deepseek, memory, pipeline, risk, runlog, skills
+from . import artifacts, compose, deepseek, memory, pipeline, privacy, risk, runlog, skills
 from .agent_runtime import (
     AgentOutput,
     AgentProfile,
@@ -44,6 +44,7 @@ from .agent_runtime import (
 
 RUNTIME_NAME = "event_driven_multi_agent"
 DEFAULT_BUDGET = 4  # 模型调用预算（成稿 1 + 修订 1 + 自由问答 1，留余量）
+DEFAULT_TOKEN_BUDGET = 0  # token 预算上限；0 表示不启用（仅按调用次数计）
 DEFAULT_MAX_ROUNDS = 12  # 成稿 + 修订 + 复检 + 后处理 + 输出审查约需 9 轮，留余量
 MAX_TASKS = 16
 WRITER_COST = 1
@@ -63,6 +64,11 @@ def _env_int(name: str, default: int, low: int, high: int) -> int:
 def default_budget() -> int:
     """每次多 Agent 运行允许的模型调用次数，可用 CAMPUS_MULTI_AGENT_BUDGET 调整。"""
     return _env_int("CAMPUS_MULTI_AGENT_BUDGET", DEFAULT_BUDGET, 1, 32)
+
+
+def default_token_budget() -> int:
+    """每次多 Agent 运行的 token 上限（0 表示不启用），可用 CAMPUS_MULTI_AGENT_TOKEN_BUDGET 调整。"""
+    return _env_int("CAMPUS_MULTI_AGENT_TOKEN_BUDGET", DEFAULT_TOKEN_BUDGET, 0, 2_000_000)
 
 
 def default_max_rounds() -> int:
@@ -655,12 +661,13 @@ class ResponderAgent(BaseAgent):
     async def _chat_answer(self, board: TaskBoard, context: RunContext) -> str:
         system = CHAT_SYSTEM
         if context.brief and context.brief.strip():
-            system = f"{system}\n\n【早前对话摘要】\n{context.brief.strip()}"
+            # 注入模型前先脱敏：历史摘要里可能带手机号/邮箱等个人信息
+            system = f"{system}\n\n【早前对话摘要】\n{privacy.sanitize_text(context.brief.strip())}"
         messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
         for turn in (context.history or [])[-12:]:
             role = turn.get("role")
             if role in ("user", "assistant") and isinstance(turn.get("content"), str):
-                messages.append({"role": role, "content": turn["content"]})
+                messages.append({"role": role, "content": privacy.sanitize_text(turn["content"])})
         messages.append({"role": "user", "content": board.question})
         message = await deepseek.chat(
             context.settings,
@@ -856,17 +863,49 @@ def build_answer(board: TaskBoard) -> str:
 
 
 def _output_text(board: TaskBoard) -> str:
-    """输出安全审查的文本：成稿正文 + 策划 + 回复，避免模型写出的越界表述漏检。"""
+    """输出安全审查的文本：成稿正文 + 来源引用 + 配图图注 + 策划 + 回复 + 历史助手回复。
+
+    成稿里的素材原文、图注和上一轮助手已经说过的话都会触达用户，同样属于输出面，
+    不能只扫 markdown；历史只取与模型注入窗口一致的最近 12 条 assistant 回复。
+    """
     parts: list[str] = []
     draft = board.get("draft")
-    if isinstance(draft, dict) and draft.get("markdown"):
-        parts.append(str(draft["markdown"]))
+    if isinstance(draft, dict):
+        if draft.get("markdown"):
+            parts.append(str(draft["markdown"]))
+        # 来源引用块：blocks 每项含 ref / kind / text / file / line
+        for src in draft.get("sources") or []:
+            if isinstance(src, dict):
+                line = " ".join(str(src.get(k) or "") for k in ("title", "text", "file"))
+                if line.strip():
+                    parts.append(line)
+            elif isinstance(src, str) and src.strip():
+                parts.append(src)
     plan = board.get("plan")
     if isinstance(plan, dict) and plan.get("markdown"):
         parts.append(str(plan["markdown"]))
     reply = board.get("reply")
     if isinstance(reply, dict) and reply.get("answer"):
         parts.append(str(reply["answer"]))
+    figures: list[Any] = []
+    if isinstance(draft, dict):
+        figures.extend(draft.get("figures") or [])
+    figures.extend(board.get("figures") or [])
+    for fig in figures:
+        if isinstance(fig, dict):
+            caption = " ".join(
+                str(fig.get(k) or "") for k in ("caption", "sectionHeading", "sourceTitle")
+            )
+            if caption.strip():
+                parts.append(caption)
+    for turn in (board.history or [])[-12:]:
+        if (
+            isinstance(turn, dict)
+            and turn.get("role") == "assistant"
+            and isinstance(turn.get("content"), str)
+            and turn["content"].strip()
+        ):
+            parts.append(turn["content"])
     return "\n".join(parts)
 
 
@@ -1050,15 +1089,14 @@ def acceptance(board: TaskBoard) -> dict[str, Any]:
                 "detail": "无 error 级命中" if errors == 0 else f"仍有 {errors} 项 error，需人工复核",
             })
 
-    budget_ok = not board.budget_shortfall
+    budget_ok = not board.budget_shortfall and not board.token_shortfall
+    budget_detail = f"已用 {board.budget.used}/{board.budget.limit}"
+    if board.token_budget > 0:
+        budget_detail += f"，token {board.tokens['totalTokens']}/{board.token_budget}"
     checks.append({
         "name": "预算未耗尽",
         "ok": budget_ok,
-        "detail": (
-            f"已用 {board.budget.used}/{board.budget.limit}"
-            if budget_ok
-            else f"预算不足：已用 {board.budget.used}/{board.budget.limit}"
-        ),
+        "detail": budget_detail if budget_ok else f"预算不足：{budget_detail}",
     })
 
     reasons = [f"{c['name']}：{c['detail']}" for c in checks if not c["ok"]]
@@ -1097,9 +1135,14 @@ async def run_multi_agent(
     brief: str = "",
     max_rounds: int | None = None,
     budget_limit: int | None = None,
+    token_budget: int | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """运行一次事件驱动的多 Agent 协作，返回完整结果（含任务板与验收结论）。"""
+    """运行一次事件驱动的多 Agent 协作，返回完整结果（含任务板与验收结论）。
+
+    budget_limit 按模型调用次数计费；token_budget 为可选的 token 上限（0/None 走环境变量，
+    环境变量也为 0 时不启用），超出后不再派发需要模型调用（cost>0）的后续任务。
+    """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
         raise deepseek.DeepSeekNotConfigured("未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
@@ -1125,6 +1168,7 @@ async def run_multi_agent(
     )
     resolved_rounds = max_rounds if max_rounds is not None else default_max_rounds()
     resolved_budget = budget_limit if budget_limit is not None else default_budget()
+    resolved_token_budget = token_budget if token_budget is not None else default_token_budget()
 
     def sink(event: dict[str, Any]) -> None:
         # 事件先给调用方（如 SSE 队列），再顺序追加到 JSONL；落盘失败不影响主流程
@@ -1135,7 +1179,10 @@ async def run_multi_agent(
     board = TaskBoard(
         q,
         budget_limit=resolved_budget,
+        token_budget=resolved_token_budget,
         max_tasks=MAX_TASKS,
+        history=history or [],
+        artifact_validator=artifacts.validate_artifacts,
         on_event=sink,
     )
     agents = _apply_router(build_agents(session_draft=saved_draft), cfg)
@@ -1221,6 +1268,7 @@ async def run_multi_agent(
         "runId": outcome.get("runId"),
         "rounds": outcome.get("rounds"),
         "budget": outcome.get("budget"),
+        "tokenBudget": {"used": board.tokens["totalTokens"], "limit": resolved_token_budget},
         "tokens": dict(board.tokens),
         "usage": list(board.usage),
         "durationMs": duration_ms,
@@ -1239,6 +1287,7 @@ async def run_multi_agent(
             "error": None,
             "rounds": outcome.get("rounds"),
             "budget": outcome.get("budget"),
+            "tokenBudget": {"used": board.tokens["totalTokens"], "limit": resolved_token_budget},
             "tokens": dict(board.tokens),
             "usage": list(board.usage),
             "durationMs": duration_ms,
@@ -1263,6 +1312,7 @@ async def run_multi_agent_stream(
     brief: str = "",
     max_rounds: int | None = None,
     budget_limit: int | None = None,
+    token_budget: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """流式版本：meta → 任务板事件（task.* / budget.* / run.* / acceptance）→ done。
 
@@ -1290,6 +1340,7 @@ async def run_multi_agent_stream(
                 brief=brief,
                 max_rounds=max_rounds,
                 budget_limit=budget_limit,
+                token_budget=token_budget,
                 on_event=emit,
             )
         except Exception as exc:  # 运行期异常转 error 事件，由端点/前端展示
@@ -1307,6 +1358,7 @@ async def run_multi_agent_stream(
         "agents": registered_agents(cfg),
         "maxRounds": max_rounds if max_rounds is not None else default_max_rounds(),
         "budget": budget_limit if budget_limit is not None else default_budget(),
+        "tokenBudget": token_budget if token_budget is not None else default_token_budget(),
     }
     task = asyncio.create_task(driver())
     try:
@@ -1331,6 +1383,7 @@ def registry() -> dict[str, Any]:
     return {
         "runtime": RUNTIME_NAME,
         "budget": default_budget(),
+        "tokenBudget": default_token_budget(),
         "maxRounds": default_max_rounds(),
         "maxTasks": MAX_TASKS,
         "agents": registered_agents(),
