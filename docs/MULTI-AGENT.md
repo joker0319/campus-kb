@@ -23,6 +23,10 @@
 | `campus-kb/tests/test_multi_agent.py` | 业务 54 条：意图与多轮追问、各流程端到端、修订与降级、安全拦截、验收、流式、接口契约、任务限制配置 |
 | `campus-kb/tests/test_observability.py` | 可观测性 15 条：token 估算、模型路由、用量采集与并发隔离、JSONL 往返与聚合、接口与鉴权 |
 | `campus-kb/tests/test_guardrails.py` | 安全与契约 33 条：产物契约校验与失败重试、输出安全扩面、PII 脱敏、token 预算 |
+| `campus-kb/tests/test_intent_eval.py` | 意图评测 29 条：标注集校验、指标与混淆矩阵、上下文透传、基线回归、日常问法防误伤、CLI |
+| `campus-kb/evals/intent_cases.json` | 意图标注集：158 条用户原话，7 类各 ≥ 20 条，含 10 条带会话历史的追问 / 短指令 |
+| `campus-kb/evals/intent_eval.py` | 意图路由评测：命中率、各类 P/R/F1、混淆矩阵、单轮与追问分组、误判明细与 CLI |
+| `campus-kb/tests/test_intent_eval.py` | 意图评测 16 条：标注集校验、指标与混淆矩阵、上下文透传、基线下限与 CLI |
 
 ## 职责拆分
 
@@ -133,6 +137,26 @@ SSE 事件示例（节选）：
 
 前端入口：助手页顶部在「单 Agent / 多 Agent 协作」间切换；多 Agent 模式运行中实时展示共享任务板事件，完成后展示任务列表、验收结论与成稿卡片。
 
+## 意图路由评测
+
+`evals/intent_cases.json` 按产品语义标注用户原话（不是按当前正则能匹配到什么），`evals/intent_eval.py` 调 `detect_intent()` 逐条判定并汇总；纯离线确定性，不依赖模型与密钥，已接入 `evals.runner` 默认套件（`--only intent` 可单跑，`--fail-under` 参与阈值判定）。
+
+**当前结果**：命中 **158/158（100%）**，macro-F1 1.0；追问 10/10，单轮 148/148。
+
+> 注意：这 158 条已用于按误判补规则，100% 属于拟合结果，不代表泛化能力；首轮基线是 122/158（77.2%），泛化评估需要另建未参与调优的盲测集。
+
+| 意图 | 支持 | 预测 | 命中 | 精确率 | 召回率 | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 规范查询 `rules` | 22 | 22 | 22 | 1.00 | 1.00 | 1.00 |
+| 档案检索 `archive` | 22 | 22 | 22 | 1.00 | 1.00 | 1.00 |
+| 稿件校验 `review` | 22 | 22 | 22 | 1.00 | 1.00 | 1.00 |
+| 文章成稿 `write` | 24 | 24 | 24 | 1.00 | 1.00 | 1.00 |
+| 内容策划 `plan` | 23 | 23 | 23 | 1.00 | 1.00 | 1.00 |
+| 选题参谋 `topics` | 23 | 23 | 23 | 1.00 | 1.00 | 1.00 |
+| 自由问答 `chat` | 22 | 22 | 22 | 1.00 | 1.00 | 1.00 |
+
+首轮误判 36 条（31 条业务意图漏判落到 `chat`，`chat` 精确率仅 0.4151；另 `review→rules` 2、`topics→plan` 2、`rules→archive` 1），已按误差补规则：扩展口语化的检查 / 润色 / 改写 / 换标题 / 规划 / 按时间等说法；把 `topics` 判定放到 `plan` 之前、`rules` 放到 `archive` 之前；新增 `_RE_PLAN_STRONG` 让明确要方案 / 排期的句子不被选题参谋抢走。同时收紧「改一下」「热门」「能不能」「按时间」等易误伤分支，并在 `tests/test_intent_eval.py` 增加 13 条日常问法防误伤用例，下限抬到 ≥ 95%。后续仍需：另建未参与调优的盲测集、给低置信度加模型兜底或追问、支持组合意图。
+
 ## 配置
 
 `.env.example` 新增：
@@ -169,8 +193,8 @@ CAMPUS_PRIVACY_SANITIZE=1
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py tests/test_guardrails.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py tests/test_guardrails.py tests/test_intent_eval.py
 cd ../campus-portal/web && npx vitest run src/pages/Assistant.multi.test.tsx
 ```
 
-后端 123 条（运行时 21 + 业务 54 + 可观测性 15 + 安全与契约 33），前端 5 条；后端全量 805 条、前端全量 176 条均通过。
+后端 152 条（运行时 21 + 业务 54 + 可观测性 15 + 安全与契约 33 + 意图评测 29），前端 5 条；后端全量 835 条、前端全量 176 条均通过。

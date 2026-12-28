@@ -106,3 +106,32 @@ def test_rag_runner_can_run_or_skip() -> None:
     assert res["status"] in ("ran", "skipped")
     if res["status"] == "ran":
         assert res["summary"]["cases"] >= 1
+
+
+def test_intent_runner_dispatch_and_overall_metrics(capsys: pytest.CaptureFixture[str]) -> None:
+    """意图套件默认包含、离线可跑，并进入总报告与阈值判定。"""
+    assert "intent" in runner.CASES and "intent" in runner.DEFAULT_SUITES
+    assert len(runner.list_cases("intent")) >= 150
+
+    def fake_intent() -> dict:
+        return {"suite": "intent", "status": "ran", "summary": {"accuracy": 1.0, "macroF1": 1.0}}
+
+    assert runner.run_suite("intent", run_intent=fake_intent)["summary"]["accuracy"] == 1.0
+
+    res = runner.run_suite("intent", run_intent=runner._run_intent)
+    assert res["suite"] == "intent" and res["status"] == "ran"
+    assert res["summary"]["accuracy"] >= 0.75
+    assert len(res["rows"]) == res["summary"]["cases"]
+    assert len(res["misfires"]) == res["summary"]["errors"]
+
+    report = runner.build_report([res])
+    assert report["overall"]["intentAccuracy"] == res["summary"]["accuracy"]
+    assert report["overall"]["intentMacroF1"] == res["summary"]["macroF1"]
+    runner.print_summary(report)
+    assert "intent:" in capsys.readouterr().out
+
+    low = runner.build_report(
+        [{"suite": "intent", "status": "ran", "summary": {"accuracy": 0.5, "macroF1": 0.5}}]
+    )
+    assert runner.below_threshold(low, 0.7) is True
+    assert runner.below_threshold(low, 0.5) is False

@@ -1,20 +1,21 @@
-"""评测总入口：一条命令跑完成稿 / 检索 / 评审三类评测，输出汇总与报告。
+"""评测总入口：一条命令跑完成稿 / 检索 / 意图 / 评审 / A/B 评测，输出汇总与报告。
 
-平台化第三步：把散落的评测脚本（compose_eval / rag_eval / judge_eval）收进统一 runner。
+平台化第三步：把散落的评测脚本（compose_eval / rag_eval / judge_eval / skill_ab_eval / intent_eval）收进统一 runner。
 
 设计取舍：
-- 只做「编排 + 汇总 + 落报告」，评测逻辑仍由 compose_eval / rag_eval / judge_eval 负责，
+- 只做「编排 + 汇总 + 落报告」，评测逻辑仍由各 eval 模块负责，
   避免把两套判定规则复制一份漂移。
 - 检索评测在没有语料时（CI 干净检出）自动跳过；成稿/评审评测在模型未配置时跳过
-  （未设密钥且 provider 不是 mock；与 compose_eval 原有行为一致）。
+  （未设密钥且 provider 不是 mock；与 compose_eval 原有行为一致）；意图评测纯规则、始终可跑。
 - 报告写到 data/eval-reports/<时间戳>.json，便于和历史对比；gitignore 已忽略 data/。
 - evaluate_* 接受传进来的行结果，便于单测不调真实模型/语料。
 
 用法：
     cd campus-kb
-    python -m evals.runner                    # 跑 compose + rag（judge 需显式 --only judge）
+    python -m evals.runner                    # 跑 compose + rag + intent（judge 需显式 --only judge）
     python -m evals.runner --only compose     # 只跑成稿
     python -m evals.runner --only rag --mode keyword
+    python -m evals.runner --only intent      # 只跑意图路由（离线确定性）
     python -m evals.runner --only judge       # 成稿 + 评审模型打分（不依赖 compose 报告）
     python -m evals.runner --only ab          # 三个 skill 的 A/B 成对盲评 + 符号检验
     python -m evals.runner --json             # 输出机器可读
@@ -32,11 +33,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from evals import compose_eval, judge_eval, rag_eval, skill_ab_eval
+from evals import compose_eval, intent_eval, judge_eval, rag_eval, skill_ab_eval
 
-CASES = ("compose", "rag", "judge", "ab")
-# 默认只跑 compose + rag：judge / ab 会自己再成稿一遍（双倍生成成本），显式 --only 才跑
-DEFAULT_SUITES = ("compose", "rag")
+CASES = ("compose", "rag", "judge", "ab", "intent")
+# 默认跑 compose + rag + intent：intent 纯离线确定性，永远可跑；
+# judge / ab 会自己再成稿一遍（双倍生成成本），显式 --only 才跑
+DEFAULT_SUITES = ("compose", "rag", "intent")
 
 
 def reports_dir() -> Path:
@@ -54,6 +56,8 @@ def list_cases(suite: str) -> list[dict[str, Any]]:
         return judge_eval.load_cases()
     if suite == "ab":
         return skill_ab_eval.load_cases()
+    if suite == "intent":
+        return intent_eval.load_cases()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -127,6 +131,29 @@ def _run_rag(mode: str = "keyword", k: int = 5) -> dict[str, Any]:
     return {"suite": "rag", "status": "ran", "summary": summarize_rag(report), "rows": report.get("rows", [])}
 
 
+def _run_intent() -> dict[str, Any]:
+    """跑意图路由评测：纯离线规则判定，不依赖模型与语料。"""
+    cases = intent_eval.load_cases()
+    report = intent_eval.evaluate(cases)
+    intent_eval.print_table(report)
+    s = report["summary"]
+    summary = {
+        "suite": "intent",
+        "cases": s["cases"],
+        "correct": s["correct"],
+        "accuracy": s["accuracy"],
+        "macroF1": s["macroF1"],
+        "errors": s["errors"],
+    }
+    return {
+        "suite": "intent",
+        "status": "ran",
+        "summary": summary,
+        "rows": report["rows"],
+        "misfires": report["errors"],
+    }
+
+
 def _run_judge() -> dict[str, Any]:
     """跑成稿 + 评审：每条用例成稿一次，再由评审模型按维度打分；缺模型配置时跳过。"""
     from api import deepseek
@@ -183,7 +210,9 @@ def _run_ab() -> dict[str, Any]:
 def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
               run_rag: Callable[..., dict] = _run_rag,
               run_judge: Callable[..., dict] = _run_judge,
-              run_ab: Callable[..., dict] = _run_ab, mode: str = "keyword") -> dict[str, Any]:
+              run_ab: Callable[..., dict] = _run_ab,
+              run_intent: Callable[..., dict] = _run_intent,
+              mode: str = "keyword") -> dict[str, Any]:
     """执行一个套件；函数可注入便于单测。"""
     if suite == "compose":
         return run_compose()
@@ -193,6 +222,8 @@ def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
         return run_judge()
     if suite == "ab":
         return run_ab()
+    if suite == "intent":
+        return run_intent()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -218,6 +249,12 @@ def build_report(results: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "abSignificant": next(
             (r["summary"]["significant"] for r in ran if r["suite"] == "ab"), None
+        ),
+        "intentAccuracy": next(
+            (r["summary"]["accuracy"] for r in ran if r["suite"] == "intent"), None
+        ),
+        "intentMacroF1": next(
+            (r["summary"]["macroF1"] for r in ran if r["suite"] == "intent"), None
         ),
     }
     return {
@@ -260,6 +297,12 @@ def print_summary(report: dict[str, Any]) -> None:
             if s.get("errors"):
                 parts.append(f"    · 执行失败 {s['errors']} 条")
             print("\n".join(parts))
+        elif r["suite"] == "intent":
+            print(
+                f"- intent: 命中 {s.get('correct')}/{s.get('cases')}"
+                f"（{s.get('accuracy', 0):.1%}）macro-F1={s.get('macroF1', 0):.4f}"
+                + (f"｜误判 {s['errors']} 条" if s.get("errors") else "")
+            )
         else:
             dims = " ".join(
                 f"{judge_eval.DIMENSION_LABELS[d]} {s.get('meanScores', {}).get(d, 0):.2f}"
@@ -290,6 +333,8 @@ def below_threshold(report: dict[str, Any], fail_under: float | None) -> bool:
     if o.get("ragHitAtK") is not None and o["ragHitAtK"] < fail_under:
         return True
     if o.get("judgePassRate") is not None and o["judgePassRate"] < fail_under:
+        return True
+    if o.get("intentAccuracy") is not None and o["intentAccuracy"] < fail_under:
         return True
     return False
 

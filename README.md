@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），805 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），835 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别）。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -100,6 +100,18 @@ uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ### 4.1.1 RAG 检索基线
 
 `campus-kb/evals/rag_cases.json` 收了 28 条真实提问，期望写成「语料文件 + 必须出现的关键词」而不是写死行号；改分块或加新语料后行号会变、关键词不变。命中判定为 top-k 内出现期望文件且片段含关键词，同时记录 hit@k、MRR 与是否降级。
+
+### 意图路由评测 `evals/intent_eval.py`
+
+多 Agent 的入口是确定性规则 `detect_intent()`，正则边界脆，改一条规则容易修好一类、弄坏另一类。`campus-kb/evals/intent_cases.json` 按产品语义标注了 158 条用户原话（7 类各 ≥ 20 条，含 10 条带会话历史的追问 / 短指令），评测输出整体命中率、各类 precision / recall / F1、混淆矩阵、单轮与追问分组命中率及误判明细；纯离线确定性，无需模型与密钥。
+
+```bash
+cd campus-kb
+CAMPUS_EMBEDDING=off python -m evals.intent_eval
+python -m evals.runner --only intent      # 通过评测总入口，报告写入 data/eval-reports/
+```
+
+当前结果：**158/158（100%）**，macro-F1 1.0；追问 10/10，单轮 148/148。这是按首轮 36 条误判补规则后的结果，该标注集已参与规则调优，**100% 只能说明拟合，不代表泛化**，真正的泛化评估需要另建一份未参与调优的盲测集。改造前后对比：首轮基线 122/158（77.2%），36 条误判里 31 条落到 `chat` 兜底，其余是 `review→rules` 2 条、`topics→plan` 2 条、`rules→archive` 1 条；这次补了口语化的检查 / 润色 / 改写 / 换标题 / 规划 / 按时间等说法，把 `topics` 调到 `plan` 之前、`rules` 调到 `archive` 之前，并用 `_RE_PLAN_STRONG` 防止「这学期……选题安排」被选题参谋抢走。为避免规则越扩越宽误伤日常问法，`tests/test_intent_eval.py` 另加了 13 条防误伤用例（如「帮我改一下日程」「东莞有什么热门景点」「明天能不能请假」仍落 `chat`），并把下限抬到 ≥ 95%。
 
 ### 成稿质量评测 `evals/compose_eval.py`
 
