@@ -409,6 +409,8 @@ export interface MultiAgentStreamHandlers {
   onMeta?: (meta: { model?: string; agents?: readonly AgentProfileInfo[] }) => void;
   /** 任务板事件：task.published / task.claimed / task.completed / budget.exhausted / acceptance 等 */
   onEvent?: (event: CollabEvent) => void;
+  /** 回复逐 token 增量（仅闲聊等模型流式回复会触发） */
+  onToken?: (text: string) => void;
   onDone?: (result: MultiAgentResult) => void;
 }
 
@@ -417,6 +419,7 @@ type MultiAgentStreamFrame = CollabEvent & {
   agents?: readonly AgentProfileInfo[];
   result?: MultiAgentResult;
   message?: string;
+  text?: string;
 };
 
 /** 多 Agent 协作流式接口：任务板事件实时下发，done 时给出完整结果与验收结论。 */
@@ -455,6 +458,8 @@ export async function streamAgentMulti(
     }
     if (event.type === 'meta') {
       handlers.onMeta?.({ model: event.model, agents: event.agents });
+    } else if (event.type === 'token') {
+      handlers.onToken?.(event.text ?? '');
     } else if (event.type === 'done' && event.result) {
       box.result = event.result;
       handlers.onDone?.(event.result);

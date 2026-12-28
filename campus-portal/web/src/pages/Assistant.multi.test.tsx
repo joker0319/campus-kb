@@ -339,4 +339,48 @@ describe('助手页多 Agent 协作模式', () => {
 
     await waitFor(() => expect(screen.getByText(/多 Agent 调用失败，请重试/)).toBeTruthy());
   });
+
+  it('闲聊回复逐 token 推送时实时展示，done 后由完整结果接管', async () => {
+    const encoder = new TextEncoder();
+    let push: (f: string) => void = () => {};
+    let close: () => void = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        push = (f) => controller.enqueue(encoder.encode(f));
+        close = () => controller.close();
+      },
+    });
+    authAndFetch(() => new Response(body, { status: 200 }));
+    const chatResult: MultiAgentResult = {
+      ...RESULT,
+      answer: '校训是博学笃行。',
+      intent: { kind: 'chat', label: '自由问答' },
+    };
+
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: /今天想查点什么/ })).toBeTruthy(),
+    );
+    await user.click(screen.getByRole('button', { name: '多 Agent 协作' }));
+    await user.type(screen.getByLabelText('助手输入框'), '学校的校训是什么');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByText('共享任务板')).toBeTruthy());
+    await act(async () => {
+      push(frame({ type: 'meta', model: 'mock', agents: [] }));
+      push(frame({ type: 'token', text: '校训是' }));
+      push(frame({ type: 'token', text: '博学笃行。' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(screen.getByText('校训是博学笃行。')).toBeTruthy());
+
+    await act(async () => {
+      push(frame({ type: 'done', result: chatResult }));
+      close();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitFor(() => expect(screen.getByText('多 Agent 协作任务板')).toBeTruthy());
+    expect(screen.getAllByText(/自由问答/).length).toBeGreaterThan(0);
+  });
 });

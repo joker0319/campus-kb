@@ -322,6 +322,12 @@ export default function Assistant() {
                   t.id === id ? { ...t, liveEvents: [...(t.liveEvents ?? []), event] } : t,
                 ),
               ),
+            onToken: (text) =>
+              setTurns((prev) =>
+                prev.map((t) =>
+                  t.id === id ? { ...t, streamText: `${t.streamText ?? ''}${text}` } : t,
+                ),
+              ),
           },
           sessionId,
         );
@@ -330,12 +336,14 @@ export default function Assistant() {
           model: result.model,
           pending: false,
           liveEvents: undefined,
+          streamText: undefined,
         });
       } catch (err: unknown) {
         patch(id, {
           error: err instanceof Error ? err.message : '调用失败',
           pending: false,
           liveEvents: undefined,
+          streamText: undefined,
         });
       }
       return;
@@ -471,7 +479,15 @@ export default function Assistant() {
                         </span>
                         {t.model ? <span className={s.ansAi}>{t.model}</span> : null}
                         {t.mode === 'multi' ? (
-                          <CollabPanel events={t.liveEvents ?? []} pending />
+                          <>
+                            <CollabPanel events={t.liveEvents ?? []} pending />
+                            {t.streamText ? (
+                              <p className={`${s.ansSummary} ${s.ansAiText}`}>
+                                {cleanAnswer(t.streamText)}
+                                <span className={s.streamCursor} aria-hidden="true" />
+                              </p>
+                            ) : null}
+                          </>
                         ) : t.streamText ? (
                           <p className={`${s.ansSummary} ${s.ansAiText}`}>
                             {cleanAnswer(t.streamText)}

@@ -1,6 +1,6 @@
 # 多 Agent 协作（event_driven_multi_agent）
 
-把内容助手的职责从「一个系统提示词 + 一串工具」拆成 **7 个各管一段的 Agent**，跑在事件驱动运行时上：共享任务板、能力声明、协调器统一控制轮次 / 预算 / 安全审查 / 最终采纳。
+把内容助手的职责从「一个系统提示词 + 一串工具」拆成 **7 个各管一段的业务 Agent + 1 个协调器**，跑在事件驱动运行时上：共享任务板、能力声明、协调器统一控制轮次 / 预算 / 安全审查 / 最终采纳。
 
 设计参考 MindBridge 的多 Agent 协作思路（`event_driven_multi_agent`），并按本项目的业务落成可运行实现：
 
@@ -12,10 +12,10 @@
 | 文件 | 作用 |
 | --- | --- |
 | `campus-kb/api/agent_runtime.py` | 与业务无关的调度内核：`TaskBoard`、`BaseAgent`、`AgentProfile`、`AgentOutput`、`Budget`、`run_event_driven` |
-| `campus-kb/api/multi_agent.py` | 7 个内容业务 Agent、确定性意图判定、工作流（事件 → 后续任务）、验收规则、对外入口 |
+| `campus-kb/api/multi_agent.py` | 7 个内容业务 Agent + 协调器注册项、确定性意图判定、工作流（事件 → 后续任务）、验收规则、对外入口 |
 | `campus-kb/api/observability.py` | contextvars 钩子：把当前任务的模型参数覆盖与模型调用用量传到 `deepseek.chat` |
 | `campus-kb/api/runlog.py` | 运行日志：每轮事件按 JSONL 追加落盘（`data/runs/<runId>.jsonl`）、runId 查询与指标聚合 |
-| `campus-kb/api/artifacts.py` | 产物契约：按产物名（intent / safety.* / evidence / draft / review / reply / plan / revision / figures）定义 pydantic 模型并校验 |
+| `campus-kb/api/artifacts.py` | 产物契约：按产物名（intent / safety.* / evidence / material / draft / review / reply / plan / revision / figures）定义 pydantic 模型并校验 |
 | `campus-kb/api/privacy.py` | PII 脱敏：身份证、手机号、邮箱、银行卡打码；用于日志落盘与历史注入前 |
 | `campus-kb/api/main.py` | `GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream`、`GET /api/runs`、`GET /api/runs/{runId}`、`GET /api/runs/stats` |
 | `campus-portal/web/src/components/CollabPanel.tsx` | 助手页「多 Agent 协作」模式的任务板 / 事件流 / 验收 / 成稿卡片 |
@@ -24,23 +24,24 @@
 | `campus-kb/tests/test_observability.py` | 可观测性 15 条：token 估算、模型路由、用量采集与并发隔离、JSONL 往返与聚合、接口与鉴权 |
 | `campus-kb/tests/test_guardrails.py` | 安全与契约 33 条：产物契约校验与失败重试、输出安全扩面、PII 脱敏、token 预算 |
 | `campus-kb/tests/test_intent_eval.py` | 意图评测 29 条：标注集校验、指标与混淆矩阵、上下文透传、基线回归、日常问法防误伤、CLI |
+| `campus-kb/tests/test_reasoning_stream.py` | 推理链补全与流式 9 条：闲聊 RAG 兜底（命中 / 停止词跳过 / 无关片段过滤）、写稿素材上板与契约、逐 token SSE、协调器入注册表 |
 | `campus-kb/evals/intent_cases.json` | 意图标注集：158 条用户原话，7 类各 ≥ 20 条，含 10 条带会话历史的追问 / 短指令 |
 | `campus-kb/evals/intent_eval.py` | 意图路由评测：命中率、各类 P/R/F1、混淆矩阵、单轮与追问分组、误判明细与 CLI |
-| `campus-kb/tests/test_intent_eval.py` | 意图评测 16 条：标注集校验、指标与混淆矩阵、上下文透传、基线下限与 CLI |
 
 ## 职责拆分
 
 | Agent | 角色 | capabilities | 价格 | 做什么 |
 | --- | --- | --- | --- | --- |
+| `coordinator` | 协调 | `coordinate` | 0 | 不是业务 Agent、不接任务也不调模型：由运行时的调度循环 + `_workflow` + `acceptance` 扮演；列入注册表让接口与前端看得到调度者 |
 | `interpreter` | 理解 | `understand` | 0 | 确定性规则判意图（规范 / 档案 / 校验 / 成稿 / 策划 / 选题 / 自由问答），抽平台、关键词、月份、策划节点等参数 |
 | `guardian` | 风险 | `safety` | 0 | 输入与输出安全审查（复用 `risk.check_topic`：敏感主题、主权表述、提示注入），命中即 `approved=False` 一票否决 |
-| `researcher` | 上下文 | `context` | 0 | 规范检索、档案检索、档案时间线、往期选题：只用本地规则库与档案库，结果带出处 |
-| `writer` | 成稿 | `compose` | 1 | 公众号 / 小红书成稿、按发前检查结果修订、内容策划（`skills.plan_content`） |
+| `researcher` | 上下文 | `context` | 0 | 规范检索、档案检索、档案时间线、往期选题、写稿素材（`context.material` 上板）、闲聊低阈值检索（`context.chat`）：只用本地知识库，结果带出处 |
+| `writer` | 成稿 | `compose` | 1 | 公众号 / 小红书成稿（消费板上的 `material` 素材，不再自行检索）、按发前检查结果修订、内容策划（`skills.plan_content`） |
 | `checker` | 质检 | `review` | 0 | 规则引擎校验（`checker.py`）与成稿发前检查，只报命中、不改结论 |
 | `post` | 后处理 | `postprocess` | 0 | 配图占位匹配（`compose.attach_figures`），失败不阻断回复 |
-| `responder` | 回复 | `respond` | 0（自由问答 1） | 按意图只复述板上证据组织答复；只有自由问答才调模型 |
+| `responder` | 回复 | `respond` | 0（自由问答 1） | 按意图只复述板上证据组织答复；自由问答结合低阈值检索片段并支持逐 token 流式输出 |
 
-`GET /api/agents` 返回同一份注册表，前端与文档都读它。
+`GET /api/agents` 返回同一份注册表（协调器排在首位，共 8 项），SSE 的 `meta.agents` 与运行结果 `agents` 也包含它，前端与文档都读它。
 
 ## 事件驱动流程
 
@@ -54,9 +55,9 @@
 | 档案检索 `archive` | `context.archive` 或 `context.timeline` → `respond` → `safety.output` |
 | 选题参谋 `topics` | `context.topics` → `respond` → `safety.output` |
 | 稿件校验 `review` | `review.draft` → `respond` → `safety.output` |
-| 文章成稿 `write` | `compose.article` → `review.article` →（有 error 且预算允许）`revise.article` → `review.article` → `postprocess.article` → `respond` → `safety.output` |
+| 文章成稿 `write` | `context.material`（researcher 检索素材上板）→ `compose.article`（writer 消费素材）→ `review.article` →（有 error 且预算允许）`revise.article` → `review.article` → `postprocess.article` → `respond` → `safety.output` |
 | 内容策划 `plan` | `compose.plan` → `respond` → `safety.output` |
-| 自由问答 `chat` | `respond`（调模型）→ `safety.output` |
+| 自由问答 `chat` | `context.chat`（低阈值检索兜底）→ `respond`（调模型，流式时逐 token 推 SSE）→ `safety.output` |
 
 - 阶段之间不直接调用，只通过黑板产物交换：`intent` / `evidence` / `draft` / `review` / `figures` / `plan` / `reply` / `safety.input` / `safety.output` / `revision`；
 - 同轮就绪的任务并发执行（`asyncio.wait`，先完成先处理），完成顺序回写任务板；某个任务否决时立即取消同轮仍在运行的兄弟任务并退回其预算；
@@ -121,7 +122,7 @@ GET  /api/runs/{runId}         一次运行完整记录：头部 + 事件流 + �
 - 成稿意图成功后写回会话草稿（`memory.save_draft`），切回单 Agent 助手可以接着改稿 / 配图 / 导出；
 - 校验类意图的短指令（如「帮我检查一下」）会优先检查会话最近一份草稿。
 
-SSE 事件示例（节选）：
+SSE 事件示例（节选；闲聊回复还会在 `respond` 执行期间插入若干 `{"type":"token","text":"增量"}` 事件）：
 
 ```json
 {"type":"meta","runtime":"event_driven_multi_agent","model":"deepseek-chat","agents":[...],"maxRounds":12,"budget":4}
@@ -135,7 +136,7 @@ SSE 事件示例（节选）：
 {"type":"done","result":{"answer":"...","accepted":true,...}}
 ```
 
-前端入口：助手页顶部在「单 Agent / 多 Agent 协作」间切换；多 Agent 模式运行中实时展示共享任务板事件，完成后展示任务列表、验收结论与成稿卡片。
+前端入口：助手页顶部在「单 Agent / 多 Agent 协作」间切换；多 Agent 模式运行中实时展示共享任务板事件，收到 `token` 事件时实时显示回复增量，完成后展示任务列表、验收结论与成稿卡片。
 
 ## 意图路由评测
 
@@ -193,8 +194,8 @@ CAMPUS_PRIVACY_SANITIZE=1
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py tests/test_guardrails.py tests/test_intent_eval.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_agent_runtime.py tests/test_multi_agent.py tests/test_observability.py tests/test_guardrails.py tests/test_intent_eval.py tests/test_reasoning_stream.py
 cd ../campus-portal/web && npx vitest run src/pages/Assistant.multi.test.tsx
 ```
 
-后端 152 条（运行时 21 + 业务 54 + 可观测性 15 + 安全与契约 33 + 意图评测 29），前端 5 条；后端全量 835 条、前端全量 176 条均通过。
+后端 161 条（运行时 21 + 业务 54 + 可观测性 15 + 安全与契约 33 + 意图评测 29 + 推理链与流式 9），前端 6 条；后端全量 844 条、前端全量 177 条均通过。

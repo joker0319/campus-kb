@@ -32,6 +32,7 @@ import httpx
 
 from . import agent as agent_tools
 from . import artifacts, compose, deepseek, memory, pipeline, privacy, risk, runlog, skills
+from . import search as corpus_search
 from .agent_runtime import (
     AgentOutput,
     AgentProfile,
@@ -51,6 +52,18 @@ WRITER_COST = 1
 DEFAULT_PLAN_COUNT = 5
 DEFAULT_TASK_TIMEOUT = 90  # 单个任务最长执行秒数
 DEFAULT_TASK_ATTEMPTS = 2  # 单个任务最多尝试次数（失败/超时自动重试一次）
+CHAT_RAG_LIMIT = 3  # 闲聊低阈值检索最多带入的片段数
+CHAT_RAG_SNIPPET_CHARS = 240  # 每段注入提示词的最大字符数
+
+# 协调器不是业务 Agent（不接任务），但它是调度主角：也进注册表，让接口与前端看得到「谁在调度」
+COORDINATOR_PROFILE = AgentProfile(
+    name="coordinator",
+    role="协调",
+    description="事件驱动协调器：发布任务、控制轮次与模型/token 预算、安全一票否决与最终采纳",
+    capabilities=frozenset({"coordinate"}),
+    cost=0,
+    priority=100,
+)
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
@@ -447,13 +460,65 @@ class SafetyAgent(BaseAgent):
         )
 
 
+# 闲聊 RAG 兜底用的停用词：单独出现时不足以说明与知识库相关，避免「你好/你能做什么」召回噪音
+_CHAT_STOP_TERMS = frozenset({
+    "你好", "您好", "什么", "怎么", "怎样", "哪些", "哪个", "可以", "能否", "你能", "能做",
+    "做什", "一下", "请问", "谢谢", "辛苦", "如何", "为什么", "多少", "有没", "没有", "是什",
+    "么样", "是否", "帮我", "告诉", "知道", "介绍", "学校",
+})
+
+
+def _chat_rag_terms(question: str) -> list[str]:
+    """提取闲聊检索词：去掉口语停用词后保留有信息量的 2-gram/英文词。"""
+    return [t for t in deepseek._terms(question, limit=12) if t not in _CHAT_STOP_TERMS]
+
+
+def _chat_rag_items(question: str, limit: int = CHAT_RAG_LIMIT) -> list[dict[str, Any]]:
+    """低阈值检索兜底：只要片段命中任一有效检索词就带入，交给模型判断是否用得上。
+
+    闲聊不保证有问题关键词，所以阈值放到最低（overlap >= 1），但先过滤停用词，
+    避免「你好」「你能做什么」这类整句都是虚词的问题把无关片段拉进提示词。
+    """
+    terms = _chat_rag_terms(question)
+    if not terms:
+        return []
+    try:
+        raw = corpus_search.search(question, limit=10).get("results", [])
+    except OSError:
+        return []
+    items: list[dict[str, Any]] = []
+    for row in raw:
+        text = str(row.get("text") or row.get("excerpt") or "")
+        overlap = sum(1 for t in terms if t in text)
+        if overlap < 1:
+            continue
+        items.append({
+            "file": str(row.get("file") or ""),
+            "line": row.get("line") or 0,
+            "excerpt": str(row.get("excerpt") or text)[:CHAT_RAG_SNIPPET_CHARS],
+            "overlap": overlap,
+            "score": row.get("score"),
+            "matchedBy": str(row.get("matchedBy") or ""),
+        })
+        if len(items) >= limit:
+            break
+    return items
+
+
+def _chat_rag_block(items: list[dict[str, Any]]) -> str:
+    lines = []
+    for i, item in enumerate(items, 1):
+        lines.append(f"[S{i}] {item['file']} 第 {item['line']} 行：{item['excerpt']}")
+    return "\n".join(lines)
+
+
 class ResearchAgent(BaseAgent):
     """上下文 Agent：只读检索，素材与出处全部来自本地知识库。"""
 
     profile = AgentProfile(
         name="researcher",
         role="上下文",
-        description="规范检索、档案检索、档案时间线、往期选题：只用本地规则库与档案库，带出处",
+        description="规范检索、档案检索、档案时间线、往期选题、写稿素材与闲聊低阈值检索：只用本地知识库，带出处",
         capabilities=frozenset({"context"}),
         cost=0,
         priority=80,
@@ -477,9 +542,41 @@ class ResearchAgent(BaseAgent):
             return agent_tools._exec_topic_ideas(
                 {"month": str(payload.get("month") or ""), "topic": str(payload.get("topic") or "")}
             )
+        if task.kind == "context.chat":
+            query = str(payload.get("query") or context.question)
+            items = _chat_rag_items(query)
+            if not items:
+                return {
+                    "text": "知识库低阈值检索未命中相关片段。",
+                    "structured": {"kind": "chat_rag", "query": query, "items": [], "total": 0},
+                }
+            lines = [f"知识库低阈值检索命中 {len(items)} 段（仅作参考，可能不完全相关）："]
+            for i, item in enumerate(items, 1):
+                lines.append(f"- [S{i}] {item['file']} 第 {item['line']} 行：{item['excerpt']}")
+            return {
+                "text": "\n".join(lines),
+                "structured": {
+                    "kind": "chat_rag", "query": query, "items": items, "total": len(items),
+                },
+            }
         return {"text": f"未知的上下文任务：{task.kind}", "structured": {"kind": "unknown", "items": []}}
 
     async def handle(self, task: Task, board: TaskBoard, context: RunContext) -> AgentOutput:
+        if task.kind == "context.material":
+            # 写稿前先由上下文 Agent 检索素材并上板：成稿 Agent 直接用，不再自己检索
+            topic = str(task.payload.get("topic") or board.question).strip()
+            blocks, rule_items, meta = compose.gather_material(topic, context.rules)
+            return AgentOutput(
+                summary=f"检索到 {len(blocks)} 段素材 / {len(rule_items)} 条写作规范",
+                artifacts={
+                    "material": {
+                        "topic": topic,
+                        "blocks": blocks,
+                        "ruleItems": rule_items,
+                        "meta": meta,
+                    }
+                },
+            )
         result = self._run(task, context)
         structured = result.get("structured") or {}
         text = str(result.get("text") or "")
@@ -503,7 +600,7 @@ class WriterAgent(BaseAgent):
     profile = AgentProfile(
         name="writer",
         role="成稿",
-        description="公众号/小红书成稿、按发前检查结果修订、按节点生成内容策划",
+        description="公众号/小红书成稿（消费上板素材）、按发前检查结果修订、按节点生成内容策划",
         capabilities=frozenset({"compose"}),
         cost=WRITER_COST,
         priority=80,
@@ -524,6 +621,10 @@ class WriterAgent(BaseAgent):
         if task.kind == "compose.article":
             topic = str(task.payload.get("topic") or board.question).strip()
             platform = str(task.payload.get("platform") or "wechat")
+            material = board.get("material")
+            compose_kwargs: dict[str, Any] = {}
+            if isinstance(material, dict):
+                compose_kwargs["material"] = material
             result = await compose.compose_article(
                 topic,
                 context.rules,
@@ -531,6 +632,7 @@ class WriterAgent(BaseAgent):
                 client=context.client,
                 style=str(task.payload.get("style") or "auto"),
                 platform=platform,
+                **compose_kwargs,
             )
             counts = (result.get("review") or {}).get("counts") or {}
             cites = result.get("citations") or {}
@@ -677,7 +779,7 @@ class ResponderAgent(BaseAgent):
     profile = AgentProfile(
         name="responder",
         role="回复",
-        description="按意图把板上证据组织成答复：引用类结论只复述工具返回，自由问答调模型",
+        description="按意图把板上证据组织成答复：引用类结论只复述工具返回，自由问答结合低阈值检索并支持流式吐字",
         capabilities=frozenset({"respond"}),
         cost=0,
         priority=80,
@@ -686,8 +788,26 @@ class ResponderAgent(BaseAgent):
     def cost_for(self, task: Task) -> int:
         return 1 if task.payload.get("llm") else 0
 
+    def _chat_rag_items(self, board: TaskBoard) -> list[dict[str, Any]]:
+        """取上下文 Agent 的低阈值检索结果（没有命中或未检索时返回空）。"""
+        evidence = board.get("evidence")
+        if not isinstance(evidence, dict):
+            return []
+        structured = evidence.get("structured")
+        if not isinstance(structured, dict) or structured.get("kind") != "chat_rag":
+            return []
+        return [item for item in (structured.get("items") or []) if isinstance(item, dict)]
+
     async def _chat_answer(self, board: TaskBoard, context: RunContext) -> str:
         system = CHAT_SYSTEM
+        rag_items = self._chat_rag_items(board)
+        if rag_items:
+            system = (
+                f"{system}\n\n【知识库检索片段（低阈值兜底，仅作参考，可能不完全相关）】\n"
+                f"{_chat_rag_block(rag_items)}\n"
+                "若片段能回答问题，请优先依据片段作答并用 [S1] 这样的编号标注来源；"
+                "若片段与问题无关请忽略，不要编造学校事实。"
+            )
         if context.brief and context.brief.strip():
             # 注入模型前先脱敏：历史摘要里可能带手机号/邮箱等个人信息
             system = f"{system}\n\n【早前对话摘要】\n{privacy.sanitize_text(context.brief.strip())}"
@@ -697,16 +817,44 @@ class ResponderAgent(BaseAgent):
             if role in ("user", "assistant") and isinstance(turn.get("content"), str):
                 messages.append({"role": role, "content": privacy.sanitize_text(turn["content"])})
         messages.append({"role": "user", "content": board.question})
-        message = await deepseek.chat(
-            context.settings,
-            messages,
-            temperature=0.3,
-            timeout=60,
-            client=context.client,
-            error_label="多 Agent 回复生成失败",
-        )
-        answer = str(message.get("content") or "").strip()
-        return answer or "暂时无法组织回复，请稍后重试。"
+        if context.on_token is not None:
+            # 流式模式：逐片把增量文本推给 SSE（token 事件），最后拼成完整回复
+            parts: list[str] = []
+            async for delta in deepseek.stream_chat(
+                context.settings,
+                messages,
+                temperature=0.3,
+                timeout=60,
+                client=context.client,
+                error_label="多 Agent 回复生成失败",
+            ):
+                piece = delta.get("content") if isinstance(delta, dict) else None
+                if isinstance(piece, str) and piece:
+                    parts.append(piece)
+                    try:
+                        context.on_token(piece)
+                    except Exception:  # 流式消费方异常不影响回复生成
+                        pass
+            answer = "".join(parts).strip()
+        else:
+            message = await deepseek.chat(
+                context.settings,
+                messages,
+                temperature=0.3,
+                timeout=60,
+                client=context.client,
+                error_label="多 Agent 回复生成失败",
+            )
+            answer = str(message.get("content") or "").strip()
+        if not answer:
+            return "暂时无法组织回复，请稍后重试。"
+        if rag_items:
+            lines = [
+                f"- [S{i}] {item.get('file')} 第 {item.get('line')} 行"
+                for i, item in enumerate(rag_items, 1)
+            ]
+            answer = answer + "\n\n参考来源：\n" + "\n".join(lines)
+        return answer
 
     async def handle(self, task: Task, board: TaskBoard, context: RunContext) -> AgentOutput:
         intent = board.get("intent") or {}
@@ -735,13 +883,14 @@ def build_agents(session_draft: dict[str, Any] | None = None) -> list[BaseAgent]
 
 
 def registered_agents(cfg: deepseek.Settings | None = None) -> list[dict[str, Any]]:
-    """注册表快照：给文档、接口与控制台看每个 Agent 的职责、能力声明与当前生效模型。"""
+    """注册表快照：协调器 + 每个业务 Agent 的职责、能力声明与当前生效模型。"""
     agents = build_agents()
     try:
         _apply_router(agents, cfg or deepseek.get_settings())
     except Exception:  # 只读展示接口，配置读取失败不影响注册表本身
         pass
-    return [agent.info() for agent in agents]
+    # 协调器排在最前：它不接业务任务，但负责派单、预算/轮次控制、否决与最终采纳
+    return [COORDINATOR_PROFILE.snapshot(), *[agent.info() for agent in agents]]
 
 
 # ---------------------------------------------------------------- 回复组装（只复述证据）
@@ -991,7 +1140,7 @@ def _workflow(board: TaskBoard, task: Task, output: AgentOutput) -> None:
             )
         elif kind == "write":
             board.publish(
-                "compose.article", "compose", title="生成文章草稿",
+                "context.material", "context", title="检索写作素材",
                 payload={
                     "topic": params.get("topic") or board.question,
                     "platform": params.get("platform") or "wechat",
@@ -1011,7 +1160,9 @@ def _workflow(board: TaskBoard, task: Task, output: AgentOutput) -> None:
             )
         else:
             board.publish(
-                "respond", "respond", title="组织回复", payload={"llm": True}, depends_on=(task.id,)
+                "context.chat", "context", title="检索知识库（低阈值兜底）",
+                payload={"query": board.question},
+                depends_on=(task.id,),
             )
         return
 
@@ -1020,6 +1171,23 @@ def _workflow(board: TaskBoard, task: Task, output: AgentOutput) -> None:
         "review.draft", "compose.plan",
     ):
         board.publish("respond", "respond", title="组织回复", payload={}, depends_on=(task.id,))
+        return
+
+    if tk == "context.chat":
+        board.publish(
+            "respond", "respond", title="组织回复", payload={"llm": True}, depends_on=(task.id,)
+        )
+        return
+
+    if tk == "context.material":
+        board.publish(
+            "compose.article", "compose", title="生成文章草稿",
+            payload={
+                "topic": str(task.payload.get("topic") or board.question),
+                "platform": str(task.payload.get("platform") or "wechat"),
+            },
+            depends_on=(task.id,),
+        )
         return
 
     if tk == "compose.article":
@@ -1165,6 +1333,7 @@ async def run_multi_agent(
     budget_limit: int | None = None,
     token_budget: int | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    on_token: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """运行一次事件驱动的多 Agent 协作，返回完整结果（含任务板与验收结论）。
 
@@ -1193,6 +1362,7 @@ async def run_multi_agent(
         session_id=session_id,
         history=history or [],
         brief=brief,
+        on_token=on_token,
     )
     resolved_rounds = max_rounds if max_rounds is not None else default_max_rounds()
     resolved_budget = budget_limit if budget_limit is not None else default_budget()
@@ -1214,12 +1384,13 @@ async def run_multi_agent(
         on_event=sink,
     )
     agents = _apply_router(build_agents(session_draft=saved_draft), cfg)
+    agent_infos = [COORDINATOR_PROFILE.snapshot(), *[a.info() for a in agents]]
     runlog.start_run(
         board.run_id,
         question=q,
         runtime=RUNTIME_NAME,
         model=cfg.model,
-        agents=[a.info() for a in agents],
+        agents=agent_infos,
         budget=resolved_budget,
         max_rounds=resolved_rounds,
     )
@@ -1300,7 +1471,7 @@ async def run_multi_agent(
         "tokens": dict(board.tokens),
         "usage": list(board.usage),
         "durationMs": duration_ms,
-        "agents": [a.info() for a in agents],
+        "agents": agent_infos,
         "steps": _steps_from_board(board),
         "board": outcome.get("snapshot") or board.summary(),
     }
@@ -1342,10 +1513,10 @@ async def run_multi_agent_stream(
     budget_limit: int | None = None,
     token_budget: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """流式版本：meta → 任务板事件（task.* / budget.* / run.* / acceptance）→ done。
+    """流式版本：meta → 任务板事件 + 回复增量 token → acceptance → done。
 
-    调度在后台任务里跑，事件经队列实时吐出；多 Agent 不逐字流式输出模型 token，
-    回答在 done 里一次性给出。
+    调度在后台任务里跑，事件经队列实时吐出；闲聊回复走模型流式调用，
+    逐片产出 `token` 事件（text 字段），其余确定性回复在 done 一次给出。
     """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
@@ -1355,6 +1526,9 @@ async def run_multi_agent_stream(
 
     def emit(event: dict[str, Any]) -> None:
         queue.put_nowait(event)
+
+    def on_token(piece: str) -> None:
+        queue.put_nowait({"type": "token", "text": piece})
 
     async def driver() -> None:
         try:
@@ -1370,6 +1544,7 @@ async def run_multi_agent_stream(
                 budget_limit=budget_limit,
                 token_budget=token_budget,
                 on_event=emit,
+                on_token=on_token,
             )
         except Exception as exc:  # 运行期异常转 error 事件，由端点/前端展示
             queue.put_nowait({"type": "error", "message": str(exc) or exc.__class__.__name__})

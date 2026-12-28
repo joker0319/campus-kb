@@ -59,6 +59,15 @@ class EvidenceArtifact(_Artifact):
     taskKind: str = ""
 
 
+class MaterialArtifact(_Artifact):
+    """上下文 Agent 的写作素材产物：成稿 Agent 据此写作，不再重复检索。"""
+
+    topic: str = ""
+    blocks: list[dict[str, Any]] = Field(default_factory=list)
+    ruleItems: list[dict[str, Any]] = Field(default_factory=list)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
 class DraftArtifact(_Artifact):
     """成稿 Agent 的 draft 产物：下游回复、修订与验收依赖 article / markdown / review。"""
 
@@ -104,6 +113,7 @@ ARTIFACT_MODELS: dict[str, type[BaseModel]] = {
     "safety.input": SafetyArtifact,
     "safety.output": SafetyArtifact,
     "evidence": EvidenceArtifact,
+    "material": MaterialArtifact,
     "draft": DraftArtifact,
     "review": ReviewArtifact,
     "reply": ReplyArtifact,

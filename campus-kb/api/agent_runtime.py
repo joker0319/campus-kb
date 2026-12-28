@@ -161,6 +161,8 @@ class RunContext:
     session_id: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
     brief: str = ""
+    # 流式回调：Agent 调模型时可把增量文本实时推给调用方（SSE 的 token 事件）
+    on_token: Callable[[str], None] | None = None
 
 
 # ---------------------------------------------------------------- 任务板

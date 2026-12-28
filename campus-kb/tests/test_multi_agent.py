@@ -142,17 +142,23 @@ class TestIntent:
 
 
 class TestRegistry:
-    def test_registry_lists_seven_agents_with_roles(self) -> None:
+    def test_registry_lists_coordinator_and_seven_agents(self) -> None:
         reg = multi_agent.registry()
         assert reg["runtime"] == "event_driven_multi_agent"
         assert reg["budget"] >= 1 and reg["maxRounds"] >= 1 and reg["maxTasks"] == 16
         names = [a["name"] for a in reg["agents"]]
-        assert names == ["interpreter", "guardian", "researcher", "writer", "checker", "post", "responder"]
+        assert names == [
+            "coordinator", "interpreter", "guardian", "researcher",
+            "writer", "checker", "post", "responder",
+        ]
         roles = {a["name"]: a["role"] for a in reg["agents"]}
         assert roles == {
-            "interpreter": "理解", "guardian": "风险", "researcher": "上下文",
-            "writer": "成稿", "checker": "质检", "post": "后处理", "responder": "回复",
+            "coordinator": "协调", "interpreter": "理解", "guardian": "风险",
+            "researcher": "上下文", "writer": "成稿", "checker": "质检",
+            "post": "后处理", "responder": "回复",
         }
+        coordinator = reg["agents"][0]
+        assert coordinator["capabilities"] == ["coordinate"] and coordinator["priority"] == 100
         for agent in reg["agents"]:
             assert agent["description"] and agent["capabilities"]
         writer = next(a for a in reg["agents"] if a["name"] == "writer")
@@ -301,8 +307,9 @@ class TestWriteFlow:
         assert instructions and "NAME-001" in instructions[0]
         kinds = [t["kind"] for t in res["board"]["tasks"]]
         assert kinds == [
-            "understand", "safety.input", "compose.article", "review.article",
-            "revise.article", "review.article", "postprocess.article", "respond", "safety.output",
+            "understand", "safety.input", "context.material", "compose.article",
+            "review.article", "revise.article", "review.article",
+            "postprocess.article", "respond", "safety.output",
         ]
         assert sum(1 for k in kinds if k == "review.article") == 2
         assert res["board"]["artifacts"].count("revision") == 1
@@ -478,7 +485,8 @@ class TestStreaming:
         events = asyncio.run(collect())
         assert events[0]["type"] == "meta"
         assert events[0]["runtime"] == "event_driven_multi_agent"
-        assert len(events[0]["agents"]) == 7
+        assert len(events[0]["agents"]) == 8
+        assert events[0]["agents"][0]["name"] == "coordinator"
         assert events[1]["type"] == "run.started"
         types = [e["type"] for e in events]
         assert "task.published" in types and "task.claimed" in types and "task.completed" in types
@@ -507,7 +515,8 @@ class TestEndpoints:
         assert r.status_code == 200
         data = r.json()
         assert data["runtime"] == "event_driven_multi_agent"
-        assert len(data["agents"]) == 7
+        assert len(data["agents"]) == 8
+        assert data["agents"][0]["name"] == "coordinator"
         assert set(data["agents"][0]) >= {"name", "role", "description", "capabilities", "cost", "priority"}
 
     def test_post_multi_agent(self, client: TestClient, mock_provider: None, session_tmp: Any) -> None:

@@ -791,6 +791,7 @@ def _prepare(
     search_query: str | None = None,
     outline: dict | None = None,
     extra_instructions: str = "",
+    material: dict | None = None,
 ) -> dict:
     """两条路径（一次性 / 流式）共用的准备：定平台与文体、检索素材、拼两份提示。
 
@@ -804,7 +805,12 @@ def _prepare(
 
     plat = styles.resolve_platform(platform)
     spec = styles.resolve_style(style, topic, plat["id"])
-    if outline:
+    if material is not None:
+        # 多 Agent 场景：素材由上下文 Agent 先检索并上板，这里直接复用，避免重复检索
+        blocks = list(material.get("blocks") or [])
+        rule_items = list(material.get("ruleItems") or [])
+        meta = dict(material.get("meta") or {})
+    elif outline:
         blocks, rule_items, meta = gather_outline_material(outline, rules)
     else:
         blocks, rule_items, meta = gather_material(search_query or topic, rules)
@@ -960,11 +966,18 @@ async def compose_article(
     platform: str = styles.DEFAULT_PLATFORM,
     word_limit: int | None = None,
     extra_instructions: str = "",
+    material: dict | None = None,
 ) -> dict:
-    """主流程：定平台与文体 → 检索 → 成稿 → 校验出处与规范。返回可直接下发前端的结构。"""
+    """主流程：定平台与文体 → 检索 → 成稿 → 校验出处与规范。返回可直接下发前端的结构。
+
+    material：外部预先检索好的素材（blocks / ruleItems / meta）；传入时跳过内部检索，
+    供多 Agent 的「上下文 Agent 检索上板 → 成稿 Agent 消费」使用。
+    """
+    extra: dict = {"extra_instructions": extra_instructions}
+    if material is not None:
+        extra["material"] = material
     ctx = _prepare(
-        topic, rules, style, settings, platform, word_limit,
-        extra_instructions=extra_instructions,
+        topic, rules, style, settings, platform, word_limit, **extra
     )
     article = await _call_model_json(ctx["cfg"], ctx["system_prompt"], ctx["user_prompt"], client)
     return _assemble(topic, article, ctx, rules, style)
