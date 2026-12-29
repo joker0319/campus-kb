@@ -34,7 +34,7 @@ def signed_in_client(request, monkeypatch: pytest.MonkeyPatch):
     `require_user` 直接依赖 `_auth.token_email`；打桩后测试不用关心 token 登录流程。
     验证鉴权本身的用例（tests/test_auth.py）会自行清零。
     """
-    if "test_auth.py" in str(request.node.fspath):
+    if "test_auth.py" in str(request.node.fspath) or "test_roles.py" in str(request.node.fspath):
         yield
         return
     from fastapi.testclient import TestClient

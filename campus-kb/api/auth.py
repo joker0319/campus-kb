@@ -2,13 +2,15 @@
 
 流程：
 1. POST /api/auth/code  { email }        → 生成 6 位验证码，5 分钟有效，60 秒内不能重发
-2. POST /api/auth/verify { email, code } → 校验通过后签发 HMAC 签名 token（有效期 7 天）
-3. GET  /api/auth/me   Authorization: Bearer <token> → 返回当前登录邮箱
+2. POST /api/auth/verify { email, code } → 校验通过后建/更新用户（users 表）、签发带 role 的 token（7 天）
+3. GET  /api/auth/me   Authorization: Bearer <token> → 返回当前登录邮箱与角色
 
 设计取舍：
 - 没有 SMTP 时，`dev_code` 只在开发环境（默认）返回；生产设置
   CAMPUS_AUTH_DEV=0 后不再回显验证码，需要自行接邮件通道。
-- token 无需服务端会话表，重启后仍有效；改 CAMPUS_AUTH_SECRET 即全体失效。
+- token 自包含 `sub` / `role` / `exp`，重启后仍有效；改 CAMPUS_AUTH_SECRET 即全体失效。
+- token 里的 role 是签发时的声明；实际权限以 users 表为准（见 main.current_user），
+  改角色立即生效、不必等旧 token 过期。T0.4 之前签发的旧 token（无 role 字段）仍可解析。
 - 接口层只返回「已发送」还是成功，不暴露邮箱是否注册（这里也不存在注册）。
 """
 
@@ -26,6 +28,8 @@ import re
 import secrets
 import threading
 import time
+
+from . import users as users_store
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 CODE_TTL = 300  # 验证码 5 分钟
@@ -100,15 +104,17 @@ def _sign(payload: bytes) -> str:
     ).decode("ascii").rstrip("=")
 
 
-def _issue_token(email: str) -> tuple[str, int]:
+def _issue_token(email: str, role: str) -> tuple[str, int]:
     exp = int(time.time()) + TOKEN_TTL
-    payload = json.dumps({"sub": email, "exp": exp}, separators=(",", ":")).encode("utf-8")
+    payload = json.dumps(
+        {"sub": email, "role": role, "exp": exp}, separators=(",", ":")
+    ).encode("utf-8")
     body = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
     return f"{body}.{_sign(payload)}", exp
 
 
-def _decode_token(token: str) -> str | None:
-    """验证 token 签名与过期时间；任何一步失败返回 None。"""
+def token_claims(token: str) -> dict[str, Any] | None:
+    """验证 token 签名与过期时间并返回 claims（sub / role? / exp）；失败返回 None。"""
     if not token or token.count(".") != 1:
         return None
     body, sig = token.split(".", 1)
@@ -123,11 +129,19 @@ def _decode_token(token: str) -> str | None:
         data = json.loads(payload)
     except ValueError:
         return None
+    if not isinstance(data, dict):
+        return None
     email = data.get("sub")
     exp = data.get("exp")
     if not isinstance(email, str) or not isinstance(exp, (int, float)) or exp < time.time():
         return None
-    return email
+    return data
+
+
+def _decode_token(token: str) -> str | None:
+    """从 token 解析已登录邮箱；无效/过期返回 None。"""
+    data = token_claims(token)
+    return data["sub"] if data else None
 
 
 def request_code(email: str) -> dict[str, object]:
@@ -163,12 +177,20 @@ def verify_code(email: str, code: str) -> tuple[str, int]:
         if not hmac.compare_digest(str(entry["code"]), (code or "").strip()):
             raise ValueError("验证码不正确")
         _codes.pop(addr, None)
-    return _issue_token(addr)
+    role = users_store.record_login(addr)
+    return _issue_token(addr, role)
 
 
 def token_email(token: str) -> str | None:
     """从 token 解析已登录邮箱；无效/过期返回 None。"""
     return _decode_token(token)
+
+
+def token_role(token: str) -> str | None:
+    """token 签发时携带的角色声明；旧 token 没有该字段返回 None。"""
+    data = token_claims(token)
+    role = data.get("role") if data else None
+    return role if isinstance(role, str) and role in users_store.ROLES else None
 
 
 def clear_codes() -> None:

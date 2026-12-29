@@ -437,6 +437,7 @@ class AuthVerifyRequest(BaseModel):
 
 class AuthSession(BaseModel):
     email: str
+    role: str = "editor"
     token: str
     expiresAt: int
     dev: bool = False
@@ -444,6 +445,23 @@ class AuthSession(BaseModel):
 
 class AuthMeResponse(BaseModel):
     email: str
+    role: str = "editor"
+
+
+class UserOut(BaseModel):
+    email: str
+    role: str
+    createdAt: str = ""
+    lastLoginAt: str | None = None
+
+
+class UserListResponse(BaseModel):
+    total: int
+    users: list[UserOut]
+
+
+class UserRoleRequest(BaseModel):
+    role: str = Field(description="目标角色：admin / editor / viewer")
 
 
 class ExportDocxRequest(BaseModel):

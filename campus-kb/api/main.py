@@ -11,6 +11,9 @@ import json
 import os
 import sys
 from collections import Counter
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -25,6 +28,7 @@ import checker  # noqa: E402  # sys.path 调整必须在前
 from . import agent  # noqa: E402
 from . import archive  # noqa: E402
 from . import auth  # noqa: E402
+from . import db as db_store  # noqa: E402
 from . import deepseek  # noqa: E402
 from .compose import (
     _prepare as compose_prepare,
@@ -50,6 +54,7 @@ from . import skill_registry  # noqa: E402
 from . import skills as skill_services  # noqa: E402
 from . import style_profile  # noqa: E402
 from . import trace as trace_store  # noqa: E402
+from . import users as users_store  # noqa: E402
 
 from .schemas import (  # noqa: E402
     OutlineRequest,
@@ -106,16 +111,27 @@ from .schemas import (  # noqa: E402
     SkillNewsRequest,
     SkillPlanRequest,
     SkillSpeechRequest,
+    UserListResponse,
+    UserOut,
+    UserRoleRequest,
 )
 
 # 本地没配 CAMPUS_AUTH_SECRET 时，把随机密钥落进 .env：否则每次重启旧登录 token 全失效，
 # 用户正用着就弹「请先登录后再使用」。生产环境由部署注入环境变量，不会触发。
 auth.ensure_secret_persisted()
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # 空库启动自动建表；已有库不动。需要版本化迁移时在 campus-kb/ 下跑 `alembic upgrade head`
+    db_store.init_db()
+    yield
+
+
 app = FastAPI(
     title="内容助手 API",
     description="RAG 知识库 + Agent 助手 → 生成可溯源公众号文章；规范校验为其中一项功能",
     version="0.2.0",
+    lifespan=_lifespan,
 )
 
 # 默认放行：本地 dev（5173）与线上同源部署都要能调；allow_credentials=False。
@@ -163,6 +179,38 @@ def require_user(request: Request) -> str:
 UserDep = Annotated[str, Depends(require_user)]
 
 
+@dataclass(frozen=True)
+class AuthUser:
+    """已登录用户 + 当前角色（角色以 users 表为准，不信任 token 里的旧声明）。"""
+
+    email: str
+    role: str
+
+
+def current_user(request: Request) -> AuthUser:
+    email = require_user(request)
+    return AuthUser(email=email, role=users_store.get_role(email))
+
+
+AuthUserDep = Annotated[AuthUser, Depends(current_user)]
+
+
+def require_role(*allowed: str) -> Callable[[Request], AuthUser]:
+    """角色依赖工厂：未登录 401；已登录但角色不在允许集合返回 403。"""
+    allowed_set = frozenset(allowed)
+
+    def dependency(request: Request) -> AuthUser:
+        user = current_user(request)
+        if user.role not in allowed_set:
+            raise HTTPException(status_code=403, detail="当前角色无权访问该接口")
+        return user
+
+    return dependency
+
+
+AdminDep = Annotated[AuthUser, Depends(require_role("admin"))]
+
+
 def _source_by_id() -> dict[str, str]:
     """规则 id → 所属规范文件名与章节（rules/*.json 的顶层 source）。"""
     out: dict[str, str] = {}
@@ -193,24 +241,51 @@ def auth_code(req: AuthCodeRequest) -> AuthCodeResponse:
 
 @app.post("/api/auth/verify", response_model=AuthSession)
 def auth_verify(req: AuthVerifyRequest) -> AuthSession:
-    """校验验证码，签发登录 token。"""
+    """校验验证码，签发带角色的登录 token（首次登录自动建用户）。"""
     try:
         token, expires_at = auth.verify_code(req.email, req.code)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return AuthSession(email=req.email.strip().lower(), token=token, expiresAt=expires_at, dev=auth.dev_mode())
+    return AuthSession(
+        email=req.email.strip().lower(),
+        role=auth.token_role(token) or users_store.DEFAULT_ROLE,
+        token=token,
+        expiresAt=expires_at,
+        dev=auth.dev_mode(),
+    )
 
 
 @app.get("/api/auth/me", response_model=AuthMeResponse)
-def auth_me(user: UserDep) -> AuthMeResponse:
-    """当前登录态；token 无效或过期返回 401。"""
-    return AuthMeResponse(email=user)
+def auth_me(user: AuthUserDep) -> AuthMeResponse:
+    """当前登录态（含当前角色）；token 无效、过期返回 401。"""
+    return AuthMeResponse(email=user.email, role=user.role)
 
 
 @app.post("/api/auth/logout")
 def auth_logout() -> dict[str, bool]:
     """无状态 token：登出由前端丢弃本地 token，这里只给一个成功应答。"""
     return {"ok": True}
+
+
+# ---------- 用户与角色管理（仅 admin）----------
+
+
+@app.get("/api/admin/users", response_model=UserListResponse)
+def admin_list_users(_admin: AdminDep) -> UserListResponse:
+    rows = users_store.list_users()
+    return UserListResponse(total=len(rows), users=[UserOut(**row) for row in rows])
+
+
+@app.post("/api/admin/users/{email}/role", response_model=UserOut)
+def admin_set_user_role(email: str, req: UserRoleRequest, _admin: AdminDep) -> UserOut:
+    """改用户角色，立即生效（鉴权按 users 表当前角色判定）；不允许降级最后一名管理员。"""
+    try:
+        row = users_store.set_role(email, req.role)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return UserOut(**row)
 
 
 @app.get("/api/rules")

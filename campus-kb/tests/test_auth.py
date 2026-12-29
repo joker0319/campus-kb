@@ -7,15 +7,19 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from api import auth
+from api import auth, db
 from api.main import app
 
 
 @pytest.fixture(autouse=True)
-def _clean(monkeypatch: pytest.MonkeyPatch):
+def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path):
     auth.clear_codes()
     monkeypatch.setenv("CAMPUS_AUTH_DEV", "1")
     monkeypatch.setenv("CAMPUS_AUTH_SECRET", "test-secret")
+    monkeypatch.delenv("CAMPUS_ADMIN_EMAILS", raising=False)
+    # 登录会写 users 表：每个用例用独立临时库，避免碰真实 data/campus.db
+    monkeypatch.setenv("CAMPUS_DATABASE_URL", f"sqlite:///{(tmp_path / 'auth.db').resolve().as_posix()}")
+    db.init_db()
     yield
     auth.clear_codes()
 
@@ -59,9 +63,11 @@ def test_verify_issues_token_and_me(client: TestClient) -> None:
     assert r.status_code == 200
     body = r.json()
     assert body["email"] == "a@b.com"
+    assert body["role"] == "editor"
     assert body["expiresAt"] > time.time()
+    assert auth.token_claims(body["token"])["role"] == "editor"
     me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {body['token']}"})
-    assert me.status_code == 200 and me.json() == {"email": "a@b.com"}
+    assert me.status_code == 200 and me.json() == {"email": "a@b.com", "role": "editor"}
 
 
 def test_wrong_code_and_attempt_limit(client: TestClient) -> None:

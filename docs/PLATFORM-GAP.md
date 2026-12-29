@@ -1,0 +1,124 @@
+# 平台化差距梳理（campus-kb vs mind-py）与分阶段 TODO
+
+> 对照日期：2026-12-29。对照对象：`campus-kb`（FastAPI 后端 `campus-kb/api` + React 前端 `campus-portal/web`）与 `~/Desktop/mind-py`。
+> 目的：把「功能演示能跑」推进到「多人可稳用」，只列**可验证的工程差距**，不重复已经做到的。
+
+---
+
+## 一、总体结论
+
+经过黑板、追踪、评测、风险闸门、风格画像、任务队列、事件驱动多 Agent 几轮迭代，**功能层面的平台化已基本追平 mind-py，局部领先**（本地检索效果、前后端测试规模、部署外壳、离线能力）。真正还差的集中在四块底座：
+
+1. **数据底座**：JSON/JSONL 文件存储，无关系库、无迁移、无事务与并发控制；
+2. **权限与归属**：只有邮箱验证码登录 + 草稿归属，traces/runs/jobs/finals/feedback 全局可读、无角色、session 不绑用户；
+3. **工具治理**：仅 MCP API Key + 限流，缺「按风险授权 + 调用审计 + 人工审批」；
+4. **评测闭环**：集数规模大于 mind-py，但缺 `risk_eval`、助手回答质量评测、一键 harness 汇总，CI 未真正自语料跑评测。
+
+另有两处**现成缺陷**（顺手记入 TODO）：`/api/style-profile` 整组路由在 `api/main.py` 重复注册两遍（994–1030 与 1033–1069）；`jobs.resume_job()` 只有 MCP 入口（`api/mcp_server.py:355`），没有 HTTP 或启动自恢复。
+
+---
+
+## 二、逐项对照矩阵
+
+| 维度 | campus-kb 现状（证据） | mind-py | 差距判定 |
+|---|---|---|---|
+| 数据持久化 | `data/` 下 sessions、drafts、traces、runs、jobs、finals、feedback 均为 JSON/JSONL 原子写；无 SQLAlchemy/Redis（`pyproject.toml` 无相关依赖） | MySQL + SQLAlchemy + Redis 短期记忆 | **明显落后** |
+| 身份权限 | nginx Basic Auth + 应用层邮箱验证码 HMAC token（`api/auth.py`）；无角色 | `UserAccount` + `ROLE_USER/ROLE_ADMIN`，admin 路由单独隔离 | **授权模型落后** |
+| 多租户隔离 | 草稿按登录邮箱隔离；traces / runs / jobs / finals / feedback 全局可读；会话 `session_id` 不绑用户 | 会话、报告、case、预警按 `user_id` 归属；管理员接口单独鉴权 | **明显落后** |
+| 会话记忆 | 文件存储；12 轮窗口 + 抽取式 brief 摘要；无 TTL、无会话列表/详情/删除接口 | MySQL 消息全量 + Redis 最近 40 条 TTL + 压缩摘要；有用户会话列表与详情 | 压缩思路追平；存储与会话管理落后 |
+| 知识库检索 | 本地 ONNX bge-small-zh + BM25 + RRF + 实体词硬约束 / 时效加权 / 按文件限额重排；234 篇推文 + 26 档案；四档基线 100%（`README.md` §4） | Chroma + OpenAI embedding + BM25 + 本地 reranker；支持降级 | **检索效果与离线能力更强** |
+| 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
+| Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
+| 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
+| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 861 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
+| 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
+| 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
+| 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
+
+**不要照搬 mind-py 的部分**：Basic Auth（SHA256 口令）、8 个测试文件 33 个用例、原生 HTML 前端、无迁移脚本——这些是我们已经领先的或成形度更低的选择。
+
+---
+
+## 三、分阶段 TODO
+
+每个任务给出「改动面 / 验收」。优先级按「不做会卡住多人使用」排，不按实现难度排。
+
+### P0 — 数据底座与权限归属（先做）
+
+目标：元数据进关系库、资源有主、接口有角色与限流。
+
+- [x] **T0.1 引入 SQLite + SQLAlchemy（开发/单机默认）与 Postgres 兼容（生产可选）** — 2026-12-29 完成
+  - 落地：`api/db.py`（连接串/Engine/Session/`init_db`/`session_scope`）、`api/models.py`（9 张表，`owner` 列先留空）、`alembic/`（`0001_initial` 迁移）、`api/main.py` 启动 lifespan 空库自动建表、`pyproject.toml` 依赖 + `postgres` 可选 extra、`.env.example` 的 `CAMPUS_DATABASE_URL`；`tests/test_db.py` 6 条覆盖建表/事务/回滚/迁移与模型一致性
+  - 保留：检索语料与图片仍留文件；现有 `data/*.json(l)` 兼容读
+  - 验收：空库启动自动建表（TestClient lifespan 验证 9 张表）；`alembic upgrade head` 与 `Base.metadata` 表/列/索引一致；原有 861 条测试全绿（含新增共 872 passed）
+- [x] **T0.2 迁移脚本与兼容读** — 随 T0.1 一并完成
+  - 脚本 `tools/migrate_json_to_db.py`：支持 `--dry-run` / `--data-dir` / `--database-url`，按主键 merge 幂等，输出各表条数与跳过数；兼容旧版运行日志 `kind` 字段；`tests/test_migrate_json_to_db.py` 5 条
+  - 实测导入（`data/`）：sessions 11、drafts 5（跳过 2 个会话草稿）、traces 162、runs 21、jobs 1、finals 3、feedback 8；重复执行条数不变
+- [ ] **T0.3 备份恢复**
+  - SQLite：`VACUUM INTO` / 定时快照；Postgres：`pg_dump` 封装
+  - 验收：脚本可一键备份并成功恢复到临时实例，测试中至少一条 round-trip 用例
+- [x] **T0.4 用户与角色模型** — 2026-12-29 完成
+  - `api/users.py`：`record_login`（首次登录建用户，默认 `editor`；`CAMPUS_ADMIN_EMAILS` 命中授予 `admin`）、`get_role`、`list_users`、`set_role`（非法角色 / 降级最后一名 admin 拒绝）；`tools/set_role.py` 运维脚本（不存在则新建，用于初始化首个管理员）
+  - `api/auth.py`：token 载荷加 `role`（`sub`/`role`/`exp`），`token_claims` / `token_role`，旧 token 无 role 仍可解析；`api/schemas.py` 的登录与 `/api/auth/me` 响应带 `role`
+  - `api/main.py`：`AuthUser` + `current_user`（角色查 `users` 表，改角色立即生效）、`require_role(*roles)` 工厂；管理接口 `GET /api/admin/users`、`POST /api/admin/users/{email}/role`（仅 admin，404/400 处理）
+  - 验收：`tests/test_roles.py` 8 条（token 带 role、环境变量授予 admin、editor/viewer 403、匿名 401、升降级即时生效、最后一名 admin 保护、非法角色/未知用户、旧 token 兼容、CLI）；`tests/test_auth.py` 已适配临时库与 `role` 字段；后端全量 880 passed
+  - 说明：viewer 对业务写接口的只读限制、资源归属过滤留待 T0.5
+- [ ] **T0.5 资源归属与查询过滤**
+  - sessions / drafts / traces / runs / jobs / finals / feedback 增加 `owner_id`；查询与详情接口统一过滤；admin 可看全部
+  - 验收：两个用户交叉访问返回 404/403；至少 3 条隔离单测（读、写、列表）
+  - 注意：现有前端调用若不带用户身份需同步补（`campus-portal/web/src/lib/api.ts`）
+- [ ] **T0.6 生产邮件通道与接口级限流**
+  - `auth.py` 验证码发送抽象为 provider（noop / SMTP / 预留 SSO）；登录与发送验证码接口加滑动窗口限流
+  - 验收：SMTP provider 用本地捕获服务（如 MailHog）做集成测试；超限返回 429
+- [ ] **T0.7 修现成缺陷**
+  - 删除 `api/main.py` 重复注册的 `/api/style-profile` 三路由（994–1030 或 1033–1069 之一）；`jobs.resume_job` 补 HTTP 入口与启动时未完成任务自恢复
+  - 验收：`/api/style-profile` 在 OpenAPI 里只出现一次；重启后未完成 job 自动进入运行或标记失败原因
+
+### P1 — 工具治理、知识库运维、评测闭环
+
+- [ ] **T1.1 MCP 工具风险分级与授权**
+  - 工具清单加 `risk: read | write | destructive`；按角色允许可调集合；写操作要求显式确认标记
+  - 验收：未授权调用返回结构化拒绝；风险分级单测
+- [ ] **T1.2 工具调用审计落库**
+  - 每次 MCP / 队列调用记录参数摘要、结果状态、耗时、调用者；admin 可查询（HTTP 接口 + 前端页）
+  - 验收：审计表有记录可查；脱敏规则不落密钥
+- [ ] **T1.3 人工审批点**
+  - destructive 级工具调用进入 pending 状态，admin 审批后执行；审批记录进审计表
+  - 验收：pending → approved/rejected 状态机单测；审批前不产生副作用
+- [ ] **T1.4 知识库在线运维接口**
+  - 文档增删改、重建索引、快照/回滚接口；操作耗时/结果入任务队列
+  - 验收：单测覆盖增删改后检索可见性与快照回滚
+- [ ] **T1.5 评测补齐**
+  - `risk_eval`：敏感词 / 提示注入拦截的准确率与召回率（`evals/risk_cases.json` + runner）
+  - `answer_eval`：助手回答带引用的有据性（引用是否存在于素材、结论是否被素材支持）
+  - `evals/runner.py` 增加一键汇总命令，输出统一报告
+  - 验收：三套新增评测能跑出指标并写入 `README.md` §4 基线表
+- [ ] **T1.6 CI 补强**
+  - CI 跑一小份固定语料的检索评测（防回归）；加 pyright 与覆盖率门槛（先设软门槛再收紧）
+  - 验收：PR 上 CI 显示评测与类型检查结果
+
+### P2 — 运维与体验打磨
+
+- [ ] **T2.1 结构化日志、请求 ID、指标端点、告警阈值**
+- [ ] **T2.2 数据保留与清理策略**（traces/runs 保留期、日志轮转、备份 cron）
+- [ ] **T2.3 会话管理前端**：会话列表 / 详情 / 删除 / 标题（配合 T0.5）
+- [ ] **T2.4 镜像构建发布流水线与前端 E2E / 压测基线**
+- [ ] **T2.5 后端分层整理**：`api/main.py` 拆路由模块，逻辑下沉 service（`api/routes/` 或 `routers.py` + `services/`）
+
+---
+
+## 四、阶段完成标准（Exit Criteria）
+
+| 阶段 | 完成判定 |
+|---|---|
+| P0 | 空库启动自动建表；现有数据迁移完成且条数对照一致；两个用户交叉访问全部资源被拒；鉴权/角色/限流测试齐全；重复路由与自恢复缺陷修复 |
+| P1 | 工具调用全部有审计记录、写操作可审批；知识库可在线增删重建并回滚；risk_eval / answer_eval / 汇总报告可一键运行并入基线 |
+| P2 | 指标与日志可查、备份定时、会话管理可前端操作、CI 含类型与评测检查 |
+
+## 五、建议执行顺序
+
+1. **T0.1 → T0.2 → T0.4 → T0.5 → T0.7**（数据底座 + 角色 + 归属 + 修缺陷，一次做完再验收）
+2. **T0.3 → T0.6**（备份恢复 + 邮件/限流）
+3. **T1.1 → T1.2 → T1.3**（工具治理三件套）
+4. **T1.5 → T1.6**（评测补齐与 CI）
+5. **T1.4 → T2.x**（知识库运维与运维打磨）

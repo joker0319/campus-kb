@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "校园投稿质量门 API：FastAPI 封装 checker.py 规则引擎"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.13",
     "fastapi>=0.115",
     "fastembed>=0.9.1",
     "httpx>=0.28.1",
@@ -12,7 +13,13 @@ dependencies = [
     "pymupdf>=2.1",
     "python-docx>=1.2.0",
     "python-multipart>=0.0.34",
+    "sqlalchemy>=2.0",
     "uvicorn[standard]>=0.32",
+]
+
+[project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.2",
 ]
 
 [dependency-groups]
