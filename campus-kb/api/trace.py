@@ -1,9 +1,9 @@
 """运行追踪（Run / Step Trace）：记录一次成稿流水线里每一步发生了什么。
 
-平台化第一步：把流水线从「只有 SSE 帧」升级为「可回看的运行记录」。
-- 一次运行 = data/traces/<runId>.json
+- 一次运行 = 关系库 `traces` 表一行（`run_id` 主键，摘要列 + `payload` 完整记录）
 - 每个 step 只记元信息（标签、摘要、耗时），不落模型原文；
-- 写入用「临时文件 + 原子替换」，runId 只允许 [A-Za-z0-9_-]{1,64}。
+- runId 只允许 [A-Za-z0-9_-]{1,64}；每次 step/finish 以事务 upsert 当前记录，
+  进程中途崩溃也留得下已有步骤。
 
 接口层通过 RunRecorder 采集，格式独立于编排方式：以后换黑板/多 Agent，
 数据模型不用重做。
@@ -11,28 +11,25 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-from .feedback import data_dir
+from sqlalchemy import or_, select
+from sqlalchemy.exc import SQLAlchemyError
+
+from . import db, models
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_STEPS = 64
 
 
-def trace_dir() -> Path:
-    return data_dir() / "traces"
-
-
-def _run_path(run_id: str) -> Path:
+def _check_run_id(run_id: str) -> str:
     if not RUN_ID_RE.fullmatch(run_id or ""):
         raise ValueError("runId 只能包含字母、数字、下划线和连字符（1-64 位）")
-    return trace_dir() / f"{run_id}.json"
+    return run_id
 
 
 def _now_ms() -> int:
@@ -43,63 +40,84 @@ def new_run_id() -> str:
     return f"tr-{_now_ms()}-{os.urandom(2).hex()}"
 
 
-def load_run(run_id: str, owner: str | None = None) -> dict[str, Any] | None:
-    """读取一次运行记录；不存在、损坏或不属于 `owner` 时返回 None。
+def _owner_visible(row_owner: str | None, owner: str | None) -> bool:
+    if owner is None:
+        return True
+    return row_owner is None or row_owner == owner.strip().lower()
 
-    `owner=None` 不做归属过滤（admin 或内部调用）；无主历史记录对登录用户可见
-    （`owner not in (None, owner)` 才拦截），保证升级前的旧数据还能查。
+
+def load_run(run_id: str, owner: str | None = None) -> dict[str, Any] | None:
+    """读取一次运行记录；不存在/不属于 `owner` 时返回 None。
+
+    `owner=None` 不做归属过滤（admin 或内部调用）；无主历史记录对登录用户可见，
+    保证升级前的旧数据还能查。
     """
-    path = _run_path(run_id)  # 先校验 id，避免把 ValueError 当读盘失败吞掉
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(raw, dict) or not raw.get("runId"):
-        return None
-    if owner is not None and raw.get("owner") not in (None, owner):
-        return None
-    return raw
+    _check_run_id(run_id)
+    with db.session_scope() as session:
+        row = session.get(models.Trace, run_id)
+        if row is None or not isinstance(row.payload, dict) or not row.payload.get("runId"):
+            return None
+        if not _owner_visible(row.owner, owner):
+            return None
+        payload = dict(row.payload)
+        if row.owner:
+            payload["owner"] = row.owner
+        return payload
 
 
 def save_run(record: dict[str, Any]) -> dict[str, Any]:
-    """原子写入一次运行记录；返回落盘后的记录。"""
+    """事务 upsert 一次运行记录；返回落库后的记录。"""
     run_id = str(record.get("runId") or "")
-    target = _run_path(run_id)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    _check_run_id(run_id)
     payload = dict(record)
     payload.setdefault("updatedAt", datetime.now(timezone.utc).isoformat())
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(target)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    owner = db.normalize_owner(payload.get("owner"))
+    if owner:
+        payload["owner"] = owner
+    else:
+        payload.pop("owner", None)
+    steps = payload.get("steps") or []
+    updated_at = db.parse_datetime(payload.get("updatedAt")) or datetime.now(timezone.utc)
+    with db.session_scope() as session:
+        row = session.get(models.Trace, run_id)
+        if row is None:
+            row = models.Trace(run_id=run_id)
+            session.add(row)
+        row.at = int(payload.get("at") or 0)
+        row.topic = str(payload.get("topic") or "")
+        row.platform = str(payload.get("platform") or "wechat")
+        row.style = str(payload.get("style") or "auto")
+        row.ok = bool(payload.get("ok"))
+        error = payload.get("error")
+        row.error = None if error is None else str(error)
+        row.step_count = len(steps) if isinstance(steps, list) else 0
+        row.total_ms = int(payload.get("totalMs") or 0)
+        row.owner = owner
+        row.payload = payload
+        row.updated_at = updated_at
     return payload
 
 
 def list_runs(limit: int = 20, owner: str | None = None) -> list[dict[str, Any]]:
     """列出最近的运行（摘要，按时间倒序）；`owner` 非空时只返回该用户与无主记录。"""
-    try:
-        files = list(trace_dir().glob("*.json"))
-    except OSError:
+    if limit <= 0:
         return []
-    items: list[dict[str, Any]] = []
-    for p in files:
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(raw, dict) or not raw.get("runId"):
-            continue
-        if owner is not None and raw.get("owner") not in (None, owner):
-            continue
-        items.append(summarize(raw))
-    items.sort(key=lambda x: x.get("at") or 0, reverse=True)
-    return items[: max(0, limit)]
+    stmt = select(models.Trace)
+    if owner is not None:
+        norm = owner.strip().lower()
+        stmt = stmt.where(or_(models.Trace.owner.is_(None), models.Trace.owner == norm))
+    stmt = stmt.order_by(models.Trace.at.desc()).limit(limit)
+    with db.session_scope() as session:
+        rows = session.scalars(stmt).all()
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            payload = dict(row.payload or {}) if isinstance(row.payload, dict) else {}
+            if not payload.get("runId"):
+                continue
+            if row.owner:
+                payload["owner"] = row.owner
+            items.append(summarize(payload))
+        return items
 
 
 def summarize(record: dict[str, Any]) -> dict[str, Any]:
@@ -113,14 +131,14 @@ def summarize(record: dict[str, Any]) -> dict[str, Any]:
         "style": record.get("style") or "auto",
         "ok": bool(record.get("ok")),
         "error": record.get("error"),
-        "stepCount": len(steps),
+        "stepCount": len(steps) if isinstance(steps, list) else 0,
         "totalMs": record.get("totalMs") or 0,
         "finalCounts": record.get("finalCounts"),
     }
 
 
 class RunRecorder:
-    """一次运行的记录器：每次 step/完成都落盘，中途崩溃也留得下已有步骤。"""
+    """一次运行的记录器：每次 step/完成都落库，中途崩溃也留得下已有步骤。"""
 
     def __init__(
         self,
@@ -199,6 +217,6 @@ class RunRecorder:
     def _persist(self) -> None:
         try:
             save_run(self.record)
-        except (OSError, ValueError):
-            # 落盘失败不能拖垮成稿主流程
+        except (OSError, ValueError, SQLAlchemyError):
+            # 落库失败不能拖垮成稿主流程
             pass

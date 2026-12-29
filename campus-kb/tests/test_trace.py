@@ -53,10 +53,11 @@ def test_recorder_roundtrip_and_list(tmp_path: Path) -> None:
 
 
 def test_load_missing_and_corrupt(tmp_path: Path) -> None:
+    from api import db, models
+
     assert trace_store.load_run("tr-nope") is None
-    p = trace_store.trace_dir() / "tr-corrupt.json"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("not json", encoding="utf-8")
+    with db.session_scope() as session:
+        session.add(models.Trace(run_id="tr-corrupt", payload={}))
     assert trace_store.load_run("tr-corrupt") is None
 
 

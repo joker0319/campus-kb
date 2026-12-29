@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from api.main import app
 
@@ -120,16 +121,22 @@ def test_invalid_payload_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     assert r2.status_code in (400, 422)
 
 
-def test_corrupt_file_reads_as_empty(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """数据文件损坏时按空列表处理，不影响接口可用性。"""
-    from api import auth
+def test_invalid_update_keeps_existing_and_owner_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    """校验失败整批不落库（单事务）；落库草稿带 owner 列。"""
+    from api import auth, db, models
 
     monkeypatch.setattr(auth, "token_email", lambda token: "a@campus.local")
     c = TestClient(app)
     c.headers["Authorization"] = "Bearer x"
-    # 先写一篇，再人为把文件写坏
-    c.put("/api/drafts", json={"drafts": [_draft("d1", "A", "甲")]})
-    files = list((tmp_path / "drafts").glob("*.json"))
-    assert len(files) == 1
-    files[0].write_text("not json", encoding="utf-8")
-    assert c.get("/api/drafts").json() == {"total": 0, "items": []}
+    assert c.put("/api/drafts", json={"drafts": [_draft("d1", "A", "甲"), _draft("d2", "B", "乙")]}).status_code == 200
+
+    r = c.put("/api/drafts", json={"drafts": [_draft("d3", "C", "丙"), _draft("../evil", "x", "t")]})
+    assert r.status_code in (400, 422)
+    got = c.get("/api/drafts").json()
+    assert [x["id"] for x in got["items"]] == ["d1", "d2"]
+
+    with db.session_scope() as session:
+        rows = session.scalars(select(models.Draft)).all()
+        assert len(rows) == 2
+        assert {row.owner for row in rows} == {"a@campus.local"}
+        assert {row.position for row in rows} == {0, 1}

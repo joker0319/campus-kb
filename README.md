@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），919 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），926 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -93,7 +93,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 919 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 926 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -106,11 +106,20 @@ uv run python tools/migrate_json_to_db.py --dry-run     # 统计旧 JSON 数据�
 uv run python tools/migrate_json_to_db.py               # 幂等导入 data/ 下的元数据
 ```
 
-表定义在 `api/models.py`（users / sessions / drafts / traces / runs / jobs / finals / feedback / audit），差距与 TODO 见 [docs/PLATFORM-GAP.md](docs/PLATFORM-GAP.md)。
+表定义在 `api/models.py`（users / sessions / session_drafts / drafts / traces / runs / jobs / finals / feedback / audit）。业务运行时只读写关系库，`data/` 下的旧 JSON/JSONL 仅在执行迁移脚本时作为来源；空库启动会自动建表并写入 Alembic 版本戳，已有 0001 结构的旧库需先升级：
+
+```bash
+cd campus-kb
+uv run alembic upgrade head                          # 旧库：0001 → 0002（新增 session_drafts、drafts.owner/position、jobs 幂等/入队列）
+uv run python tools/migrate_json_to_db.py --dry-run  # 统计旧 JSON 数据，不连库
+uv run python tools/migrate_json_to_db.py            # 幂等导入 sessions/session_drafts/drafts/traces/runs/jobs/finals/feedback
+```
+
+差距与 TODO 见 [docs/PLATFORM-GAP.md](docs/PLATFORM-GAP.md)。
 
 用户与角色（`users` 表 + token 带 `role`）：首次登录自动建用户（默认 `editor`），权限以数据库当前角色为准，改角色立即生效；`CAMPUS_ADMIN_EMAILS` 里的邮箱登录即 `admin`，也可 `uv run python tools/set_role.py <email> admin` 初始化管理员；管理接口 `GET /api/admin/users`、`POST /api/admin/users/{email}/role` 仅 admin 可调。
 
-资源归属与只读角色（T0.5）：sessions / drafts / traces / runs / jobs / finals / feedback 的落盘记录带 `owner`（登录邮箱）；查询、详情、统计与删除/重试统一按归属过滤——本人可见、他人记录按不存在处理（读/写交叉访问 403 或 404），admin 可看全部；升级前无 owner 的历史记录对所有登录用户可见（只读共享），无主会话首次写入时由写入者认领；`viewer` 角色只读（生成/反馈/最终版/草稿/任务/清会话等写接口 403）；`runlog` 的 owner 等权限标识不做 PII 脱敏，其余内容仍脱敏；迁移脚本会把记录里的 owner 回填到关系库 `owner` 列。
+资源归属与只读角色（T0.5）：sessions / session_drafts / drafts / traces / runs / jobs / finals / feedback 在关系库中的记录统一带 `owner` 列（归一化小写邮箱）；查询、详情、统计与删除/重试按归属过滤——本人可见、他人记录按不存在处理（读/写交叉访问 403 或 404），admin 可看全部；升级前无 owner 的历史记录对所有登录用户可见（只读共享），无主会话首次写入时由写入者认领；`viewer` 角色只读（生成/反馈/最终版/草稿/任务/清会话等写接口 403）；`runlog` 的 owner 等权限标识不做 PII 脱敏，其余内容仍脱敏；迁移脚本会把记录里的 owner 回填到关系库 `owner` 列。
 
 备份与恢复（`tools/backup_db.py`，默认备份到 `<CAMPUS_DATA_DIR>/backups/`，可用 `CAMPUS_BACKUP_DIR` 覆盖；SQLite 用 `VACUUM INTO` 一致性快照，PostgreSQL 封装 `pg_dump` / `pg_restore`）：
 
@@ -314,13 +323,13 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml down
   - 只读查询：`search_rules`（规则库）、`search_archive`（档案混合检索）、`compare_rule_versions`（现行口径 vs 废止值）、`archive_timeline`（跨档案时间线）、`topic_ideas`（选题参谋：按月份/主题列往期推文，给可续写选题清单）、`review_draft`（规则引擎校验，结论以此为准）
   - 成稿动作：`draft_article`（检索素材 → 成稿 → 出处与规范检查 → 配图，复用 `compose.py`；`platform` 可选 `wechat`/`xhs`，用户说「小红书/笔记」时模型会自己选 `xhs`）、`revise_draft`（按指令改稿，沿用同一平台）、`recommend_figures`（配图占位）、`export_article`（公众号导出 Markdown / HTML，小红书导出纯文本 `plain`）
 - 工具在后端**确定性执行**，结果作为 tool 消息回灌模型；模型只做意图判断与语言组织，不产出校验结论。成稿工具是异步分发。循环上限 6 步，防止不收敛。
-- **跨轮续稿**：成稿/改稿后草稿落盘（`data/drafts/<sessionId>.json`，已 gitignore）。下一轮说「接着改第二段」时 `revise_draft` / `recommend_figures` / `export_article` 会从会话草稿恢复，无需重新成稿。草稿不进对话历史（避免整篇文章塞进每轮 prompt）；无 `sessionId` 时保持原行为（仅单轮内共享）。
+- **跨轮续稿**：成稿/改稿后草稿落库（关系库 `session_drafts` 表，按 sessionId 索引）。下一轮说「接着改第二段」时 `revise_draft` / `recommend_figures` / `export_article` 会从会话草稿恢复，无需重新成稿。草稿不进对话历史（避免整篇文章塞进每轮 prompt）；无 `sessionId` 时保持原行为（仅单轮内共享）。
 - 前端展示模型回答 + 执行轨迹（每步调用了什么、传了什么参数、返回哪些依据条目）；成稿步骤额外给可展开、可复制的成稿卡片（小红书卡片带话题标签，复制的是无引用编号的纯文本）；查不到直说没依据，不臆测。
 
 **成稿反馈与最终版（P3 闭环）**
 
-- 成稿卡片（助手页）与写文章页结果区都有 **👍 / 👎**：点一下把「这篇可用/不可用」记进 `data/feedback.jsonl`，附带标题、平台、文体、模式、会话 id——这样「哪类稿子更容易被否」可以直接算出来（`GET /api/feedback/summary`）。
-- **保存最终版**：把当前这一版固定为可发布版，落盘 `data/finals/<id>.json`（`POST /api/final`、`GET /api/final`、`GET /api/final/{id}`）。草稿是过程中的可编辑状态，最终版是编辑认可的那一版。
+- 成稿卡片（助手页）与写文章页结果区都有 **👍 / 👎**：点一下把「这篇可用/不可用」记进关系库 `feedback` 表，附带标题、平台、文体、模式、会话 id——这样「哪类稿子更容易被否」可以直接算出来（`GET /api/feedback/summary`）。
+- **保存最终版**：把当前这一版固定为可发布版，落库 `finals` 表（`POST /api/final`、`GET /api/final`、`GET /api/final/{id}`）。草稿是过程中的可编辑状态，最终版是编辑认可的那一版。
 - 两条数据都在 gitignore 内，只存本地；反馈只记录、不影响生成。
 - 密钥配置：复制 `campus-kb/.env.example` 为 `campus-kb/.env`，填入 `DEEPSEEK_API_KEY`；`.env` 已 gitignore。未配置时 `/api/agent` 返回 503 并提示，上游失败返回 502。
 - 旧的单轮问答 `/api/chat` 保留兼容，前端已不再使用；通用 UI 设计提示词见根目录 `UI-DESIGN-PROMPT.md`。

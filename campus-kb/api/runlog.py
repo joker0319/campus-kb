@@ -1,63 +1,54 @@
-"""多 Agent 运行日志（JSONL 落盘）与指标聚合。
+"""多 Agent 运行日志（关系库 `runs` 表）与指标聚合。
 
-一次运行一个文件：`data/runs/<runId>.jsonl`，每行一个 JSON 对象：
+一次运行 = `runs` 表一行（`run_id` 主键）：
 
-- 第一行 `kind=run`：runId、提问（截断）、运行时、默认模型、参与 Agent、预算与轮次上限；
-- 中间每行 `kind=event`：任务板事件原样落盘（seq/at/round/type/actor/taskId/...）；
-- 最后一行 `kind=summary`：是否采纳、轮次、预算、token、各 Agent 用量、耗时、意图、错误。
+- `meta`：runId、提问（截断并脱敏）、运行时、默认模型、参与 Agent、预算与轮次上限、owner；
+- `events`：任务板事件数组（seq/at/round/type/actor/taskId/...），事件发生时追加；
+- `summary`：是否采纳、轮次、预算、token、各 Agent 用量、耗时、意图、错误。
 
 设计取舍：
-- 用 JSONL 而不是单个 JSON：事件产生时顺序追加，进程中途崩溃也留得下已发生的事件；
-- 只记元信息与用量，不落模型原文/最终回答，控制体积与隐私；
-- 落盘失败静默跳过，观测不能拖垮主流程；
-- runId 只允许 `[A-Za-z0-9_-]{1,64}`，防路径穿越。
+- 事件增量写同一行（每次 append_event 一个事务），进程中途崩溃也留得下已发生的事件；
+- 只记元信息与用量，不落模型原文/最终回答，控制体积与隐私；写库前统一 PII 脱敏，
+  `owner` 归属列单独保存原值（权限标识，供归属过滤）；
+- 落库失败静默跳过，观测不能拖垮主流程；
+- runId 只允许 `[A-Za-z0-9_-]{1,64}`，非法直接抛 ValueError。
 """
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
-from . import privacy
-from .feedback import data_dir
+from sqlalchemy import or_, select
+from sqlalchemy.exc import SQLAlchemyError
+
+from . import db, models, privacy
 
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_QUESTION_CHARS = 500
 
 
-def runs_dir() -> Path:
-    return data_dir() / "runs"
-
-
-def _run_path(run_id: str) -> Path:
+def _check_run_id(run_id: str) -> str:
     if not RUN_ID_RE.fullmatch(run_id or ""):
         raise ValueError("runId 只能包含字母、数字、下划线和连字符（1-64 位）")
-    return runs_dir() / f"{run_id}.jsonl"
+    return run_id
 
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _append(run_id: str, record: dict[str, Any]) -> None:
-    """追加一行；非法 runId 直接拒绝，落盘错误吞掉，保证观测失败不影响业务。"""
-    path = _run_path(run_id)  # 校验 id 在 try 外，编程错误要暴露而不是静默
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # 落盘前统一做 PII 脱敏：问题原文、事件消息、收尾汇总都不带原样手机号/邮箱/证件号
-        clean = privacy.sanitize_obj(record)
-        if isinstance(clean, dict) and "owner" in record:
-            # 归属邮箱是权限标识而非正文 PII，保持原样才能按 owner 做查询过滤
-            clean["owner"] = record["owner"]
-        line = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except (OSError, TypeError, ValueError):
-        pass
+def _clean_record(record: dict[str, Any], owner: str | None) -> dict[str, Any]:
+    """PII 脱敏并去掉内部 record 标记；owner 列单独保留原值。"""
+    clean = privacy.sanitize_obj(record)
+    if not isinstance(clean, dict):
+        clean = {}
+    clean.pop("record", None)
+    if owner:
+        clean["owner"] = owner
+    return clean
 
 
 def start_run(
@@ -72,7 +63,9 @@ def start_run(
     owner: str = "",
 ) -> None:
     """写入一次运行的头部记录；`owner` 为发起者邮箱（用于归属过滤）。"""
-    record: dict[str, Any] = {
+    _check_run_id(run_id)
+    owner_norm = db.normalize_owner(owner)
+    raw: dict[str, Any] = {
         "record": "run",
         "runId": run_id,
         "at": _now_ms(),
@@ -84,84 +77,104 @@ def start_run(
         "budget": budget,
         "maxRounds": max_rounds,
     }
-    if owner:
-        record["owner"] = owner
-    _append(run_id, record)
+    meta = _clean_record(raw, owner_norm)
+    now = datetime.now(timezone.utc)
+    try:
+        with db.session_scope() as session:
+            row = session.get(models.RunLog, run_id)
+            if row is None:
+                row = models.RunLog(run_id=run_id)
+                session.add(row)
+            row.question = str(meta.get("question") or "")
+            row.runtime = str(meta.get("runtime") or "")
+            row.model = str(meta.get("model") or "")[:80]
+            row.started_at = int(meta.get("at") or 0)
+            row.finished_at = None
+            row.event_count = 0
+            row.owner = owner_norm
+            row.meta = meta
+            row.events = []
+            row.summary = None
+            row.updated_at = now
+    except (SQLAlchemyError, TypeError, ValueError):
+        # 观测失败不影响业务主流程
+        pass
 
 
 def append_event(run_id: str, event: dict[str, Any]) -> None:
-    """追加一条任务板事件。"""
-    _append(run_id, {"record": "event", **event})
+    """追加一条任务板事件（仅对已 start_run 的运行生效）。"""
+    _check_run_id(run_id)
+    clean = _clean_record({"record": "event", **event}, None)
+    try:
+        with db.session_scope() as session:
+            row = session.get(models.RunLog, run_id, with_for_update=True)
+            if row is None:
+                return
+            events = list(row.events or []) if isinstance(row.events, list) else []
+            events.append(clean)
+            row.events = events
+            row.event_count = len(events)
+            row.updated_at = datetime.now(timezone.utc)
+    except (SQLAlchemyError, TypeError, ValueError):
+        # 观测失败不影响业务主流程
+        pass
 
 
 def finish_run(run_id: str, summary: dict[str, Any]) -> None:
     """写入收尾汇总：采纳结论、轮次、预算、token、用量、耗时与错误。"""
-    _append(run_id, {"record": "summary", "at": _now_ms(), **summary})
+    _check_run_id(run_id)
+    at_ms = _now_ms()
+    clean = _clean_record({"record": "summary", "at": at_ms, **summary}, None)
+    try:
+        with db.session_scope() as session:
+            row = session.get(models.RunLog, run_id, with_for_update=True)
+            if row is None:
+                return
+            row.summary = clean
+            row.finished_at = int(clean.get("at") or at_ms)
+            row.updated_at = datetime.now(timezone.utc)
+    except (SQLAlchemyError, TypeError, ValueError):
+        pass
 
 
-def _parse_lines(text: str) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
-    meta: dict[str, Any] = {}
-    events: list[dict[str, Any]] = []
-    summary: dict[str, Any] | None = None
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue  # 损坏行跳过，保留其它可读记录
-        if not isinstance(rec, dict):
-            continue
-        record = rec.get("record")
-        if record == "run" and not meta:
-            meta = {k: v for k, v in rec.items() if k != "record"}
-        elif record == "event":
-            events.append({k: v for k, v in rec.items() if k != "record"})
-        elif record == "summary":
-            summary = {k: v for k, v in rec.items() if k != "record"}
+def _owner_visible(row_owner: str | None, owner: str | None) -> bool:
+    if owner is None:
+        return True
+    return row_owner is None or row_owner == owner.strip().lower()
+
+
+def _row_parts(row: models.RunLog) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
+    meta = dict(row.meta or {}) if isinstance(row.meta, dict) else {}
+    if row.owner:
+        meta["owner"] = row.owner
+    events = list(row.events or []) if isinstance(row.events, list) else []
+    summary = dict(row.summary) if isinstance(row.summary, dict) else None
     return meta, events, summary
 
 
-def _iter_runs() -> Iterator[tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]]:
-    try:
-        files = sorted(runs_dir().glob("*.jsonl"))
-    except OSError:
-        return
-    for path in files:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        meta, events, summary = _parse_lines(text)
-        if not meta.get("runId"):
-            continue
-        yield meta, events, summary
-
-
 def load_run(run_id: str, owner: str | None = None) -> dict[str, Any] | None:
-    """读取一次运行：头部 + 全部事件 + 汇总；不存在/损坏/不属于 `owner` 返回 None。
+    """读取一次运行：头部 + 全部事件 + 汇总；不存在/不属于 `owner` 返回 None。
 
     `owner=None` 不做归属过滤；无主历史记录对登录用户可见，有主记录仅本人与 admin 可读。
     """
-    path = _run_path(run_id)
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    meta, events, summary = _parse_lines(text)
-    if not meta.get("runId"):
-        return None
-    if owner is not None and meta.get("owner") not in (None, owner):
-        return None
-    return {
-        **meta,
-        "events": events,
-        "summary": summary,
-        "eventCount": len(events),
-        "accepted": bool((summary or {}).get("accepted")),
-        "error": (summary or {}).get("error"),
-    }
+    _check_run_id(run_id)
+    with db.session_scope() as session:
+        row = session.get(models.RunLog, run_id)
+        if row is None:
+            return None
+        if not _owner_visible(row.owner, owner):
+            return None
+        meta, events, summary = _row_parts(row)
+        if not meta.get("runId"):
+            return None
+        return {
+            **meta,
+            "events": events,
+            "summary": summary,
+            "eventCount": len(events),
+            "accepted": bool((summary or {}).get("accepted")),
+            "error": (summary or {}).get("error"),
+        }
 
 
 def _summarize(
@@ -185,19 +198,26 @@ def _summarize(
     }
 
 
-def _visible(meta: dict[str, Any], owner: str | None) -> bool:
-    return owner is None or meta.get("owner") in (None, owner)
+def _filtered_rows(session: Any, owner: str | None) -> list[models.RunLog]:
+    stmt = select(models.RunLog)
+    if owner is not None:
+        norm = owner.strip().lower()
+        stmt = stmt.where(or_(models.RunLog.owner.is_(None), models.RunLog.owner == norm))
+    return list(session.scalars(stmt).all())
 
 
 def list_runs(limit: int = 20, owner: str | None = None) -> list[dict[str, Any]]:
     """最近 N 次运行摘要，按开始时间倒序；`owner` 非空时只返回该用户与无主记录。"""
-    items = [
-        _summarize(meta, events, summary)
-        for meta, events, summary in _iter_runs()
-        if _visible(meta, owner)
-    ]
+    if limit <= 0:
+        return []
+    with db.session_scope() as session:
+        rows = _filtered_rows(session, owner)
+        items = [
+            _summarize(meta, events, summary)
+            for meta, events, summary in (_row_parts(row) for row in rows)
+        ]
     items.sort(key=lambda x: x.get("at") or 0, reverse=True)
-    return items[: max(0, limit)]
+    return items[:limit]
 
 
 def _usage_entries(summary: dict[str, Any], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -249,9 +269,11 @@ def stats(owner: str | None = None) -> dict[str, Any]:
     by_model: dict[str, dict[str, int]] = {}
     by_intent: dict[str, int] = {}
 
-    for meta, events, summary in _iter_runs():
-        if not _visible(meta, owner):
-            continue
+    with db.session_scope() as session:
+        rows = _filtered_rows(session, owner)
+        parts = [_row_parts(row) for row in rows]
+
+    for meta, events, summary in parts:
         total += 1
         event_count += len(events)
         s = summary or {}

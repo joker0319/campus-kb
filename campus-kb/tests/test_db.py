@@ -17,6 +17,7 @@ KB_ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_TABLES = {
     "users",
     "sessions",
+    "session_drafts",
     "drafts",
     "traces",
     "runs",
@@ -50,10 +51,10 @@ def test_init_db_creates_all_tables_on_empty_file(tmp_path):
     url = _sqlite_url(tmp_path, "nested/fresh.db")
     db.init_db(url)
     engine = db.get_engine(url)
-    assert set(inspect(engine).get_table_names()) == EXPECTED_TABLES
-    # 再执行一次保持幂等
+    assert set(inspect(engine).get_table_names()) == EXPECTED_TABLES | {"alembic_version"}
+    # 再执行一次保持幂等（且结构完整时不重复建表）
     db.init_db(url)
-    assert set(inspect(engine).get_table_names()) == EXPECTED_TABLES
+    assert set(inspect(engine).get_table_names()) == EXPECTED_TABLES | {"alembic_version"}
 
 
 def test_session_scope_commits_and_rolls_back(tmp_path):
@@ -125,4 +126,66 @@ def test_alembic_migration_matches_models(tmp_path):
     command.downgrade(cfg, "base")
     remaining = set(inspect(engine).get_table_names())
     assert remaining <= {"alembic_version"}
+    db.dispose_engines()
+
+
+def test_alembic_upgrade_from_0001_adds_new_columns_and_keeps_rows(tmp_path):
+    url = _sqlite_url(tmp_path, "legacy.db")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(KB_ROOT / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0001_initial")
+    engine = db.get_engine(url)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO drafts (owner_key, id, at, topic, result, updated_at) "
+            "VALUES ('k', 'd1', 1, 't', '{}', '2026-01-01 00:00:00')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO jobs (id, kind, skill, platform, style, status, created_at, updated_at, payload) "
+            "VALUES ('job-1', 'article', '', 'wechat', 'auto', 'done', "
+            "'2026-01-01 00:00:00', '2026-01-01 00:00:00', '{}')"
+        )
+
+    command.upgrade(cfg, "head")
+    inspector = inspect(engine)
+    assert "session_drafts" in inspector.get_table_names()
+    assert {"position", "owner"} <= {c["name"] for c in inspector.get_columns("drafts")}
+    assert {"idempotency_key", "idempotency_fingerprint", "enqueue_ms"} <= {
+        c["name"] for c in inspector.get_columns("jobs")
+    }
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT position FROM drafts WHERE id='d1'").scalar() == 0
+        assert conn.exec_driver_sql("SELECT idempotency_key FROM jobs WHERE id='job-1'").scalar() is None
+    db.dispose_engines()
+
+
+def test_alembic_upgrade_from_0001_adds_new_columns_and_keeps_rows(tmp_path):
+    url = _sqlite_url(tmp_path, "legacy.db")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(KB_ROOT / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0001_initial")
+    engine = db.get_engine(url)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO drafts (owner_key, id, at, topic, result, updated_at) "
+            "VALUES ('k', 'd1', 1, 't', '{}', '2026-01-01 00:00:00')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO jobs (id, kind, skill, platform, style, status, created_at, updated_at, payload) "
+            "VALUES ('job-1', 'article', '', 'wechat', 'auto', 'done', "
+            "'2026-01-01 00:00:00', '2026-01-01 00:00:00', '{}')"
+        )
+
+    command.upgrade(cfg, "head")
+    inspector = inspect(engine)
+    assert "session_drafts" in inspector.get_table_names()
+    assert {"position", "owner"} <= {c["name"] for c in inspector.get_columns("drafts")}
+    assert {"idempotency_key", "idempotency_fingerprint", "enqueue_ms"} <= {
+        c["name"] for c in inspector.get_columns("jobs")
+    }
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT position FROM drafts WHERE id='d1'").scalar() == 0
+        assert conn.exec_driver_sql("SELECT idempotency_key FROM jobs WHERE id='job-1'").scalar() is None
     db.dispose_engines()

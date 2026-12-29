@@ -1,35 +1,30 @@
-"""对话记忆持久化：按 sessionId 把 user/assistant 轮次落盘。
+"""对话记忆持久化：按 sessionId 把 user/assistant 轮次写入关系库 `sessions` 表。
 
 前端刷新后仍能接着聊，后端在 Agent 请求时自动加载、回答后自动追加，
 避免每次都把完整历史塞在请求体里来回传。
 
-- 存储位置：CAMPUS_SESSION_DIR，默认 <KB>/data/sessions（Docker 里挂卷持久化）
-- 安全：sessionId 只允许 [A-Za-z0-9_-]{1,64}，杜绝路径穿越
-- 限长：最多 MAX_TURNS 轮，超出丢弃最早的轮次，控制 token 与磁盘占用
-- 上下文压缩：被移出窗口的旧轮次压成受限期摘要（brief，上限 MAX_BRIEF_CHARS 字），
-  与最近 KEEP_RECENT_TURNS 轮原文一起构成 Agent 的 modelHistory；
-  旧轮次不再整段进入 prompt，但关键问答应仍在摘要里可追溯
+- 存储：`sessions` 表（owner / turns JSON / brief / updated_at），迁移自旧
+  `data/sessions/<sessionId>.json`；`sessionId` 只允许 [A-Za-z0-9_-]{1,64}
+- 事务：append 在单个事务里「读-改-写」并 `with_for_update()` 锁行，
+  并发写同一会话不会丢轮次；异常整体回滚
+- 限长：最多 MAX_TURNS 轮，超出丢弃最早的轮次并压成 brief（上限 MAX_BRIEF_CHARS 字）
 - 只存问答文本，不存工具轨迹；前端 UI 状态由浏览器自行恢复
-- 草稿状态单独存 `drafts/<sessionId>.json`，供「跨轮续稿」：
-
-  上一轮 draft_article 生成的草稿（article / sources / rules / 元信息）落盘后，
-  下一轮说「接着改第二段」时，Agent 的 revise_draft / recommend_figures /
-  export_article 能把它读回来。只存最近一份草稿，session 被清理时一并删除。
-
-  草稿不进对话历史（turns），只在工具执行时读取——否则整篇文章会被塞进
-  每轮 prompt，token 爆炸。
+- 跨轮续稿草稿单独存 `session_drafts` 表（旧 `data/drafts/<sessionId>.json`）：
+  下一轮说「接着改第二段」时，revise_draft / recommend_figures / export_article
+  能把它读回来。只存最近一份草稿，会话清理时一并删除。
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-KB = Path(__file__).resolve().parent.parent
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from . import db, models
+
 MAX_TURNS = 12
 KEEP_RECENT_TURNS = 6
 MAX_BRIEF_CHARS = 600
@@ -37,15 +32,10 @@ _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CITATION = re.compile(r"\[A\d+\]")
 
 
-def session_dir() -> Path:
-    override = os.environ.get("CAMPUS_SESSION_DIR")
-    return Path(override) if override else KB / "data" / "sessions"
-
-
-def _path(session_id: str) -> Path:
+def _validate_session_id(session_id: str) -> str:
     if not _SESSION_ID.fullmatch(session_id or ""):
         raise ValueError("sessionId 只能包含字母、数字、下划线和连字符（1-64 位）")
-    return session_dir() / f"{session_id}.json"
+    return session_id
 
 
 def _clean_turns(turns: Any) -> list[dict[str, str]]:
@@ -61,33 +51,28 @@ def _clean_turns(turns: Any) -> list[dict[str, str]]:
 
 
 def _load_raw(session_id: str) -> dict[str, Any]:
-    """读原始落盘结构：{turns, brief, owner}；文件损坏/非法 id 时返回空结构，不阻断问答。"""
+    """读原始结构：{turns, brief, owner}；非法 id 或不存在时返回空结构，不阻断问答。"""
     empty: dict[str, Any] = {"turns": [], "brief": "", "owner": None}
-    try:
-        raw = json.loads(_path(session_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    if not _SESSION_ID.fullmatch(session_id or ""):
         return empty
-    if not isinstance(raw, dict):
-        return empty
-    brief = raw.get("brief")
-    owner = raw.get("owner")
-    return {
-        "turns": _clean_turns(raw.get("turns", [])),
-        "brief": brief if isinstance(brief, str) else "",
-        "owner": owner if isinstance(owner, str) and owner else None,
-    }
+    with db.session_scope() as session:
+        row = session.get(models.ChatSession, session_id)
+        if row is None:
+            return empty
+        return {
+            "turns": _clean_turns(row.turns),
+            "brief": row.brief if isinstance(row.brief, str) else "",
+            "owner": row.owner,
+        }
 
 
 def owner_of(session_id: str) -> str | None:
-    """会话归属邮箱；无记录/损坏/非法 id 均返回 None（历史无主会话）。"""
-    try:
-        return _load_raw(session_id)["owner"]
-    except ValueError:
-        return None
+    """会话归属邮箱；无记录/非法 id 均返回 None（历史无主会话）。"""
+    return _load_raw(session_id)["owner"]
 
 
 def load(session_id: str) -> list[dict[str, str]]:
-    """读取会话历史；文件损坏或非法 id 时返回空，不阻断问答。"""
+    """读取会话历史；不存在或非法 id 时返回空，不阻断问答。"""
     return _load_raw(session_id)["turns"][-MAX_TURNS * 2:]
 
 
@@ -159,7 +144,7 @@ def merge_brief(
 def context(session_id: str) -> dict[str, Any]:
     """给 Agent 的受限上下文：早前摘要 brief + 最近 KEEP_RECENT_TURNS 轮原文。
 
-    落盘窗口（MAX_TURNS 轮）里比最近窗口更早的轮次，在这里临时压进 brief，
+    落库窗口（MAX_TURNS 轮）里比最近窗口更早的轮次，在这里临时压进 brief，
     所以每轮 prompt 永远只有「一份受限 brief + 最近几轮原文」。
     """
     raw = _load_raw(session_id)
@@ -173,110 +158,145 @@ def context(session_id: str) -> dict[str, Any]:
 
 
 def append(session_id: str, question: str, answer: str, *, owner: str | None = None) -> None:
-    """追加一轮问答；超出窗口的旧轮次压进 brief；临时文件 + 原子替换写盘。
+    """追加一轮问答（单事务）；超出窗口的旧轮次压进 brief。
 
     `owner` 是登录邮箱：新会话首次写入时记下归属；已有归属的会话保留原 owner，
     不会因为 admin 代管或其他调用被改掉。不传 owner 时保持旧行为（历史/内部调用）。
     """
     if not answer.strip():
         return
-    raw = _load_raw(session_id)
-    turns = raw["turns"] + [
-        {"role": "user", "content": question},
-        {"role": "assistant", "content": answer},
-    ]
-    brief = raw["brief"]
-    limit = MAX_TURNS * 2
-    while len(turns) > limit:
-        brief = merge_brief(brief, turns[:2])
-        turns = turns[2:]
-    target = _path(session_id)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
-        "turns": turns,
-        "brief": brief,
-        "updatedAt": datetime.now(timezone.utc).isoformat(),
-    }
-    session_owner = raw.get("owner") or owner
-    if session_owner:
-        payload["owner"] = session_owner
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(target)
-    finally:
-        if tmp.exists():
-            tmp.unlink()
+    sid = _validate_session_id(session_id)
+    owner_norm = db.normalize_owner(owner)
+    now = datetime.now(timezone.utc)
+    for attempt in range(2):
+        try:
+            with db.session_scope() as session:
+                row = session.get(models.ChatSession, sid, with_for_update=True)
+                if row is None:
+                    turns: list[dict[str, str]] = []
+                    brief = ""
+                    existing_owner: str | None = None
+                else:
+                    turns = _clean_turns(row.turns)
+                    brief = row.brief if isinstance(row.brief, str) else ""
+                    existing_owner = row.owner
+                turns = turns + [
+                    {"role": "user", "content": question},
+                    {"role": "assistant", "content": answer},
+                ]
+                limit = MAX_TURNS * 2
+                while len(turns) > limit:
+                    brief = merge_brief(brief, turns[:2])
+                    turns = turns[2:]
+                session_owner = existing_owner or owner_norm
+                if row is None:
+                    row = models.ChatSession(
+                        id=sid,
+                        owner=session_owner,
+                        turns=turns,
+                        brief=brief,
+                        updated_at=now,
+                    )
+                    session.add(row)
+                else:
+                    row.turns = turns
+                    row.brief = brief
+                    row.owner = session_owner
+                    row.updated_at = now
+                if session_owner:
+                    draft = session.get(models.SessionDraft, sid)
+                    if draft is not None and draft.owner is None:
+                        draft.owner = session_owner
+            return
+        except IntegrityError:
+            # 两个请求同时首次写入同一会话：后到者重试一次，改为更新已有行
+            if attempt == 1:
+                raise
 
 
 def clear(session_id: str) -> None:
-    """清空会话（含草稿）；非法 id 直接忽略，不让清理操作把接口打挂。"""
-    try:
-        _path(session_id).unlink(missing_ok=True)
-    except (OSError, ValueError):
+    """清空会话（含跨轮草稿）；非法 id 直接忽略，不让清理操作把接口打挂。"""
+    if not _SESSION_ID.fullmatch(session_id or ""):
         return
-    clear_draft(session_id)
+    with db.session_scope() as session:
+        row = session.get(models.ChatSession, session_id)
+        if row is not None:
+            session.delete(row)
+        draft = session.get(models.SessionDraft, session_id)
+        if draft is not None:
+            session.delete(draft)
 
 
-# ---------- 草稿持久化（跨轮续稿） ----------
+# ---------- 跨轮续稿草稿持久化（`session_drafts` 表） ----------
 # 与对话历史分开存：历史只承担上下文，草稿承担「可继续编辑的成稿」。
 # 大小上限：一篇文章 + 24 条素材通常 20-60KB，留足余量。
 _DRAFT_MAX_BYTES = 512 * 1024
 
 
-def _draft_path(session_id: str) -> Path:
-    if not _SESSION_ID.fullmatch(session_id or ""):
-        raise ValueError("sessionId 只能包含字母、数字、下划线和连字符（1-64 位）")
-    return session_dir().parent / "drafts" / f"{session_id}.json"
-
-
 def load_draft(session_id: str) -> dict[str, Any] | None:
-    """读取会话最近一份草稿；文件缺失、损坏或非法 id 时返回 None。"""
-    try:
-        raw = json.loads(_draft_path(session_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """读取会话最近一份草稿；不存在、非法 id 或缺成稿文章时返回 None。"""
+    if not _SESSION_ID.fullmatch(session_id or ""):
         return None
-    if not isinstance(raw, dict) or not isinstance(raw.get("result"), dict):
-        return None
-    result = raw["result"]
-    # 至少要有一篇成型的 article 才算草稿，避免半截数据被当草稿用
-    if not isinstance(result.get("article"), dict) or not result["article"].get("title"):
-        return None
-    return {
-        "topic": str(raw.get("topic") or ""),
-        "style": str(raw.get("style") or "auto"),
-        "platform": str(raw.get("platform") or "wechat"),
-        "result": result,
-        "savedAt": str(raw.get("savedAt") or ""),
-    }
+    with db.session_scope() as session:
+        row = session.get(models.SessionDraft, session_id)
+        if row is None:
+            return None
+        result = row.result
+        if not isinstance(result, dict):
+            return None
+        # 至少要有一篇成型的 article 才算草稿，避免半截数据被当草稿用
+        if not isinstance(result.get("article"), dict) or not result["article"].get("title"):
+            return None
+        return {
+            "topic": str(row.topic or ""),
+            "style": str(row.style or "auto"),
+            "platform": str(row.platform or "wechat"),
+            "result": result,
+            "savedAt": db.iso_utc(row.saved_at),
+        }
 
 
 def save_draft(session_id: str, topic: str, style: str, platform: str, result: dict[str, Any]) -> None:
-    """保存会话最近一份草稿（原子写）。非法 session id 直接抛 ValueError，
-    与 append 保持一致——杜绝路径穿越落盘；磁盘写入失败才降级忽略。"""
-    target = _draft_path(session_id)  # id 校验在写盘之前
+    """保存会话最近一份草稿（单事务）。非法 session id 直接抛 ValueError，
+    与 append 保持一致；超限或数据库写入失败降级忽略。"""
+    sid = _validate_session_id(session_id)  # id 校验在写库之前
+    now = datetime.now(timezone.utc)
     blob = json.dumps(
-        {"topic": topic, "style": style, "platform": platform,
-         "result": result, "savedAt": datetime.now(timezone.utc).isoformat()},
+        {
+            "topic": topic,
+            "style": style,
+            "platform": platform,
+            "result": result,
+            "savedAt": now.isoformat(),
+        },
         ensure_ascii=False,
     )
     if len(blob.encode("utf-8")) > _DRAFT_MAX_BYTES:
         return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
     try:
-        tmp.write_text(blob, encoding="utf-8")
-        tmp.replace(target)
-    except OSError:
+        with db.session_scope() as session:
+            chat = session.get(models.ChatSession, sid)
+            row = session.get(models.SessionDraft, sid)
+            if row is None:
+                row = models.SessionDraft(session_id=sid, result=result)
+                session.add(row)
+            row.topic = topic
+            row.style = style
+            row.platform = platform
+            row.result = result
+            row.saved_at = now
+            row.updated_at = now
+            if row.owner is None and chat is not None:
+                row.owner = chat.owner
+    except SQLAlchemyError:
         return
-    finally:
-        if tmp.exists():
-            tmp.unlink()
 
 
 def clear_draft(session_id: str) -> None:
     """清理会话草稿；非法 id 忽略。"""
-    try:
-        _draft_path(session_id).unlink(missing_ok=True)
-    except (OSError, ValueError):
+    if not _SESSION_ID.fullmatch(session_id or ""):
         return
+    with db.session_scope() as session:
+        row = session.get(models.SessionDraft, session_id)
+        if row is not None:
+            session.delete(row)

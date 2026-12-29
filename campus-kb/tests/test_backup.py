@@ -342,3 +342,26 @@ def test_cli_backup_list_verify_restore(tmp_path, capsys, monkeypatch):
     assert "校验失败" in captured.out + captured.err
     assert backup_db.main(["backup", "--database-url", "sqlite://"]) == 1
     assert "备份失败" in capsys.readouterr().err
+
+
+def test_backup_accepts_legacy_0001_schema(tmp_path):
+    """只有 0001 九表的旧库也能备份（新增表由迁移补），避免升级前无法留底。"""
+    from alembic import command
+    from alembic.config import Config
+
+    root = Path(__file__).resolve().parent.parent
+    url = _url(tmp_path, "legacy.db")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(root / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0001_initial")
+    db.dispose_engines()
+    with db.get_engine(url).begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO users (email, role, created_at) "
+            "VALUES ('legacy@campus.local', 'editor', '2026-01-01 00:00:00')"
+        )
+    info = backup.backup_database(url, out_dir=tmp_path / "backups")
+    assert info["tables"]["users"] == 1
+    assert "session_drafts" not in info["tables"]
+    db.dispose_engines()

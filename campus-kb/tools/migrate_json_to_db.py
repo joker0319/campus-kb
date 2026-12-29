@@ -7,8 +7,9 @@
   CAMPUS_DATABASE_URL=postgresql+psycopg://... uv run python tools/migrate_json_to_db.py
 
 幂等：按主键 `session.merge()`，重复执行不会产生重复行。
-不迁移：`data/jobs/idem/*.json`（幂等键缓存）、`data/drafts/<sessionId>.json`
-（跨轮续稿草稿，与用户草稿箱语义不同）、`data/eval-reports/`、`data/skill-drafts/`。
+覆盖：sessions / session_drafts（跨轮续稿草稿）/ drafts（用户草稿箱）/
+traces / runs / jobs（含 jobs/idem 幂等键映射到 jobs 表）/ finals / feedback。
+不迁移：`data/eval-reports/`、`data/skill-drafts/`。
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from api.feedback import data_dir as default_data_dir  # noqa: E402
 TABLE_ORDER = (
     "users",
     "sessions",
+    "session_drafts",
     "drafts",
     "traces",
     "runs",
@@ -42,6 +44,7 @@ TABLE_ORDER = (
 MODEL_BY_TABLE: dict[str, type[Any]] = {
     "users": models.User,
     "sessions": models.ChatSession,
+    "session_drafts": models.SessionDraft,
     "drafts": models.Draft,
     "traces": models.Trace,
     "runs": models.RunLog,
@@ -141,8 +144,7 @@ def _collect_drafts(root: Path) -> tuple[list[dict[str, Any]], int]:
             continue
         updated = _parse_ts(raw.get("updatedAt")) or _utcnow()
         if not isinstance(raw.get("drafts"), list):
-            # 跨轮续稿草稿（单对象 topic/style/platform/result），不属用户草稿箱
-            skipped += 1
+            # 跨轮续稿草稿（单对象 topic/style/platform/result）由 _collect_session_drafts 处理
             continue
         for item in raw["drafts"]:
             if not isinstance(item, dict):
@@ -157,12 +159,45 @@ def _collect_drafts(root: Path) -> tuple[list[dict[str, Any]], int]:
                 {
                     "owner_key": path.stem,
                     "id": draft_id,
+                    "position": len(rows),
                     "at": _parse_int(item.get("at")),
                     "topic": str(item.get("topic") or ""),
                     "result": result,
+                    "owner": _owner_of(raw),
                     "updated_at": updated,
                 }
             )
+    return rows, skipped
+
+
+def _collect_session_drafts(root: Path) -> tuple[list[dict[str, Any]], int]:
+    """导入 `data/drafts/<sessionId>.json` 跨轮续稿草稿到 session_drafts 表。"""
+    rows: list[dict[str, Any]] = []
+    skipped = 0
+    for path in _json_files(root / "drafts"):
+        raw = _read_json(path)
+        if raw is None:
+            skipped += 1
+            continue
+        if isinstance(raw.get("drafts"), list):
+            continue  # 用户草稿箱文件，由 _collect_drafts 处理
+        result = raw.get("result")
+        if not isinstance(result, dict) or not result:
+            skipped += 1
+            continue
+        saved_at = _parse_ts(raw.get("savedAt")) or _parse_ts(raw.get("updatedAt")) or _utcnow()
+        rows.append(
+            {
+                "session_id": path.stem,
+                "owner": _owner_of(raw),
+                "topic": str(raw.get("topic") or ""),
+                "style": str(raw.get("style") or "auto"),
+                "platform": str(raw.get("platform") or "wechat"),
+                "result": result,
+                "saved_at": saved_at,
+                "updated_at": _parse_ts(raw.get("updatedAt")) or saved_at,
+            }
+        )
     return rows, skipped
 
 
@@ -265,9 +300,24 @@ def _collect_runs(root: Path) -> tuple[list[dict[str, Any]], int]:
     return rows, skipped
 
 
+def _collect_idem_map(root: Path) -> dict[str, dict[str, str]]:
+    """读取 `jobs/idem/*.json`：jobId → {key, fingerprint}，用于回填 jobs 表幂等列。"""
+    mapping: dict[str, dict[str, str]] = {}
+    for path in _json_files(root / "jobs" / "idem"):
+        raw = _read_json(path)
+        if not raw or not raw.get("jobId"):
+            continue
+        mapping[str(raw["jobId"])] = {
+            "key": str(raw.get("key") or "")[:128],
+            "fingerprint": str(raw.get("fingerprint") or "")[:64],
+        }
+    return mapping
+
+
 def _collect_jobs(root: Path) -> tuple[list[dict[str, Any]], int]:
     rows: list[dict[str, Any]] = []
     skipped = 0
+    idem = _collect_idem_map(root)
     for path in _json_files(root / "jobs"):
         raw = _read_json(path)
         if raw is None or not raw.get("id"):
@@ -275,9 +325,12 @@ def _collect_jobs(root: Path) -> tuple[list[dict[str, Any]], int]:
             continue
         created = _parse_ts(raw.get("createdAt")) or _utcnow()
         kind = str(raw.get("kind") or "article")
+        job_id = str(raw["id"])
+        mapped = idem.get(job_id, {})
+        key = str(raw.get("idempotencyKey") or mapped.get("key") or "")[:128] or None
         rows.append(
             {
-                "id": str(raw["id"]),
+                "id": job_id,
                 "kind": kind,
                 "skill": str(raw.get("skill") or ""),
                 "platform": str(
@@ -288,6 +341,9 @@ def _collect_jobs(root: Path) -> tuple[list[dict[str, Any]], int]:
                 "owner": _owner_of(raw),
                 "created_at": created,
                 "updated_at": _parse_ts(raw.get("updatedAt")) or created,
+                "idempotency_key": key,
+                "idempotency_fingerprint": mapped.get("fingerprint") or None,
+                "enqueue_ms": None,
                 "payload": raw,
             }
         )
@@ -362,6 +418,7 @@ def _collect_feedback(root: Path) -> tuple[list[dict[str, Any]], int]:
 
 COLLECTORS = {
     "sessions": _collect_sessions,
+    "session_drafts": _collect_session_drafts,
     "drafts": _collect_drafts,
     "traces": _collect_traces,
     "runs": _collect_runs,
@@ -415,9 +472,9 @@ def main(argv: list[str] | None = None) -> int:
         write_rows(tables, url)
     for table in TABLE_ORDER:
         note = f"  跳过 {skipped[table]}" if table in skipped else ""
-        print(f"  {table:<9} {len(tables[table]):>4}{note}")
+        print(f"  {table:<13} {len(tables[table]):>4}{note}")
     if skipped:
-        print(f"跳过合计 {sum(skipped.values())} 条（损坏文件或不迁移的会话草稿）")
+        print(f"跳过合计 {sum(skipped.values())} 条（损坏/非法记录）")
     return 0
 
 

@@ -304,7 +304,16 @@ class TestPrivacy:
             "ma-pii",
             {"accepted": False, "veto": {"reason": "卡号 6222021234567890123 需脱敏"}},
         )
-        raw = (runlog.runs_dir() / "ma-pii.jsonl").read_text(encoding="utf-8")
+        import json
+
+        from api import db, models
+
+        with db.session_scope() as session:
+            row = session.get(models.RunLog, "ma-pii")
+            assert row is not None
+            raw = json.dumps(
+                {"meta": row.meta, "events": row.events, "summary": row.summary}, ensure_ascii=False
+            )
         for secret in ("13812345678", "zhangsan@example.com", "110105199003071234", "6222021234567890123"):
             assert secret not in raw
         record = runlog.load_run("ma-pii")

@@ -30,7 +30,7 @@
 | 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 919 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
+| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 926 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
@@ -78,6 +78,11 @@
   - 删除 `api/main.py` 重复注册的第二段 `/api/style-profile` 三路由（OpenAPI 与 `app.routes` 各路径只出现一次）；顺手清理 `tests/test_jobs.py`、`tests/test_auth.py` 里整段复制粘贴的重复用例
   - `api/jobs.py`：`unfinished_jobs`（未完成任务枚举）、`mark_interrupted_failed`（缺模型时标记失败原因、可 retry 重排）、`recover_unfinished_jobs`（启动恢复；条目全终态仅收尾、单个任务异常不阻塞其它）；`api/main.py` lifespan 启动时若有未完成任务则在后台恢复（不阻塞启动，shutdown 取消）；新增 `POST /api/jobs/{job_id}/resume`（editor、归属 404、无中断条目 400）
   - 验收：`tests/test_job_recovery.py` 9 条（任务枚举、续跑、缺模型标记失败、全终态收尾、异常隔离、HTTP 恢复/跨用户 404、lifespan 触发、style-profile 路由唯一）；后端全量 919 passed
+- [x] **T0.8 业务读写切到关系库（owner 字段 + 事务）** — 2026-12-29 完成
+  - 存储层：`memory`（sessions + 新增 `session_drafts` 跨轮草稿）、`drafts`（草稿箱，加 `owner`/`position`）、`trace`、`runlog`（meta/events/summary 分列）、`jobs`（幂等键/指纹/入队耗时落唯一索引列与 `enqueue_ms`）、`feedback`（feedback + finals）全部改为关系库读写；写路径统一 `db.session_scope()` 单事务提交/回滚，会话追加与运行日志事件追加用 `with_for_update()` 锁行；`owner` 归一化小写存列并按列过滤（本人 + 无主历史，admin 看全部）
+  - 迁移：Alembic `0002_business_db`（新增 `session_drafts` 表，`drafts.owner/position`、`jobs.idempotency_key/idempotency_fingerprint/enqueue_ms` 列与唯一索引）；`migrate_json_to_db.py` 支持会话草稿、`jobs/idem/` 幂等映射回填；`init_db` 空库建表后写入 Alembic 版本戳，旧结构库启动时提示先 `alembic upgrade head`；`backup` 允许 0001 旧库备份
+  - 实测：本地库备份 → 升级到 `0002_business_db` → 重导 JSON（sessions 11、session_drafts 2、drafts 5、traces 192、runs 21、jobs 1、finals 3、feedback 8）；业务模块读取冒烟通过
+  - 验收：新增 `tests/test_db_store.py` 4 条（草稿覆盖事务回滚、各表 owner 归一化、草稿归属补记、任务幂等/入队列与唯一约束）；`test_db.py` 7 条（含 0001→0002 升级）；`test_migrate_json_to_db.py` 7 条；`test_backup.py` 13 条；后端全量 926 passed
 
 ### P1 — 工具治理、知识库运维、评测闭环
 

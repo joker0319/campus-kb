@@ -2,7 +2,7 @@
 
 平台化第六步：从「一次写一篇」升级为「排队写一批」；第七步补异步任务治理：
 - 幂等：可选 Idempotency-Key；同一 key 重复提交只建一条任务（指纹不同则报错），
-  索引存 data/jobs/idem/<sha256(key)>.json，O_EXCL 抢占防并发重复建单；
+  幂等键与指纹直接存 `jobs` 表的唯一索引列，并发重复提交由数据库唯一约束兜底；
 - 状态机：任务 pending → running → done；条目 pending → running → done；
   失败可重试：running → pending（退避后重试）→ … → dead（死信）/ 风险拦截直接 failed；
 - 重试退避：默认最多 3 次，指数退避 0.5s → 1s → 2s …（封顶 8s），
@@ -10,7 +10,7 @@
 - 死信：重试耗尽记为 dead，保留 attempts / error / runId / deadAt；
   GET /api/jobs/dead 查看，POST /api/jobs/{id}/retry 重新入队；
 - 恢复：run_job 跳过已完成条目，崩溃/重启后可从 pending 条目续跑；
-- 指标：每次新建任务记 enqueueMs（入队耗时含幂等查询与落盘），
+- 指标：每次新建任务在 `jobs.enqueue_ms` 记入队耗时，
   GET /api/jobs/stats 返回任务/条目计数、重试次数、死信数与入队 P95。
 
 设计：
@@ -19,7 +19,7 @@
 - 后台用 FastAPI BackgroundTasks 或 asyncio 任务逐个执行，每条复用
   `pipeline.run_pipeline_stream` + `trace.RunRecorder`；单条失败不中断整批。
 - 输入风险闸门对每条选题各自生效：命中即该条 failed（原因带 risk 命中项），不调模型。
-- 存储：data/jobs/<jobId>.json，整份读写，与 drafts/traces 同一套原子写纪律。
+- 存储：关系库 `jobs` 表（摘要列 + payload JSON），每次状态变化单事务 upsert。
 - 接口（全部要求登录）：
   POST /api/jobs           提交一批选题（1–10 条，可带 Idempotency-Key 头）
   GET  /api/jobs           最近任务（摘要）
@@ -42,12 +42,12 @@ import re
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any
 
-from . import drafts as drafts_store
-from . import pipeline, risk, styles
-from .feedback import data_dir
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
+
+from . import db, drafts as drafts_store, models, pipeline, risk, styles
 from .trace import RunRecorder
 
 logger = logging.getLogger(__name__)
@@ -88,76 +88,102 @@ async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def jobs_dir() -> Path:
-    return data_dir() / "jobs"
-
-
-def _job_path(job_id: str) -> Path:
+def _check_job_id(job_id: str) -> str:
     if not JOB_ID_RE.fullmatch(job_id or ""):
         raise ValueError("jobId 格式不正确")
-    return jobs_dir() / f"{job_id}.json"
+    return job_id
 
 
 def new_job_id() -> str:
     return f"job-{int(time.time() * 1000)}-{os.urandom(2).hex()}"
 
 
+def _apply_row(row: models.Job, record: dict[str, Any]) -> None:
+    """把任务 dict 同步到 ORM 行的摘要列（payload 保留完整原文）。"""
+    kind = str(record.get("kind") or "article")
+    now = db.parse_datetime(record.get("updatedAt")) or datetime.now(timezone.utc)
+    created = db.parse_datetime(record.get("createdAt")) or now
+    row.kind = kind[:20]
+    row.skill = str(record.get("skill") or "")[:40]
+    row.platform = str(record.get("platform") or ("skill" if kind == "skill" else "wechat"))[:20]
+    row.style = str(record.get("style") or "auto")[:40]
+    row.status = str(record.get("status") or "pending")[:16]
+    row.owner = db.normalize_owner(record.get("owner"))
+    row.created_at = created
+    row.updated_at = now
+    row.payload = record
+
+
+def _row_payload(row: models.Job) -> dict[str, Any]:
+    payload = dict(row.payload or {}) if isinstance(row.payload, dict) else {}
+    if not payload.get("id"):
+        payload["id"] = row.id
+    if row.owner:
+        payload["owner"] = row.owner
+    return payload
+
+
 def _write(record: dict[str, Any]) -> dict[str, Any]:
-    target = _job_path(str(record.get("id") or ""))
-    target.parent.mkdir(parents=True, exist_ok=True)
+    job_id = _check_job_id(str(record.get("id") or ""))
     record["updatedAt"] = _now()
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(target)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+    with db.session_scope() as session:
+        row = session.get(models.Job, job_id)
+        if row is None:
+            row = models.Job(id=job_id, payload=record)
+            _apply_row(row, record)
+            key = record.get("idempotencyKey")
+            if isinstance(key, str) and key:
+                row.idempotency_key = key
+            session.add(row)
+        else:
+            if not row.idempotency_key and isinstance(record.get("idempotencyKey"), str):
+                row.idempotency_key = record["idempotencyKey"] or None
+            _apply_row(row, record)
     return record
 
 
-def load_job(job_id: str, owner: str | None = None) -> dict[str, Any] | None:
-    """读取任务；不存在/损坏返回 None；`owner` 非空时不属于该用户且非无主的任务也返回 None。"""
-    path = _job_path(job_id)  # 先校验 id，非法抛 ValueError（与 trace/drafts 一致）
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(raw, dict) or not raw.get("id"):
-        return None
-    if owner is not None and raw.get("owner") not in (None, owner):
-        return None
-    return raw
+def _owner_visible(row_owner: str | None, owner: str | None) -> bool:
+    if owner is None:
+        return True
+    return row_owner is None or row_owner == owner.strip().lower()
 
 
 def _visible(job: dict[str, Any], owner: str | None) -> bool:
-    return owner is None or job.get("owner") in (None, owner)
+    if owner is None:
+        return True
+    return job.get("owner") in (None, owner.strip().lower())
+
+
+def load_job(job_id: str, owner: str | None = None) -> dict[str, Any] | None:
+    """读取任务；不存在返回 None；`owner` 非空时不属于该用户且非无主的任务也返回 None。"""
+    _check_job_id(job_id)
+    with db.session_scope() as session:
+        row = session.get(models.Job, job_id)
+        if row is None:
+            return None
+        if not _owner_visible(row.owner, owner):
+            return None
+        return _row_payload(row)
 
 
 def _load_all() -> list[dict[str, Any]]:
-    try:
-        files = list(jobs_dir().glob("*.json"))
-    except OSError:
-        return []
-    out: list[dict[str, Any]] = []
-    for p in files:
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(raw, dict) and raw.get("id"):
-            out.append(raw)
-    return out
+    with db.session_scope() as session:
+        rows = session.scalars(select(models.Job)).all()
+        return [_row_payload(row) for row in rows]
 
 
 def list_jobs(limit: int = 20, owner: str | None = None) -> list[dict[str, Any]]:
     """最近任务（摘要，按创建时间倒序）；`owner` 非空时只返回该用户与无主记录。"""
-    out = [summarize(job) for job in _load_all() if _visible(job, owner)]
-    out.sort(key=lambda x: x.get("createdAt") or "", reverse=True)
-    return out[: max(0, limit)]
+    if limit <= 0:
+        return []
+    stmt = select(models.Job)
+    if owner is not None:
+        norm = owner.strip().lower()
+        stmt = stmt.where(or_(models.Job.owner.is_(None), models.Job.owner == norm))
+    stmt = stmt.order_by(models.Job.created_at.desc()).limit(limit)
+    with db.session_scope() as session:
+        rows = session.scalars(stmt).all()
+        return [summarize(_row_payload(row)) for row in rows]
 
 
 def summarize(job: dict[str, Any]) -> dict[str, Any]:
@@ -180,11 +206,6 @@ def summarize(job: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------- 幂等 ----------
-
-def _idem_path(key: str) -> Path:
-    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
-    return jobs_dir() / "idem" / f"{digest}.json"
-
 
 def _validate_idem_key(idempotency_key: str | None) -> str | None:
     key = (idempotency_key or "").strip() or None
@@ -221,95 +242,14 @@ def _fingerprint(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _read_idem(path: Path) -> dict[str, Any] | None:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if isinstance(raw, dict) and raw.get("jobId"):
-        return raw
-    return None
-
-
-def _write_idem(path: Path, payload: dict[str, Any]) -> None:
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
-
-
-def _claim_idem(
-    key: str, fingerprint: str
-) -> tuple[Path | None, dict[str, Any] | None]:
-    """尝试认领幂等键。
-
-    返回 (claim_path, existing_job)：
-    - claim_path 非空表示本次新占键，调用方建完任务后写映射；
-    - existing_job 非空表示命中已有任务（直接返回；调用方标 replayed）。
-    """
-    path = _idem_path(key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            os.close(fd)
-            return path, None
-        except FileExistsError:
-            record = _read_idem(path)
-            if record is None:
-                # 另一请求刚抢到键还没写完映射，短暂等待；仍为空视为残留锁
-                for _ in range(10):
-                    time.sleep(0.02)
-                    record = _read_idem(path)
-                    if record is not None:
-                        break
-            if record is None:
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-                continue
-            if record.get("fingerprint") and record["fingerprint"] != fingerprint:
-                raise ValueError("幂等键已被不同的请求使用")
-            existing = load_job(str(record["jobId"]))
-            if existing is not None:
-                return None, existing
-            # 映射指向的任务已不存在（残留），清掉重试
-            try:
-                path.unlink()
-            except OSError:
-                pass
-    raise ValueError("幂等键正在处理中，请稍后重试")
-
-
 # ---------- 入队指标 ----------
 
-def _metrics_path() -> Path:
-    return jobs_dir() / "_enqueue.jsonl"
-
-
-def _record_enqueue(job_id: str, ms: float) -> None:
-    try:
-        path = _metrics_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps({"jobId": job_id, "ms": round(ms, 3), "at": _now()}, ensure_ascii=False)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-    except OSError:
-        pass
-
-
 def _enqueue_samples() -> list[float]:
-    try:
-        lines = _metrics_path().read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    out: list[float] = []
-    for line in lines:
-        try:
-            out.append(float(json.loads(line).get("ms") or 0.0))
-        except (ValueError, TypeError, AttributeError):
-            continue
-    return out
+    with db.session_scope() as session:
+        rows = session.scalars(
+            select(models.Job.enqueue_ms).where(models.Job.enqueue_ms.is_not(None))
+        ).all()
+    return [float(v) for v in rows if v is not None]
 
 
 def _p95(values: list[float]) -> float:
@@ -322,51 +262,46 @@ def _p95(values: list[float]) -> float:
 
 # ---------- 创建与执行 ----------
 
-def _save_new_job(
+def _persist_new_job(
     job: dict[str, Any],
     *,
     key: str | None,
     fingerprint: str,
-    claim: Path | None,
     started: float,
 ) -> dict[str, Any]:
-    """落盘新任务并写幂等映射；失败时释放抢占的幂等键。"""
+    """单事务落库新任务 + 占幂等键；并发冲突由 idempotency_key 唯一索引兜底。"""
     if key is not None:
         job["idempotencyKey"] = key
-    try:
-        _write(job)
-        if claim is not None and key is not None:
-            _write_idem(
-                claim,
-                {
-                    "key": key,
-                    "jobId": job["id"],
-                    "fingerprint": fingerprint,
-                    "createdAt": job["createdAt"],
-                },
-            )
-    except OSError:
-        if claim is not None:
-            try:
-                claim.unlink()
-            except OSError:
-                pass
-        raise
-    _record_enqueue(job["id"], (time.perf_counter() - started) * 1000)
-    return job
-
-
-def _claim_for_create(
-    key: str | None, fingerprint: str
-) -> tuple[Path | None, dict[str, Any] | None]:
-    if key is None:
-        return None, None
-    claim, existing = _claim_idem(key, fingerprint)
-    if existing is not None:
-        replayed = dict(existing)
-        replayed["replayed"] = True
-        return None, replayed
-    return claim, None
+    job["updatedAt"] = _now()
+    enqueue_ms = round((time.perf_counter() - started) * 1000, 3)
+    for attempt in range(3):
+        try:
+            with db.session_scope() as session:
+                if key is not None:
+                    existing = session.scalar(
+                        select(models.Job).where(models.Job.idempotency_key == key)
+                    )
+                    if existing is not None:
+                        if (
+                            existing.idempotency_fingerprint
+                            and existing.idempotency_fingerprint != fingerprint
+                        ):
+                            raise ValueError("幂等键已被不同的请求使用")
+                        replayed = _row_payload(existing)
+                        replayed["replayed"] = True
+                        return replayed
+                row = models.Job(id=job["id"], payload=job)
+                _apply_row(row, job)
+                row.idempotency_key = key
+                row.idempotency_fingerprint = fingerprint if key is not None else None
+                row.enqueue_ms = enqueue_ms
+                session.add(row)
+                session.flush()
+            return job
+        except IntegrityError:
+            if attempt == 2:
+                raise ValueError("幂等键正在处理中，请稍后重试") from None
+    raise ValueError("幂等键正在处理中，请稍后重试")
 
 
 def _new_item(topic: str) -> dict[str, Any]:
@@ -405,11 +340,11 @@ def create_job(
         if len(t) < 2 or len(t) > 400:
             raise ValueError("选题长度需在 2–400 字之间")
 
+    owner_norm = db.normalize_owner(owner)
     key = _validate_idem_key(idempotency_key)
-    fingerprint = _fingerprint(clean, platform, style, auto_revise, word_limit, owner=owner)
-    claim, replayed = _claim_for_create(key, fingerprint)
-    if replayed is not None:
-        return replayed
+    fingerprint = _fingerprint(
+        clean, platform, style, auto_revise, word_limit, owner=owner_norm or ""
+    )
 
     job: dict[str, Any] = {
         "id": new_job_id(),
@@ -423,9 +358,9 @@ def create_job(
         "createdAt": _now(),
         "items": [_new_item(t) for t in clean],
     }
-    if owner:
-        job["owner"] = owner
-    return _save_new_job(job, key=key, fingerprint=fingerprint, claim=claim, started=started)
+    if owner_norm:
+        job["owner"] = owner_norm
+    return _persist_new_job(job, key=key, fingerprint=fingerprint, started=started)
 
 
 def create_skill_job(
@@ -463,13 +398,12 @@ def create_skill_job(
     if len(title_label) > 400:
         title_label = title_label[:400]
 
+    owner_norm = db.normalize_owner(owner)
     key = _validate_idem_key(idempotency_key)
     fingerprint = _fingerprint(
-        [title_label], "", "", False, None, kind="skill", skill=name, params=clean_params, owner=owner
+        [title_label], "", "", False, None, kind="skill", skill=name,
+        params=clean_params, owner=owner_norm or "",
     )
-    claim, replayed = _claim_for_create(key, fingerprint)
-    if replayed is not None:
-        return replayed
 
     job: dict[str, Any] = {
         "id": new_job_id(),
@@ -486,15 +420,15 @@ def create_skill_job(
         "createdAt": _now(),
         "items": [_new_item(title_label)],
     }
-    if owner:
-        job["owner"] = owner
-    return _save_new_job(job, key=key, fingerprint=fingerprint, claim=claim, started=started)
+    if owner_norm:
+        job["owner"] = owner_norm
+    return _persist_new_job(job, key=key, fingerprint=fingerprint, started=started)
 
 
 def _add_to_drafts(email: str, topic: str, result: dict[str, Any]) -> str | None:
     """把一条批量成稿写入该用户草稿箱（最多 MAX_DRAFTS 篇，最新的在前）。
 
-    失败（邮箱为空 / 写盘异常）返回 None，不中断任务。
+    失败（邮箱为空 / 落库异常）返回 None，不中断任务。
     """
     if not email:
         return None

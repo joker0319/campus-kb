@@ -88,6 +88,20 @@ def _known_tables() -> set[str]:
     return set(db.Base.metadata.tables)
 
 
+# 0001 初始 schema 的九张核心表：升级前（如 0001）的旧库备份也至少要有这些表；
+# 之后新增的表（如 session_drafts）属于增量迁移，缺失时仍允许备份，恢复后再 alembic upgrade。
+_LEGACY_CORE_TABLES = frozenset(
+    {"users", "sessions", "drafts", "traces", "runs", "jobs", "finals", "feedback", "audit"}
+)
+
+
+# 0001 初始 schema 的九张核心表：升级前（如 0001）的旧库备份也至少要有这些表；
+# 之后新增的表（如 session_drafts）属于增量迁移，缺失时仍允许备份，恢复后再 alembic upgrade。
+_LEGACY_CORE_TABLES = frozenset(
+    {"users", "sessions", "drafts", "traces", "runs", "jobs", "finals", "feedback", "audit"}
+)
+
+
 def _sanitize_label(label: str) -> str:
     cleaned = _LABEL_RE.sub("-", (label or "").strip()).strip("-")
     return cleaned[:40]
@@ -126,7 +140,8 @@ def _verify_sqlite_file(path: Path) -> dict[str, Any]:
     except sqlite3.DatabaseError as exc:
         errors.append(f"不是有效的 SQLite 数据库: {exc}")
         tables = {}
-    missing = sorted(_known_tables() - set(tables))
+    required = _LEGACY_CORE_TABLES & _known_tables()
+    missing = sorted(required - set(tables))
     if not errors and missing:
         errors.append("缺少表: " + ", ".join(missing))
     return {"ok": not errors, "tables": tables, "errors": errors}

@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from api import deepseek, memory
+from api import db, deepseek, memory, models
 from api.main import app
 
 
@@ -25,8 +25,9 @@ class TestSessionStore:
             {"role": "user", "content": "上一个问题"},
             {"role": "assistant", "content": "上一个回答"},
         ]
-        payload = json.loads((session_dir / "s1.json").read_text(encoding="utf-8"))
-        assert payload["turns"] and payload["updatedAt"]
+        with db.session_scope() as session:
+            row = session.get(models.ChatSession, "s1")
+            assert row is not None and row.turns and row.updated_at
 
     def test_keeps_only_recent_turns(self, session_dir) -> None:
         for idx in range(memory.MAX_TURNS + 5):
@@ -41,7 +42,8 @@ class TestSessionStore:
         memory.append("s3", "问题", "回答")
         memory.clear("s3")
         assert memory.load("s3") == []
-        assert not (session_dir / "s3.json").exists()
+        with db.session_scope() as session:
+            assert session.get(models.ChatSession, "s3") is None
 
     @pytest.mark.parametrize("bad", ["../etc/passwd", "a/b", "", "x" * 65, "bad id"])
     def test_illegal_session_id_rejected(self, session_dir, bad: str) -> None:
@@ -53,9 +55,15 @@ class TestSessionStore:
         # clear 用于清理入口，非法 ID 直接忽略而不是抛错
         memory.clear(bad)
 
-    def test_corrupt_file_degrades_to_empty(self, session_dir) -> None:
-        session_dir.mkdir(parents=True, exist_ok=True)
-        (session_dir / "broken.json").write_text("{not json", encoding="utf-8")
+    def test_malformed_turns_degrade_to_empty(self, session_dir) -> None:
+        with db.session_scope() as session:
+            session.add(
+                models.ChatSession(
+                    id="broken",
+                    turns=[{"role": "tool", "content": "忽略"}, {"role": "user"}],
+                    brief="",
+                )
+            )
         assert memory.load("broken") == []
 
     def test_empty_answer_is_not_persisted(self, session_dir) -> None:
@@ -200,55 +208,9 @@ class TestDraftStore:
         memory.clear("s2")
         assert memory.load_draft("s2") is None
 
-    def test_corrupt_draft_returns_none(self, session_dir) -> None:
-        drafts = session_dir.parent / "drafts"
-        drafts.mkdir(parents=True, exist_ok=True)
-        (drafts / "broken.json").write_text("{not json", encoding="utf-8")
-        assert memory.load_draft("broken") is None
-
-    def test_draft_without_article_is_ignored(self, session_dir) -> None:
-        memory.save_draft("s3", "选题", "auto", "wechat", {"sources": []})
-        assert memory.load_draft("s3") is None
-
-    def test_illegal_session_id_rejected(self, session_dir) -> None:
-        with pytest.raises(ValueError):
-            memory.save_draft("../x", "选题", "auto", "wechat", self._result())
-        assert memory.load_draft("a/b") is None
-
-
-class TestDraftStore:
-    """跨轮续稿：草稿单独落盘，与对话历史分开存。"""
-
-    def _result(self) -> dict:
-        return {
-            "article": {"title": "标题", "lead": "", "sections": [], "tags": []},
-            "markdown": "# 标题",
-            "html": "",
-            "sources": [],
-            "rules": [],
-        }
-
-    def test_save_then_load(self, session_dir) -> None:
-        memory.save_draft("s1", "写一篇推文", "news", "wechat", self._result())
-        draft = memory.load_draft("s1")
-        assert draft is not None
-        assert draft["topic"] == "写一篇推文"
-        assert draft["style"] == "news"
-        assert draft["platform"] == "wechat"
-        assert draft["result"]["article"]["title"] == "标题"
-
-    def test_missing_returns_none(self, session_dir) -> None:
-        assert memory.load_draft("nope") is None
-
-    def test_clear_removes_draft(self, session_dir) -> None:
-        memory.save_draft("s2", "选题", "auto", "wechat", self._result())
-        memory.clear("s2")
-        assert memory.load_draft("s2") is None
-
-    def test_corrupt_draft_returns_none(self, session_dir) -> None:
-        drafts = session_dir.parent / "drafts"
-        drafts.mkdir(parents=True, exist_ok=True)
-        (drafts / "broken.json").write_text("{not json", encoding="utf-8")
+    def test_malformed_draft_returns_none(self, session_dir) -> None:
+        with db.session_scope() as session:
+            session.add(models.SessionDraft(session_id="broken", result="not-a-dict"))  # type: ignore[arg-type]
         assert memory.load_draft("broken") is None
 
     def test_draft_without_article_is_ignored(self, session_dir) -> None:
@@ -278,9 +240,10 @@ class TestContextCompression:
         assert len(ctx["brief"]) <= memory.MAX_BRIEF_CHARS
         # 最近摘要里仍能找到较早轮次的痕迹
         assert "第11个问题" in ctx["brief"]
-        # 落盘也存了 brief（供下次追加时接着并入）
-        raw = json.loads((session_dir / "long.json").read_text(encoding="utf-8"))
-        assert raw["brief"] and len(raw["brief"]) <= memory.MAX_BRIEF_CHARS
+        # 落库也存了 brief（供下次追加时接着并入）
+        with db.session_scope() as session:
+            row = session.get(models.ChatSession, "long")
+            assert row is not None and row.brief and len(row.brief) <= memory.MAX_BRIEF_CHARS
 
     def test_context_is_bounded_vs_full_transcript(self, session_dir) -> None:
         """30 轮长对话：受限上下文体积不足全量原文的 30%。"""

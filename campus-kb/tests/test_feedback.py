@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import json
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
-from api import feedback
+from api import db, feedback, models
 from api.main import app
 
 
@@ -39,25 +40,24 @@ class TestFeedbackStore:
         with pytest.raises(ValueError):
             feedback.record_feedback("up", title="A", session_id="../x")
 
-    def test_corrupt_line_skipped(self, data_dir) -> None:
-        data_dir.mkdir(parents=True, exist_ok=True)
-        (data_dir / "feedback.jsonl").write_text('{"rating":"up"}\nnot json\n{"bad":1}\n', encoding="utf-8")
+    def test_invalid_rows_skipped(self, data_dir) -> None:
+        """库里 rating 非法的脏行跳过，不影响其它反馈读取。"""
+        now = datetime.now(timezone.utc)
+        with db.session_scope() as session:
+            session.add(models.Feedback(id="fb-bad", rating="meh", created_at=now))
+            session.add(models.Feedback(id="fb-ok", rating="up", created_at=now))
         rows = feedback.load_feedback()
-        assert len(rows) == 1 and rows[0]["rating"] == "up"
+        assert len(rows) == 1 and rows[0]["id"] == "fb-ok" and rows[0]["rating"] == "up"
 
     def test_write_failure_does_not_raise(self, data_dir, monkeypatch) -> None:
-        """磁盘写失败不能打断用户操作（反馈只是统计）。"""
-        import builtins
-
-        orig_open = builtins.open
+        """落库失败不能打断用户操作（反馈只是统计）。"""
 
         def boom(*args, **kwargs):
-            raise OSError("disk full")
+            raise SQLAlchemyError("db down")
 
-        monkeypatch.setattr(builtins, "open", boom)
+        monkeypatch.setattr(db, "session_scope", boom)
         # 应静默返回记录而不是抛错
         entry = feedback.record_feedback("up", title="X")
-        monkeypatch.setattr(builtins, "open", orig_open)
         assert entry["rating"] == "up"
 
 
@@ -94,10 +94,10 @@ class TestFinalStore:
         assert feedback.get_final("../etc/passwd") is None
 
     def test_corrupt_final_skipped(self, data_dir) -> None:
-        root = data_dir / "finals"
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "bad.json").write_text("{oops", encoding="utf-8")
+        with db.session_scope() as session:
+            session.add(models.Final(id="bad", payload="oops"))  # type: ignore[arg-type]
         assert feedback.list_finals() == []
+        assert feedback.get_final("bad") is None
 
 
 class TestFeedbackHttp:

@@ -150,7 +150,11 @@ def test_collect_parses_each_store(tmp_path):
     assert len(tables["drafts"]) == 1
     assert tables["drafts"][0]["owner_key"] == "abc123"
     assert tables["drafts"][0]["id"] == "d-1"
-    assert skipped["drafts"] == 2  # 会话草稿 1 + 非法草稿 1
+    assert tables["drafts"][0]["position"] == 0
+    assert skipped["drafts"] == 1  # 非法草稿 1
+    assert len(tables["session_drafts"]) == 1
+    assert tables["session_drafts"][0]["session_id"] == "sess-scratch"
+    assert tables["session_drafts"][0]["style"] == "auto"
     assert len(tables["traces"]) == 1
     assert tables["traces"][0]["step_count"] == 2
     assert len(tables["runs"]) == 1
@@ -208,11 +212,12 @@ def test_write_rows_is_idempotent(tmp_path):
     first = migrate.write_rows(tables, url)
     second = migrate.write_rows(tables, url)
     assert first == second
-    assert first["sessions"] == 1 and first["drafts"] == 1
+    assert first["sessions"] == 1 and first["drafts"] == 1 and first["session_drafts"] == 1
 
     with db.session_scope(url) as session:
         assert session.scalar(select(func.count()).select_from(models.ChatSession)) == 1
         assert session.scalar(select(func.count()).select_from(models.Draft)) == 1
+        assert session.scalar(select(func.count()).select_from(models.SessionDraft)) == 1
         assert session.scalar(select(func.count()).select_from(models.Trace)) == 1
         assert session.scalar(select(func.count()).select_from(models.RunLog)) == 1
         assert session.scalar(select(func.count()).select_from(models.Job)) == 1
@@ -256,3 +261,63 @@ def test_cli_writes_database(tmp_path, capsys):
     with db.session_scope(url) as session:
         assert session.scalar(select(func.count()).select_from(models.Final)) == 1
     assert "feedback" in capsys.readouterr().out
+
+
+def test_collect_jobs_merges_idem_file_and_session_draft_owner(tmp_path):
+    root = tmp_path / "data"
+    _write_json(
+        root / "jobs" / "job-k.json",
+        {"id": "job-k", "idempotencyKey": "k-1", "createdAt": "2026-12-01T00:00:00+00:00"},
+    )
+    _write_json(
+        root / "jobs" / "idem" / "abc.json",
+        {"key": "k-1", "jobId": "job-k", "fingerprint": "fp-123"},
+    )
+    _write_json(
+        root / "drafts" / "s-draft.json",
+        {
+            "topic": "续稿",
+            "style": "news",
+            "platform": "xhs",
+            "result": {"article": {"title": "标题"}},
+            "owner": "Alice@Example.com",
+            "savedAt": "2026-12-02T00:00:00+00:00",
+        },
+    )
+    tables, _ = migrate.collect(root)
+    job = tables["jobs"][0]
+    assert job["idempotency_key"] == "k-1"
+    assert job["idempotency_fingerprint"] == "fp-123"
+    draft = tables["session_drafts"][0]
+    assert draft["owner"] == "alice@example.com"
+    assert draft["style"] == "news" and draft["platform"] == "xhs"
+
+
+def test_collect_jobs_merges_idem_file_and_session_draft_owner(tmp_path):
+    root = tmp_path / "data"
+    _write_json(
+        root / "jobs" / "job-k.json",
+        {"id": "job-k", "idempotencyKey": "k-1", "createdAt": "2026-12-01T00:00:00+00:00"},
+    )
+    _write_json(
+        root / "jobs" / "idem" / "abc.json",
+        {"key": "k-1", "jobId": "job-k", "fingerprint": "fp-123"},
+    )
+    _write_json(
+        root / "drafts" / "s-draft.json",
+        {
+            "topic": "续稿",
+            "style": "news",
+            "platform": "xhs",
+            "result": {"article": {"title": "标题"}},
+            "owner": "Alice@Example.com",
+            "savedAt": "2026-12-02T00:00:00+00:00",
+        },
+    )
+    tables, _ = migrate.collect(root)
+    job = tables["jobs"][0]
+    assert job["idempotency_key"] == "k-1"
+    assert job["idempotency_fingerprint"] == "fp-123"
+    draft = tables["session_drafts"][0]
+    assert draft["owner"] == "alice@example.com"
+    assert draft["style"] == "news" and draft["platform"] == "xhs"

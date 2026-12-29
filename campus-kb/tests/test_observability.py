@@ -336,10 +336,16 @@ class TestRunLog:
         assert record["events"][0]["type"] == "task.completed"
         assert record["summary"]["accepted"] is True
         assert record["accepted"] is True and record["eventCount"] == 1
-        # 文件确实是 JSONL：每行一个独立 JSON 对象
-        path = runlog.runs_dir() / "ma-1.jsonl"
-        lines = path.read_text(encoding="utf-8").splitlines()
-        assert [json.loads(line)["record"] for line in lines] == ["run", "event", "summary"]
+        # 落库分列保存：头部 meta、事件 events、汇总 summary
+        from api import db, models
+
+        with db.session_scope() as session:
+            row = session.get(models.RunLog, "ma-1")
+            assert row is not None and row.question == "你好" and row.model == "mock"
+            assert row.meta["runId"] == "ma-1"
+            assert row.events[0]["type"] == "task.completed"
+            assert row.summary is not None and row.summary["accepted"] is True
+            assert row.finished_at is not None
 
         assert runlog.load_run("ma-missing") is None
         with pytest.raises(ValueError):
@@ -347,18 +353,24 @@ class TestRunLog:
         with pytest.raises(ValueError):
             runlog.append_event("a/b", {"type": "x"})
 
-    def test_corrupt_lines_are_skipped(self) -> None:
-        path = runlog.runs_dir() / "ma-corrupt.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            'not json\n{"record":"other"}\n'
-            '{"record":"run","runId":"ma-corrupt","at":1}\n'
-            '{"record":"event","seq":1,"type":"run.started"}\n{broken\n',
-            encoding="utf-8",
-        )
+    def test_missing_meta_row_is_skipped(self) -> None:
+        from api import db, models
+
+        with db.session_scope() as session:
+            session.add(
+                models.RunLog(
+                    run_id="ma-corrupt",
+                    meta={"runId": "ma-corrupt", "at": 1, "question": ""},
+                    events=[{"seq": 1, "type": "run.started"}],
+                    event_count=1,
+                    started_at=1,
+                )
+            )
+            session.add(models.RunLog(run_id="ma-empty", meta={}, events=[{"seq": 1}], event_count=1))
         record = runlog.load_run("ma-corrupt")
         assert record is not None and record["eventCount"] == 1
         assert record["summary"] is None and record["accepted"] is False
+        assert runlog.load_run("ma-empty") is None
 
     def test_list_order_and_stats_aggregation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         tick = itertools.count(1000, 10)
@@ -513,9 +525,9 @@ class TestMultiAgentObservability:
         monkeypatch.setattr(multi_agent, "run_event_driven", boom)
         with pytest.raises(RuntimeError, match="调度器崩了"):
             _run("你好，你能做什么")
-        files = list(runlog.runs_dir().glob("*.jsonl"))
-        assert len(files) == 1
-        record = runlog.load_run(files[0].stem)
+        runs = runlog.list_runs(limit=5)
+        assert len(runs) == 1
+        record = runlog.load_run(runs[0]["runId"])
         assert record is not None
         assert record["summary"]["accepted"] is False
         assert record["summary"]["error"] == "调度器崩了"
