@@ -30,9 +30,10 @@ import os
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 
 from . import audit, db, models, tool_risk
 
@@ -295,7 +296,7 @@ def _decide(approval_id: str, admin: str, decision: str, reason: str = "") -> di
                 )
                 .values(status=decision, detail=detail)
             )
-            if updated.rowcount != 1:
+            if cast(CursorResult[Any], updated).rowcount != 1:
                 conflict = f"审批单 {aid} 已被其他管理员处理"
             else:
                 session.add(
@@ -459,7 +460,7 @@ def consume_approval(
             )
             .values(status="consumed", detail=consumed)
         )
-        if updated.rowcount != 1:
+        if cast(CursorResult[Any], updated).rowcount != 1:
             return _approval_error(
                 "approval_used",
                 f"审批单 {aid} 已被使用或状态已变化，请重新发起调用",

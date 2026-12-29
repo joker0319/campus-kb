@@ -478,20 +478,18 @@ async def chat(
         message = data["choices"][0]["message"]
         content = message.get("content") or ""
         raw_usage = data.get("usage") if isinstance(data, dict) else None
-        estimated = not (
-            isinstance(raw_usage, dict)
-            and any(
-                raw_usage.get(key) is not None
-                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
-            )
+        usage_data: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        estimated = not any(
+            usage_data.get(key) is not None
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
         )
         if estimated:
             usage = estimate_usage(messages, content)
         else:
-            prompt_tokens = int(raw_usage.get("prompt_tokens") or 0)
-            completion_tokens = int(raw_usage.get("completion_tokens") or 0)
+            prompt_tokens = int(usage_data.get("prompt_tokens") or 0)
+            completion_tokens = int(usage_data.get("completion_tokens") or 0)
             total_tokens = int(
-                raw_usage.get("total_tokens") or prompt_tokens + completion_tokens
+                usage_data.get("total_tokens") or prompt_tokens + completion_tokens
             )
             usage = {
                 "promptTokens": prompt_tokens,

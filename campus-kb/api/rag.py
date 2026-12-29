@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 CHUNK_VERSION = 2        # 分块算法版本；改动分块逻辑时 +1，旧索引自动失效
 CHUNK_CHARS = 360        # 目标块大小（字符）
@@ -290,7 +290,7 @@ class BM25Index:
         return sorted(scores.items(), key=lambda x: -x[1])
 
 
-_model: object | None = None
+_model: Any = None
 _model_failed = False
 
 

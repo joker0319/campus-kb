@@ -162,8 +162,10 @@ def test_resume_endpoint_hides_other_users_job(signed_in_client) -> None:
 def test_lifespan_recovers_unfinished_jobs_on_startup(monkeypatch: pytest.MonkeyPatch) -> None:
     job = _make_interrupted()
     calls: list[str] = []
+    seen_rules: list[object] = []
 
     async def fake_recover(rules, *, settings=None):  # noqa: ANN001
+        seen_rules.append(rules)
         calls.append(job["id"])
         jobs_store.resume_job(job["id"])
         return [{"id": job["id"], "status": "pending", "resumed": 1}]
@@ -176,6 +178,9 @@ def test_lifespan_recovers_unfinished_jobs_on_startup(monkeypatch: pytest.Monkey
                 break
             time.sleep(0.01)
     assert calls == [job["id"]]
+    # checker.load_rules() 返回 (rules, skipped)：启动恢复必须只传 rules 列表，不能把元组直接传进去
+    assert len(seen_rules) == 1 and isinstance(seen_rules[0], list)
+    assert seen_rules[0] and all(isinstance(r, dict) and r.get("id") for r in seen_rules[0])
     assert jobs_store.load_job(job["id"])["items"][0]["status"] == "pending"
 
 

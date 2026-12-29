@@ -1,0 +1,90 @@
+{
+  "version": "2026-12-29",
+  "note": "CI 用固定小语料检索评测：全部为人工构造的合成文档（无真实人名与内部信息），随仓库提交。命中判定：top-k 内任一结果的 file 相同且 text/excerpt 含 contains。与真实语料基线 rag_cases.json 分开维护，避免干净检出无语料时无法回归。",
+  "cases": [
+    {
+      "id": "mini-library-weekend",
+      "query": "图书馆周末开放到几点？",
+      "expect": [
+        {"file": "图书馆开放时间与借阅规则_20260901_WX", "contains": "9:00-21:00"}
+      ]
+    },
+    {
+      "id": "mini-library-studyroom",
+      "query": "研讨室一次最多可以预约多长时间？",
+      "expect": [
+        {"file": "图书馆研讨室预约说明_20260903_WX", "contains": "2 小时"}
+      ]
+    },
+    {
+      "id": "mini-freshman-materials",
+      "query": "新生报到需要携带哪些材料？",
+      "expect": [
+        {"file": "新生入学指南_20260825_WX", "contains": "录取通知书"}
+      ]
+    },
+    {
+      "id": "mini-card-replace",
+      "query": "校园卡丢失后怎么挂失补办？",
+      "expect": [
+        {"file": "校园卡办理与补办流程_20260905_WX", "contains": "挂失"}
+      ]
+    },
+    {
+      "id": "mini-canteen-breakfast",
+      "query": "食堂早餐几点开始供应？",
+      "expect": [
+        {"file": "食堂营业时间与窗口分布_20260902_WX", "contains": "6:30"}
+      ]
+    },
+    {
+      "id": "mini-course-drop-deadline",
+      "query": "选课退补选截止到第几周？",
+      "expect": [
+        {"file": "选课与学分认定办法_20260828_WX", "contains": "第二周"}
+      ]
+    },
+    {
+      "id": "mini-scholarship-defense",
+      "query": "国家奖学金评审需要现场答辩吗？",
+      "expect": [
+        {"file": "奖学金评审细则_20260910_WX", "contains": "答辩"}
+      ]
+    },
+    {
+      "id": "mini-sports-meeting-date",
+      "query": "校运会什么时候举行？",
+      "expect": [
+        {"file": "校运会报名通知_20261008_WX", "contains": "11 月 6 日"}
+      ]
+    },
+    {
+      "id": "mini-club-fair-location",
+      "query": "学生社团招新在哪里设摊？",
+      "expect": [
+        {"file": "学生社团招新安排_20260915_WX", "contains": "篮球场"}
+      ]
+    },
+    {
+      "id": "mini-shuttle-first-bus",
+      "query": "校区间班车最早几点发车？",
+      "expect": [
+        {"file": "校区间班车时刻表_20260901_WX", "contains": "7:00"}
+      ]
+    },
+    {
+      "id": "mini-lab-safety-training",
+      "query": "进入实验室之前需要完成什么培训？",
+      "expect": [
+        {"file": "实验室开放预约指南_20260920_WX", "contains": "安全培训"}
+      ]
+    },
+    {
+      "id": "mini-graduation-checkout",
+      "query": "毕业生离校手续包含哪些环节？",
+      "expect": [
+        {"file": "毕业生离校手续办理说明_20261015_WX", "contains": "退宿"}
+      ]
+    }
+  ]
+}

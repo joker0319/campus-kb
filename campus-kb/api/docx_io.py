@@ -8,6 +8,8 @@ from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 import checker
 
@@ -25,10 +27,10 @@ def extract_text(data: bytes) -> str:
 
     lines: list[str] = []
     for block in doc.iter_inner_content():
-        if hasattr(block, "text"):  # Paragraph
+        if isinstance(block, Paragraph):
             lines.append(block.text)
-        else:  # Table：逐行拼接单元格
-            for row in getattr(block, "rows", []):
+        elif isinstance(block, Table):  # Table：逐行拼接单元格
+            for row in block.rows:
                 cells = [cell.text.strip() for cell in row.cells]
                 lines.append(" ".join(c for c in cells if c))
 

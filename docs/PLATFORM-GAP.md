@@ -12,7 +12,7 @@
 1. **数据底座**：JSON/JSONL 文件存储，无关系库、无迁移、无事务与并发控制；
 2. **权限与归属**：只有邮箱验证码登录 + 草稿归属，traces/runs/jobs/finals/feedback 全局可读、无角色、session 不绑用户；
 3. **工具治理**：仅 MCP API Key + 限流，缺「按风险授权 + 调用审计 + 人工审批」；
-4. **评测闭环**：集数规模大于 mind-py，但缺 `risk_eval`、助手回答质量评测、一键 harness 汇总，CI 未真正自语料跑评测。
+4. **评测闭环**：`risk_eval`、助手回答质量评测、一键 harness 汇总（T1.5）以及 CI 固定语料检索 / pyright / 覆盖率门槛（T1.6）已补齐。
 
 另有两处**现成缺陷**（T0.7 已修）：`/api/style-profile` 路由重复注册、`jobs.resume_job()` 缺 HTTP 与启动自恢复。
 
@@ -30,10 +30,10 @@
 | 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 990 测试 + 前端 181 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环已补齐，覆盖超过 mind-py** |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 993 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
-| 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
+| 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
 
 **不要照搬 mind-py 的部分**：Basic Auth（SHA256 口令）、8 个测试文件 33 个用例、原生 HTML 前端、无迁移脚本——这些是我们已经领先的或成形度更低的选择。
 
@@ -112,9 +112,11 @@
   - `evals/answer_cases.json` + `evals/answer_eval.py`：12 条素材摘自真实推文的回答用例，确定性检查 `fabricated_citation`（引用不存在 / 参考来源文件行号不符）、`unsupported_claim`（硬事实不在引用素材或用词无重合）、`uncited_claim`（硬事实无引用）；输出引用有效率、有据率、硬事实引用率与问题检出 precision / recall；本地有语料时校验素材片段仍存在于原文件
   - `evals/runner.py`：`risk` / `answer` 加入默认套件与 `--only`，`overall` 汇总新增风险与回答指标并纳入 `--fail-under`；新增 `--markdown` 统一指标表（`markdown_summary`），一条命令输出统一报告
   - 验收：新增 `tests/test_risk_eval.py` 13 条、`tests/test_answer_eval.py` 23 条、`test_eval_runner.py` 补 2 条；后端全量 990 passed；基线写入 `README.md` §4（risk 52/52 100%；answer 12/12，引用有效率 93.3% / 有据率 73.3% / 硬事实引用率 83.3%）
-- [ ] **T1.6 CI 补强**
-  - CI 跑一小份固定语料的检索评测（防回归）；加 pyright 与覆盖率门槛（先设软门槛再收紧）
-  - 验收：PR 上 CI 显示评测与类型检查结果
+- [x] **T1.6 CI 补强** — 2026-12-29 完成
+  - `evals/mini_corpus/`（15 篇人工合成语料，随仓库提交，无真实人名/内部信息）+ `evals/rag_mini_cases.json`（12 条）；`tests/test_rag_mini_eval.py` 3 条与 CI 步骤跑 BM25 keyword 基线（hit@5 ≥ 95%、MRR ≥ 0.90；当前 hit@5 100%、MRR 0.9583）
+  - 开发依赖加入 `pyright`、`pytest-cov`；`[tool.pyright]` 从 `strict`（存量 3837 条 `Unknown` 传播告警）先切到 `standard` 软门槛并修完 19 条存量错误（`agent_runtime` 空上下文、`approvals` rowcount 类型、`blackboard` 重复函数、`deepseek` usage 判空、`docx_io` 段落/表格类型、`main` 启动恢复误传 `load_rules()` 元组、`auth` 返回 TypedDict、`rag` 模型注解、`style_profile` platforms 判空），CI 0 错误
+  - CI backend job：`pytest --cov --cov-fail-under=90`（当前 92.12%）、`uv run pyright`、固定小语料 `rag_eval --fail-under 0.95`、统一 runner；README §4.0 同步本地等价命令
+  - 验收：后端全量 993 passed（覆盖率 92.12%）、pyright 0 errors、小语料评测 12/12（MRR 0.9583）；PR/push 上 CI 显示覆盖率、类型检查与固定语料评测结果
 
 ### P2 — 运维与体验打磨
 

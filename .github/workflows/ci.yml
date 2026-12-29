@@ -33,20 +33,36 @@ jobs:
       - name: 安装依赖
         run: uv sync --frozen
 
-      - name: 运行测试
+      - name: 运行测试与覆盖率
         env:
           # 单测不调用真实模型：默认关掉本地 embedding，也不需要 DEEPSEEK_API_KEY。
           # 需要稠密路的用例自带假模型夹具，不依赖网络与密钥。
           CAMPUS_EMBEDDING: "off"
           DEEPSEEK_API_KEY: ""
-        run: uv run pytest -q
+        # 覆盖率软门槛：当前约 92%，先设 90% 防明显回退，补测后逐步收紧。
+        run: uv run pytest -q --cov --cov-report=term-missing --cov-fail-under=90
+
+      - name: 类型检查（pyright）
+        run: uv run pyright
+
+      - name: 固定小语料检索评测（防回归）
+        env:
+          CAMPUS_EMBEDDING: "off"
+          DEEPSEEK_API_KEY: ""
+        run: |
+          # 小语料随仓库提交，干净检出也能跑；锁住 BM25 召回与排序基线
+          uv run python -m evals.rag_eval --mode keyword \
+            --cases evals/rag_mini_cases.json \
+            --corpus-dir evals/mini_corpus \
+            --fail-under 0.95
 
       - name: 评测 runner（无密钥/无语料自动跳过）
         env:
           CAMPUS_EMBEDDING: "off"
           DEEPSEEK_API_KEY: ""
         run: |
-          # 干净检出没有真实语料、也没有密钥：runner 会把两个套件标为 skipped 并退出 0
+          # 干净检出没有真实语料、也没有密钥：compose / rag 会标为 skipped，
+          # intent / risk / answer 纯离线确定性套件照常跑并纳入 --fail-under
           uv run python -m evals.runner --json --fail-under 0.7 --no-report
 
   frontend:

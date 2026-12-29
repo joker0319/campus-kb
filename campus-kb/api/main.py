@@ -87,6 +87,7 @@ from .schemas import (  # noqa: E402
     Counts,
     DraftItem,
     DraftListResponse,
+    DeadLetterItem,
     DeadLetterListResponse,
     JobCreateRequest,
     JobCreateResponse,
@@ -138,7 +139,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # 启动自恢复：上次进程中断的任务（running/pending）在后台续跑，不阻塞服务启动
     recover_task = None
     if jobs_store.unfinished_jobs():
-        recover_task = asyncio.create_task(jobs_store.recover_unfinished_jobs(checker.load_rules()))
+        rules, _skipped = checker.load_rules()
+        recover_task = asyncio.create_task(jobs_store.recover_unfinished_jobs(rules))
     try:
         yield
     finally:
@@ -1293,7 +1295,7 @@ def get_job_stats(user: AuthUserDep) -> dict:
 @app.get("/api/jobs/dead", response_model=DeadLetterListResponse)
 def list_dead_letters(user: AuthUserDep, limit: int = Query(default=50, ge=1, le=200)) -> DeadLetterListResponse:
     """死信列表（按归属过滤）：重试耗尽仍失败的条目（含异常原因与尝试次数）。"""
-    items = jobs_store.list_dead_letters(limit=limit, owner=_owner_scope(user))
+    items = [DeadLetterItem.model_validate(item) for item in jobs_store.list_dead_letters(limit=limit, owner=_owner_scope(user))]
     return DeadLetterListResponse(total=len(items), items=items)
 
 

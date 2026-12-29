@@ -152,8 +152,3 @@ class RunBoard:
 def new_board_id() -> str:
     """黑板 runId：时间戳 + 随机后缀（与 trace.runId 同构）。"""
     return f"bb-{int(time.time() * 1000)}-{os.urandom(2).hex()}"
-
-
-def new_board_id() -> str:
-    """黑板 runId：时间戳 + 随机后缀（与 trace.runId 同构）。"""
-    return f"bb-{int(time.time() * 1000)}-{os.urandom(2).hex()}"

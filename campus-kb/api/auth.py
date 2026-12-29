@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import base64
 import hashlib
@@ -147,7 +147,15 @@ def _decode_token(token: str) -> str | None:
     return data["sub"] if data else None
 
 
-def request_code(email: str) -> dict[str, object]:
+class CodeRequestResult(TypedDict, total=False):
+    """request_code 返回值：sent/cooldown 必有，dev_code 仅开发环境回显。"""
+
+    sent: bool
+    cooldown: int
+    dev_code: str
+
+
+def request_code(email: str) -> CodeRequestResult:
     """生成验证码并经邮件通道发送；受重发冷却限制。返回 {sent, cooldown, dev_code?}。
 
     发送失败抛 mail.MailError，并回滚刚生成的验证码（不占用重发冷却）。
@@ -166,7 +174,7 @@ def request_code(email: str) -> dict[str, object]:
         with _lock:
             _codes.pop(addr, None)
         raise
-    result: dict[str, object] = {"sent": True, "cooldown": RESEND_COOLDOWN}
+    result: CodeRequestResult = {"sent": True, "cooldown": RESEND_COOLDOWN}
     if _dev_mode():
         result["dev_code"] = code
     return result

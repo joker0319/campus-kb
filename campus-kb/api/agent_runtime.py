@@ -614,6 +614,10 @@ async def run_event_driven(
         raise ValueError("max_rounds 至少为 1")
     if max_attempts < 1:
         raise ValueError("max_attempts 至少为 1")
+    # 轻量调用（单测 / 独立运行时）可不传上下文；统一给一个空上下文，
+    # 避免 Agent 侧收到 None 后到处判空。
+    if context is None:
+        context = RunContext(question=board.question, rules=[])
 
     board.emit(
         "run.started",

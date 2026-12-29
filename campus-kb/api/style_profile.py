@@ -55,7 +55,8 @@ def load(platform: str | None = None) -> dict[str, Any]:
     data = _read_file()
     if platform is None:
         return data
-    platforms = data.get("platforms") if isinstance(data.get("platforms"), dict) else {}
+    raw_platforms = data.get("platforms")
+    platforms: dict[str, Any] = raw_platforms if isinstance(raw_platforms, dict) else {}
     profile = platforms.get(platform)
     return profile if isinstance(profile, dict) else {}
 
@@ -147,7 +148,8 @@ def prompt_block(platform: str) -> str:
 def approve(platform: str) -> dict[str, Any]:
     """人工确认待审的 persona：status=pending → active，写回文件。"""
     data = _read_file()
-    platforms = data.get("platforms") if isinstance(data.get("platforms"), dict) else {}
+    raw_platforms = data.get("platforms")
+    platforms: dict[str, Any] = raw_platforms if isinstance(raw_platforms, dict) else {}
     profile = platforms.get(platform)
     if not isinstance(profile, dict):
         raise ValueError(f"没有该平台的档案：{platform}")
@@ -173,7 +175,8 @@ def approve(platform: str) -> dict[str, Any]:
 def reject(platform: str, *, clear: bool = True) -> dict[str, Any]:
     """驳回待审 persona：可选清空 persona，回到无文风状态。"""
     data = _read_file()
-    platforms = data.get("platforms") if isinstance(data.get("platforms"), dict) else {}
+    raw_platforms = data.get("platforms")
+    platforms: dict[str, Any] = raw_platforms if isinstance(raw_platforms, dict) else {}
     profile = platforms.get(platform)
     if not isinstance(profile, dict):
         raise ValueError(f"没有该平台的档案：{platform}")
