@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import checker  # noqa: E402  # sys.path 调整必须在前
 from . import agent  # noqa: E402
+from . import approvals  # noqa: E402
 from . import archive  # noqa: E402
 from . import audit  # noqa: E402
 from . import auth  # noqa: E402
@@ -67,6 +68,9 @@ from .schemas import (  # noqa: E402
     AgentResponse,
     AgentsResponse,
     MultiAgentResponse,
+    ApprovalDecisionRequest,
+    ApprovalListResponse,
+    ApprovalOut,
     ArchiveArticleResponse,
     ArchiveResponse,
     AuditEventOut,
@@ -334,6 +338,50 @@ def admin_set_user_role(email: str, req: UserRoleRequest, _admin: AdminDep) -> U
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return UserOut(**row)
+
+
+# ---------- destructive 工具调用审批（仅 admin，T1.3）----------
+
+
+@app.get("/api/admin/approvals", response_model=ApprovalListResponse)
+def admin_list_approvals(
+    _admin: AdminDep,
+    status: str | None = Query(
+        default=None, pattern="^(pending|approved|rejected|consumed|expired)$"
+    ),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> ApprovalListResponse:
+    """列出 destructive 级 MCP 工具调用的审批单（最近优先，可按状态过滤）。"""
+    rows = approvals.list_approvals(status=status, limit=limit)
+    return ApprovalListResponse(total=len(rows), items=[ApprovalOut(**row) for row in rows])
+
+
+@app.post("/api/admin/approvals/{approval_id}/approve", response_model=ApprovalOut)
+def admin_approve_tool_call(
+    approval_id: str, _admin: AdminDep, req: ApprovalDecisionRequest | None = None
+) -> ApprovalOut:
+    """审批通过：pending → approved；原调用主体以相同参数重调时执行一次。"""
+    try:
+        row = approvals.approve(approval_id, _admin.email, reason=req.reason if req else "")
+    except approvals.ApprovalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except approvals.ApprovalConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ApprovalOut(**row)
+
+
+@app.post("/api/admin/approvals/{approval_id}/reject", response_model=ApprovalOut)
+def admin_reject_tool_call(
+    approval_id: str, _admin: AdminDep, req: ApprovalDecisionRequest | None = None
+) -> ApprovalOut:
+    """驳回：pending → rejected；被驳回的审批单不能再用于执行。"""
+    try:
+        row = approvals.reject(approval_id, _admin.email, reason=req.reason if req else "")
+    except approvals.ApprovalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except approvals.ApprovalConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ApprovalOut(**row)
 
 
 # ---------- 工具调用审计（仅 admin，T1.2）----------

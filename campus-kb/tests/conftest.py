@@ -50,6 +50,7 @@ def signed_in_client(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
             "test_auth.py",
             "test_roles.py",
             "test_ownership.py",
+            "test_approvals.py",
             "test_audit.py",
         )
     ):

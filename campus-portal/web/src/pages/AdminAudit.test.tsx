@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AdminAudit from './AdminAudit';
-import type { AuditEventItem } from '../lib/api';
+import type { ApprovalItem, AuditEventItem } from '../lib/api';
 
 function urlOf(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;
@@ -44,6 +44,24 @@ const EVENT_TWO: AuditEventItem = {
   risk: 'read',
   status: 'ok',
   detail: { role: 'admin', durationMs: 3, argsSummary: { keyword: '校名' } },
+};
+
+const PENDING: ApprovalItem = {
+  id: 'ap-1',
+  at: '2026-12-29T10:02:00Z',
+  principal: 'stdio',
+  role: 'admin',
+  tool: 'wipe_drafts',
+  risk: 'destructive',
+  status: 'pending',
+  argsDigest: 'd'.repeat(64),
+  argsSummary: { scope: 'all' },
+  requestedAt: '2026-12-29T10:02:00Z',
+  expiresAt: '2026-12-29T10:32:00Z',
+  decidedBy: null,
+  decidedAt: null,
+  reason: '',
+  consumedAt: null,
 };
 
 describe('审计管理页', () => {
@@ -119,5 +137,67 @@ describe('审计管理页', () => {
     expect(screen.getByText(/当前登录账号无权查看/)).toBeTruthy();
     expect(screen.queryByText('draft_article')).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('人工审批 tab：展示待审批单并可通过 / 驳回', async () => {
+    let approvals: ApprovalItem[] = [PENDING];
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = urlOf(input);
+      if (url.startsWith('/api/admin/audit')) return jsonResponse({ total: 0, items: [] });
+      if (url.startsWith('/api/admin/approvals') && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ total: approvals.length, items: approvals });
+      }
+      if (url.includes('/api/admin/approvals/ap-1/approve') && init?.method === 'POST') {
+        approvals = [{ ...PENDING, status: 'approved', decidedBy: 'admin@campus.local', reason: '确认清理' }];
+        return jsonResponse(approvals[0]);
+      }
+      if (url.includes('/api/admin/approvals/ap-2/reject') && init?.method === 'POST') {
+        approvals = [
+          {
+            ...PENDING,
+            id: 'ap-2',
+            status: 'rejected',
+            decidedBy: 'admin@campus.local',
+            reason: '范围太大',
+          },
+        ];
+        return jsonResponse(approvals[0]);
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<AdminAudit />);
+    await waitFor(() => expect(screen.getByText('暂无审计记录')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('tab', { name: /人工审批/ }));
+    const card = () => within(screen.getByRole('list'));
+    await waitFor(() => expect(card().getByText('wipe_drafts')).toBeTruthy());
+    expect(card().getByText('待审批')).toBeTruthy();
+    expect(card().getByText(/"scope":"all"/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('审批意见 ap-1'), { target: { value: '确认清理' } });
+    fireEvent.click(screen.getByRole('button', { name: '通过' }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => urlOf(c[0]).includes('/approve'))).toBe(true),
+    );
+    const postCall = fetchMock.mock.calls.find((c) => urlOf(c[0]).includes('/approve'))!;
+    expect(postCall[1]?.method).toBe('POST');
+    const sentBody = postCall[1]?.body;
+    expect(typeof sentBody === 'string' ? sentBody : '').toContain('确认清理');
+    await waitFor(() => expect(card().getByText('已通过')).toBeTruthy());
+    expect(card().getByText(/处理人 admin@campus.local/)).toBeTruthy();
+    expect(card().getByText(/意见：确认清理/)).toBeTruthy();
+
+    // 驳回路径：换一张待审批单
+    approvals = [{ ...PENDING, id: 'ap-2' }];
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(screen.getByLabelText('审批意见 ap-2')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('审批意见 ap-2'), { target: { value: '范围太大' } });
+    fireEvent.click(screen.getByRole('button', { name: '驳回' }));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => urlOf(c[0]).includes('/reject'))).toBe(true),
+    );
+    await waitFor(() => expect(card().getByText('已驳回')).toBeTruthy());
+    expect(card().getByText(/意见：范围太大/)).toBeTruthy();
   });
 });

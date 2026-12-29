@@ -1544,3 +1544,64 @@ export async function getAuditEvents(
   if (!r.ok) await adminFail(r, '获取审计记录失败');
   return (await r.json()) as AuditListResult;
 }
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
+
+export interface ApprovalItem {
+  readonly id: string;
+  readonly at: string;
+  readonly principal: string;
+  readonly role: string;
+  readonly tool: string;
+  readonly risk: string;
+  readonly status: ApprovalStatus;
+  readonly argsDigest: string;
+  readonly argsSummary: Record<string, unknown>;
+  readonly requestedAt: string;
+  readonly expiresAt: string;
+  readonly decidedBy: string | null;
+  readonly decidedAt: string | null;
+  readonly reason: string;
+  readonly consumedAt: string | null;
+}
+
+export interface ApprovalListResult {
+  readonly total: number;
+  readonly items: readonly ApprovalItem[];
+}
+
+/** 待审/历史审批单列表（GET /api/admin/approvals，仅 admin）。 */
+export async function getApprovals(
+  status: ApprovalStatus | '' = '',
+  limit = 50,
+  signal?: AbortSignal,
+): Promise<ApprovalListResult> {
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  params.set('limit', String(limit));
+  const r = await authFetch(`/api/admin/approvals?${params.toString()}`, { signal });
+  if (!r.ok) await adminFail(r, '获取审批列表失败');
+  return (await r.json()) as ApprovalListResult;
+}
+
+async function decideApproval(
+  id: string,
+  decision: 'approve' | 'reject',
+  reason: string,
+): Promise<ApprovalItem> {
+  const r = await authFetch(`/api/admin/approvals/${encodeURIComponent(id)}/${decision}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason }),
+  });
+  if (!r.ok) await adminFail(r, decision === 'approve' ? '审批通过失败' : '驳回失败');
+  return (await r.json()) as ApprovalItem;
+}
+
+export function approveApproval(id: string, reason = ''): Promise<ApprovalItem> {
+  return decideApproval(id, 'approve', reason);
+}
+
+export function rejectApproval(id: string, reason = ''): Promise<ApprovalItem> {
+  return decideApproval(id, 'reject', reason);
+}

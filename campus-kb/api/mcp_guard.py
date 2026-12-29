@@ -20,6 +20,13 @@
   （CallToolResult，isError=true，`{"ok": false, "error": {"code": "forbidden" | "confirmation_required", ...}}`）；
 - `tools/list` 按角色过滤：只返回该角色有权调用的工具（读/写/破坏级工具均带 `_meta.risk`）。
 
+人工审批（T1.3，状态机见 api/approvals.py）：
+- `destructive` 级工具通过角色与 confirm 校验后，还要过审批闸门：
+  未带审批单时返回 `approval_required`（error 里带 approval_id / status / expires_at）；
+- 管理员在 Web 端审批（`/api/admin/approvals`，仅 admin）；通过后原主体以同一工具、
+  同一参数重新调用才会执行一次，必须显式带 `approval_id` 或直接重放同一调用；
+- 拒绝 / 过期 / 已使用 / 参数或主体不匹配都返回对应 error code，不进入下游工具。
+
 审计（T1.2，见 api/audit.py）：
 - 每次 `tools/call`（成功、工具报错、被限流/权限/确认拦截）都往 `audit` 表写一条
   `tool.call` 记录，含调用主体、角色、工具、风险级、脱敏参数摘要、结果状态与耗时；
@@ -39,7 +46,7 @@ from typing import Any, Mapping
 
 from mcp.shared.exceptions import MCPError
 
-from . import audit, tool_risk
+from . import approvals, audit, tool_risk
 
 UNAUTHORIZED = -32001
 RATE_LIMITED = -32029
@@ -230,6 +237,20 @@ async def guard_middleware(ctx: Any, call_next: Any) -> Any:
                     transport=transport,
                 )
                 return tool_risk.denial_result(denied)
+            if risk == tool_risk.DESTRUCTIVE:
+                blocked = approvals.gate(tool, principal, role, arguments)
+                if blocked is not None:
+                    audit.record_denied(
+                        principal=principal,
+                        role=role,
+                        tool=tool,
+                        risk=risk,
+                        arguments=arguments,
+                        payload=blocked,
+                        duration_ms=_ms(),
+                        transport=transport,
+                    )
+                    return tool_risk.denial_result(blocked)
         try:
             result = await call_next(ctx)
         except Exception as exc:

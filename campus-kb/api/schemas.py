@@ -464,6 +464,36 @@ class UserRoleRequest(BaseModel):
     role: str = Field(description="目标角色：admin / editor / viewer")
 
 
+# ---------- destructive 工具调用审批（T1.3，审批单存 audit 表）----------
+
+
+class ApprovalOut(BaseModel):
+    id: str
+    at: str = ""
+    principal: str = ""
+    role: str = ""
+    tool: str = ""
+    risk: str = "destructive"
+    status: str
+    argsDigest: str = ""
+    argsSummary: dict = Field(default_factory=dict)
+    requestedAt: str = ""
+    expiresAt: str = ""
+    decidedBy: str | None = None
+    decidedAt: str | None = None
+    reason: str = ""
+    consumedAt: str | None = None
+
+
+class ApprovalListResponse(BaseModel):
+    total: int
+    items: list[ApprovalOut]
+
+
+class ApprovalDecisionRequest(BaseModel):
+    reason: str = Field(default="", max_length=500, description="审批意见 / 驳回原因（可选）")
+
+
 # ---------- 审计管理（T1.2，数据来自 audit 表）----------
 
 

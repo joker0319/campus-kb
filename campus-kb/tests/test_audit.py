@@ -169,7 +169,7 @@ def test_denied_call_is_audited_with_redacted_args(monkeypatch: pytest.MonkeyPat
         assert secret not in dumped
 
 
-def test_confirmation_required_and_confirm_success_are_audited(
+def test_confirmation_required_and_approval_required_are_audited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CAMPUS_MCP_API_KEYS", "writer:key-w")
@@ -191,12 +191,32 @@ def test_confirmation_required_and_confirm_success_are_audited(
     )
     assert calls2 and result2 == "executed"
 
+    # stdio admin 调 destructive 工具（未登记 → 兜底 destructive）：带 confirm 也要审批
+    result3, calls3 = _run_middleware(
+        _stdio_ctx("wipe_drafts", {"scope": "all", "confirm": True})
+    )
+    assert calls3 == []
+    body3 = _payload(result3)
+    assert body3["error"]["code"] == "approval_required"
+    approval_id = body3["error"]["approval_id"]
+    assert approval_id.startswith("ap-")
+
     rows = _rows()
-    assert len(rows) == 2
-    first, second = rows
+    assert len(rows) == 3
+    first, second, third = rows
     assert (first.status, first.detail["code"], first.risk) == ("denied", "confirmation_required", "write")
     assert (second.status, second.risk) == ("ok", "write")
     assert "confirm" not in second.detail["argsSummary"]  # 确认标记不进参数摘要
+    assert (third.status, third.detail["code"], third.risk) == (
+        "denied",
+        "approval_required",
+        "destructive",
+    )
+    assert third.actor == "stdio" and third.detail["role"] == "admin"
+    assert third.detail["transport"] == "stdio"
+    assert third.detail["approvalId"] == approval_id
+    # 审批单本身也写进 audit 表（tool.approval），与调用审计按 action 区分
+    assert len(_rows("tool.approval")) == 1
 
 
 def test_tool_error_result_and_exception_are_audited_as_error() -> None:
@@ -287,9 +307,10 @@ def test_admin_audit_api_permissions_filters_and_paging(
 ) -> None:
     monkeypatch.setenv("CAMPUS_MCP_API_KEYS", "boss:key-a,writer:key-w,viewer:key-v")
     monkeypatch.setenv("CAMPUS_MCP_KEY_ROLES", "boss:admin,writer:editor,viewer:viewer")
-    # 造数据：一条 ok、一条 denied(forbidden)
+    # 造数据：一条 ok、一条 denied(forbidden)、一条 destructive 审批待审
     _run_middleware(_http_ctx("draft_article", {"topic": "a", "confirm": True}, headers={"X-API-Key": "key-w"}))
     _run_middleware(_http_ctx("draft_article", {"topic": "b"}, headers={"X-API-Key": "key-v"}))
+    _run_middleware(_stdio_ctx("wipe_drafts", {"scope": "all", "confirm": True}))
 
     # 未登录 401
     assert client.get("/api/admin/audit").status_code == 401
@@ -307,12 +328,12 @@ def test_admin_audit_api_permissions_filters_and_paging(
     all_resp = client.get("/api/admin/audit", params={"action": "tool.call"}, headers=headers)
     assert all_resp.status_code == 200
     data = all_resp.json()
-    assert data["total"] == 2 and len(data["items"]) == 2
+    assert data["total"] == 3 and len(data["items"]) == 3
     assert data["items"][0]["action"] == "tool.call"
     assert data["items"][0]["at"] and data["items"][0]["id"].startswith("ev-")
 
     denied = client.get("/api/admin/audit", params={"status": "denied"}, headers=headers).json()
-    assert denied["total"] == 1
+    assert denied["total"] == 2
     assert {item["status"] for item in denied["items"]} == {"denied"}
 
     by_actor = client.get("/api/admin/audit", params={"actor": "writer"}, headers=headers).json()
@@ -320,10 +341,12 @@ def test_admin_audit_api_permissions_filters_and_paging(
     assert by_actor["items"][0]["status"] == "ok"
     assert "code" not in by_actor["items"][0]["detail"]
 
+    # 不传 action 时也会看到审批请求行（同一 target_id 为工具名）；限定 action=tool.call 后只剩调用
+    assert client.get("/api/admin/audit", params={"tool": "wipe"}, headers=headers).json()["total"] == 2
     by_tool = client.get(
-        "/api/admin/audit", params={"action": "tool.call", "tool": "draft_article"}, headers=headers
+        "/api/admin/audit", params={"action": "tool.call", "tool": "wipe"}, headers=headers
     ).json()
-    assert by_tool["total"] == 2
+    assert by_tool["total"] == 1 and by_tool["items"][0]["risk"] == "destructive"
 
     by_risk = client.get("/api/admin/audit", params={"risk": "write"}, headers=headers).json()
     assert by_risk["total"] == 2
@@ -334,7 +357,7 @@ def test_admin_audit_api_permissions_filters_and_paging(
         params={"action": "tool.call", "limit": 1, "offset": 1},
         headers=headers,
     ).json()
-    assert page["total"] == 2 and len(page["items"]) == 1
+    assert page["total"] == 3 and len(page["items"]) == 1
 
     # 非法枚举 422
     assert client.get("/api/admin/audit", params={"status": "bogus"}, headers=headers).status_code == 422

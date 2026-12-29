@@ -44,7 +44,7 @@ CAMPUS_MCP_API_KEYS="claude:sk-key-a,cursor:sk-key-b" \
 |---|---|---|
 | `read` | 只读查询/校验，无副作用 | `search_rules`、`search_archive`、`compare_rule_versions`、`archive_timeline`、`topic_ideas`、`review_draft`、`recommend_figures`、`list_skills`、`get_job` |
 | `write` | 生成草稿、写文件、提交/重试任务 | `draft_article`、`submit_article_job`、`submit_skill_job`、`retry_job`、`content_plan`、`news_release`、`principal_speech`（技能默认 write，可在 `SKILL.md` frontmatter 用 `risk:` 声明；未登记工具按 `destructive` 兜底） |
-| `destructive` | 删除/覆盖等不可逆操作 | 无（预留：后续知识库删除等操作按此级别登记） |
+| `destructive` | 删除/覆盖等不可逆操作（需管理员人工审批，见下节） | 无（预留：后续知识库删除等操作按此级别登记） |
 
 角色可调集合（与 Web 端同一套角色名，MCP 主体到角色的映射见下）：
 
@@ -74,6 +74,54 @@ CAMPUS_MCP_API_KEYS="claude:sk-key-a,cursor:sk-key-b" \
 
 缺少确认标记时 `code` 为 `confirmation_required`，并带 `confirm_required: true`。`tools/list` 也按调用主体角色过滤，只返回该角色有权调用的工具。
 
+## 人工审批（`api/approvals.py`，T1.3）
+
+`destructive` 级工具（含未登记工具按 fail-closed 兜底）通过角色授权与 `confirm=true` 确认后，还要经过人工审批闸门；审批记录写入关系库 `audit` 表：
+
+| `audit.action` | 含义 |
+|---|---|
+| `tool.approval` | 审批单本体（`id = ap-*`，`status` 为状态，`actor` 为调用主体，`target_id` 为工具名，`detail` 保存参数摘要/摘要值/有效期/审批人/时间） |
+| `tool.approval.decision` | 管理员审批动作（`actor` 为管理员邮箱，`target_id` 为审批单 id，`status = approved / rejected`） |
+| `tool.approval.consumed` | 审批通过后的执行消费（`actor` 为调用主体，`status = consumed`） |
+
+状态机：
+
+```
+pending ──approve──▶ approved ──consume──▶ consumed
+   │
+   ├────reject─────▶ rejected
+   └────过期────────▶ expired
+```
+
+- **发起**：调用 destructive 工具并带 `confirm=true`、未带审批单 → 不执行工具，返回 `approval_required`，`error` 里带 `approval_id`、`status: "pending"`、`expires_at`；同主体同工具同参数重复调用复用同一张 pending 审批单。
+- **审批**（仅 `admin` 登录用户，Web 端同源接口）：
+  - `GET /api/admin/approvals?status=pending&limit=50` 列表（可按状态过滤，最近优先）
+  - `POST /api/admin/approvals/{approval_id}/approve`（可选 JSON `{"reason": "..."}`）→ `approved`
+  - `POST /api/admin/approvals/{approval_id}/reject` → `rejected`
+  - 重复审批/驳回、审批已过期返回 409；审批单不存在 404；非管理员 403、未登录 401。
+- **执行**：审批通过后，原调用主体以**同一工具、同一参数**重新调用（可带 `{"confirm": true}` 直接重放，或显式加 `"approval_id": "ap-..."`）才执行**一次**，审批单随即变为 `consumed`；之后再次调用会重新生成 pending 审批单。参数/工具/主体任一不一致返回 `approval_mismatch`，不会执行。
+- **绑定与有效期**：审批绑定 `principal + tool + argsDigest`（`confirm` / `approval_id` 不参与摘要）；默认 30 分钟过期，可用 `CAMPUS_MCP_APPROVAL_TTL`（秒）调整；过期/已用/被驳回分别返回 `approval_expired` / `approval_used` / `approval_rejected`，均不进入工具函数。
+- **参数脱敏**：`detail.argsSummary` 对 `secret` / `token` / `password` / `api_key` 等敏感键打码 `***`，长字符串截断到 200 字符，不落密钥原文（脱敏工具由 `api/audit.py` 提供）。
+- **工具签名**：destructive 级 skill 自动暴露 `approval_id: str = ""` 参数（与 `confirm` 一样在分发前弹出）；新增 destructive 级基础工具时需在签名里同时声明 `confirm: bool = False` 与 `approval_id: str = ""`。
+
+待审批时的结构化返回示例：
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "approval_required",
+    "message": "destructive 级工具 delete_archive 需要人工审批（审批单 ap-1a2b3c4d5e6f7a8b9c0d，等待管理员审批）",
+    "tool": "delete_archive",
+    "risk": "destructive",
+    "role": "admin",
+    "approval_id": "ap-1a2b3c4d5e6f7a8b9c0d",
+    "status": "pending",
+    "expires_at": "2026-12-29T13:30:00+00:00"
+  }
+}
+```
+
 ## 调用审计（`api/audit.py`，T1.2）
 
 每次 `tools/call` 无论成功、工具报错、异常还是被限流 / 权限 / 确认拦截，都会往 `audit` 表写一条 `action = tool.call` 的记录：
@@ -92,7 +140,7 @@ GET /api/admin/audit?action=tool.call&status=denied&risk=write&actor=claude&tool
 
 返回 `{ "total": 12, "items": [{ "id": "ev-...", "at": "...", "actor": "claude", "action": "tool.call", "targetType": "tool", "targetId": "draft_article", "risk": "write", "status": "denied", "detail": { "role": "viewer", "argsDigest": "...", "argsSummary": { ... }, "durationMs": 2, "code": "forbidden", "message": "..." } }] }`。
 
-Web 端入口：管理员登录后侧栏出现「审计管理」（`#/audit`），展示「调用审计」列表（过滤 / 分页 / 脱敏摘要 / 耗时）；非管理员访问接口返回 403，页面显示「需要管理员权限」。
+Web 端入口：管理员登录后侧栏出现「审计管理」（`#/audit`），包含「调用审计」列表（过滤 / 分页 / 脱敏摘要 / 耗时）与「人工审批」tab（待审批单的通过 / 驳回，即 T1.3 的 Web 审批入口）；非管理员访问接口返回 403，页面显示「需要管理员权限」。
 
 ## 客户端配置
 
@@ -191,11 +239,11 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_tool_risk.py tests/test_audit.py tests/test_jobs.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_tool_risk.py tests/test_approvals.py tests/test_audit.py tests/test_jobs.py
 ```
 
 覆盖：工具清单（16 个：13 个内置工具含 4 个异步任务 + 3 个动态 skill）、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）；
 鉴权与限流（多 key 解析、Header/Bearer、未配置拒绝、滑动窗口超限、主体隔离、发现请求不占额度）；
 异步任务（skill 入队校验/参数清洗/幂等重放/后台执行/轮询取结果/死信重排/中断恢复、成稿任务失败进死信再重试成功）；
 风险分级与授权（清单元数据、未知工具兜底、角色矩阵、主体映射、confirm 校验、tools/list 过滤）；
-调用审计（成功/报错/拒绝全路径落库、脱敏不落密钥、管理接口权限与过滤分页）。
+人工审批（destructive 审批状态机与一次性消费、管理接口）、调用审计（成功/报错/拒绝全路径落库、脱敏不落密钥、管理接口权限与过滤分页）。

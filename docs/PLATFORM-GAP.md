@@ -94,11 +94,16 @@
 - [x] **T1.2 工具调用审计落库与审计管理页** — 2026-12-29 完成
   - 新增 `api/audit.py`：每次 `tools/call`（成功 `ok`、工具返回错误或抛异常 `error`、被限流/权限/确认拦截 `denied`）写入 `audit` 表 `action = tool.call`，含调用主体（actor + detail.role）、工具名、风险级、结果状态、`durationMs`、`error.code` / `message`、`argsDigest` 与脱敏 `argsSummary`（敏感键打码、字符串截断，confirm / approval_id 不进摘要）；审计写库失败只记日志，不阻断工具调用
   - `api/mcp_guard.py` 全路径接入审计（限流抛错、授权拒绝、下游异常/错误结果、正常返回）；`api/main.py` + `schemas.py`：`GET /api/admin/audit`（仅 admin；action / status / actor / tool / risk 过滤 + limit / offset 分页）
-  - 前端：新增 `#/audit` 审计管理页（`campus-portal/web/src/pages/AdminAudit.tsx`），展示调用审计列表（过滤、分页、脱敏参数摘要、耗时、错误码）；侧栏仅 admin 显示「审计管理」，登录响应保留 role，旧会话经 `/api/auth/me` 补齐
-  - 验收：新增 `tests/test_audit.py` 7 条（拒绝/确认拦截/工具错误/异常/限流全路径落库、参数脱敏不落密钥、审计失败不阻断、管理接口 401/403/过滤/分页/422）；前端 `AdminAudit.test.tsx` 3 条（列表与脱敏摘要、筛选翻页、403 无权限）；后端全量 942 passed、前端 180 passed
-- [ ] **T1.3 人工审批点**
-  - destructive 级工具调用进入 pending 状态，admin 审批后执行；审批记录进审计表
-  - 验收：pending → approved/rejected 状态机单测；审批前不产生副作用
+  - 前端：新增 `#/audit` 审计管理页（`campus-portal/web/src/pages/AdminAudit.tsx`），含「调用审计」列表（过滤、分页、脱敏参数摘要、耗时、错误码）与「人工审批」tab（查看审批单、通过/驳回，补齐 T1.3 的 Web 审批入口）；侧栏仅 admin 显示「审计管理」，登录响应保留 role，旧会话经 `/api/auth/me` 补齐
+  - 验收：新增 `tests/test_audit.py` 7 条（拒绝/确认/审批拦截/工具错误/异常/限流全路径落库、参数脱敏不落密钥、审计失败不阻断、管理接口 401/403/过滤/分页/422）；前端 `AdminAudit.test.tsx` 4 条（列表与脱敏摘要、筛选翻页、403 无权限、审批通过/驳回）；后端全量 952 passed、前端 181 passed
+- [x] **T1.3 人工审批点** — 2026-12-29 完成
+  - 新增 `api/approvals.py`：审批单与流转记录存 `audit` 表（`tool.approval` / `tool.approval.decision` / `tool.approval.consumed`），状态机 `pending → approved → consumed`，`pending → rejected`、超时 `→ expired`；条件 `UPDATE` 原子流转；默认有效期 30 分钟（`CAMPUS_MCP_APPROVAL_TTL`）；绑定 `principal + tool + argsDigest`（剔除 confirm/approval_id），审批通过后原主体同工具同参数重调只执行一次；`argsSummary` 敏感键打码与截断（脱敏工具由 `api/audit.py` 提供）
+  - `api/mcp_guard.py`：destructive 工具在角色与 confirm 校验后过审批闸门，未审批返回结构化拒绝 `approval_required`（带 approval_id / status / expires_at），不进入下游工具；被驳回/过期/已用/主体工具参数不一致（`approval_rejected` / `approval_expired` / `approval_used` / `approval_mismatch`）均不执行
+  - `api/main.py` + `schemas.py`：`GET /api/admin/approvals`（状态过滤、limit）、`POST /api/admin/approvals/{id}/approve|reject`（仅 admin，404/409/422）
+  - `api/mcp_server.py`：destructive 级 skill 自动补 `approval_id: str = ""` 参数（与 confirm 同在分发前弹出）
+  - 前端：审计管理页「人工审批」tab 提供审批单状态过滤、意见填写与通过/驳回操作（Web 审批入口）
+  - 验收：新增 `tests/test_approvals.py` 10 条（pending→approved→consumed 状态机、驳回与非法流转、过期、中间件未审批不调用下游、审批后一次性执行与绑定校验、被驳回拦截、管理接口权限与 404/409/422、审计参数脱敏、真实 stdio 子进程破坏级 skill 端到端）；前端 `AdminAudit.test.tsx` 审批 tab 用例；后端全量 952 passed、前端 181 passed
+  - 说明：审批记录已进 `audit` 表；Web 端审批入口在审计管理页「人工审批」tab（T1.2 同步补齐）
 - [ ] **T1.4 知识库在线运维接口**
   - 文档增删改、重建索引、快照/回滚接口；操作耗时/结果入任务队列
   - 验收：单测覆盖增删改后检索可见性与快照回滚
