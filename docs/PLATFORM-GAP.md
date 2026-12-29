@@ -30,7 +30,7 @@
 | 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 926 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
+| 评测体系 | 7 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 990 测试 + 前端 181 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环已补齐，覆盖超过 mind-py** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
@@ -107,11 +107,11 @@
 - [ ] **T1.4 知识库在线运维接口**
   - 文档增删改、重建索引、快照/回滚接口；操作耗时/结果入任务队列
   - 验收：单测覆盖增删改后检索可见性与快照回滚
-- [ ] **T1.5 评测补齐**
-  - `risk_eval`：敏感词 / 提示注入拦截的准确率与召回率（`evals/risk_cases.json` + runner）
-  - `answer_eval`：助手回答带引用的有据性（引用是否存在于素材、结论是否被素材支持）
-  - `evals/runner.py` 增加一键汇总命令，输出统一报告
-  - 验收：三套新增评测能跑出指标并写入 `README.md` §4 基线表
+- [x] **T1.5 评测补齐** — 2026-12-29 完成
+  - `evals/risk_cases.json` + `evals/risk_eval.py`：52 条（应拦 32 / 正常 20；敏感主题 13、主权表述 7、提示注入 14，含 2 条混合类别），输出拦截 precision / recall / F1、各类别召回率、类别完全匹配率与漏拦 / 误杀 / 类别不符明细
+  - `evals/answer_cases.json` + `evals/answer_eval.py`：12 条素材摘自真实推文的回答用例，确定性检查 `fabricated_citation`（引用不存在 / 参考来源文件行号不符）、`unsupported_claim`（硬事实不在引用素材或用词无重合）、`uncited_claim`（硬事实无引用）；输出引用有效率、有据率、硬事实引用率与问题检出 precision / recall；本地有语料时校验素材片段仍存在于原文件
+  - `evals/runner.py`：`risk` / `answer` 加入默认套件与 `--only`，`overall` 汇总新增风险与回答指标并纳入 `--fail-under`；新增 `--markdown` 统一指标表（`markdown_summary`），一条命令输出统一报告
+  - 验收：新增 `tests/test_risk_eval.py` 13 条、`tests/test_answer_eval.py` 23 条、`test_eval_runner.py` 补 2 条；后端全量 990 passed；基线写入 `README.md` §4（risk 52/52 100%；answer 12/12，引用有效率 93.3% / 有据率 73.3% / 硬事实引用率 83.3%）
 - [ ] **T1.6 CI 补强**
   - CI 跑一小份固定语料的检索评测（防回归）；加 pyright 与覆盖率门槛（先设软门槛再收紧）
   - 验收：PR 上 CI 显示评测与类型检查结果

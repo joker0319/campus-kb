@@ -135,3 +135,143 @@ def test_intent_runner_dispatch_and_overall_metrics(capsys: pytest.CaptureFixtur
     )
     assert runner.below_threshold(low, 0.7) is True
     assert runner.below_threshold(low, 0.5) is False
+
+
+def test_risk_and_answer_suites_default_and_dispatch() -> None:
+    """风险闸门与回答有据性套件默认包含、离线可跑，并进入总报告与阈值判定。"""
+    assert "risk" in runner.CASES and "risk" in runner.DEFAULT_SUITES
+    assert "answer" in runner.CASES and "answer" in runner.DEFAULT_SUITES
+    assert len(runner.list_cases("risk")) >= 40
+    assert len(runner.list_cases("answer")) >= 12
+
+    fake_risk = lambda: {"suite": "risk", "status": "ran", "summary": {"precision": 1.0, "recall": 1.0}}
+    fake_answer = lambda: {"suite": "answer", "status": "ran", "summary": {"passRate": 1.0}}
+    assert runner.run_suite("risk", run_risk=fake_risk)["suite"] == "risk"
+    assert runner.run_suite("answer", run_answer=fake_answer)["suite"] == "answer"
+
+    risk_res = runner.run_suite("risk", run_risk=runner._run_risk)
+    assert risk_res["status"] == "ran"
+    assert risk_res["summary"]["precision"] >= 0.95
+    assert risk_res["summary"]["recall"] >= 0.95
+    answer_res = runner.run_suite("answer", run_answer=runner._run_answer)
+    assert answer_res["status"] == "ran"
+    assert answer_res["summary"]["passRate"] >= 0.9
+    assert answer_res["summary"]["citationValidity"] >= 0.9
+
+    report = runner.build_report([risk_res, answer_res])
+    overall = report["overall"]
+    assert overall["riskPrecision"] == risk_res["summary"]["precision"]
+    assert overall["riskRecall"] == risk_res["summary"]["recall"]
+    assert overall["riskAccuracy"] == risk_res["summary"]["accuracy"]
+    assert overall["answerPassRate"] == answer_res["summary"]["passRate"]
+    assert overall["answerCitationValidity"] == answer_res["summary"]["citationValidity"]
+    assert overall["answerSupportRate"] == answer_res["summary"]["supportRate"]
+
+    low = runner.build_report(
+        [
+            {"suite": "risk", "status": "ran", "summary": {"precision": 0.5, "recall": 1.0, "accuracy": 0.75}},
+            {"suite": "answer", "status": "ran", "summary": {"passRate": 0.6}},
+        ]
+    )
+    assert runner.below_threshold(low, 0.9) is True
+    low_answer = runner.build_report(
+        [{"suite": "answer", "status": "ran", "summary": {"passRate": 0.6}}]
+    )
+    assert runner.below_threshold(low_answer, 0.9) is True
+
+    md = runner.markdown_summary(report)
+    assert "| risk |" in md and "| answer |" in md
+
+
+def test_print_summary_and_cli_for_new_suites(capsys: pytest.CaptureFixture[str]) -> None:
+    report = runner.build_report(
+        [
+            {"suite": "risk", "status": "ran", "summary": {
+                "cases": 52, "precision": 1.0, "recall": 1.0, "f1": 1.0,
+                "falsePositives": 0, "falseNegatives": 0,
+            }},
+            {"suite": "answer", "status": "ran", "summary": {
+                "cases": 12, "passed": 12, "passRate": 1.0,
+                "citationValidity": 0.933, "supportRate": 0.733, "factCitationRate": 0.833,
+            }},
+        ]
+    )
+    runner.print_summary(report)
+    out = capsys.readouterr().out
+    assert "- risk:" in out and "- answer:" in out
+
+    assert runner.main(["--only", "risk", "--no-report"]) == 0
+    assert "风险闸门评测" in capsys.readouterr().out
+    assert runner.main(["--only", "answer", "--no-report", "--markdown"]) == 0
+    out2 = capsys.readouterr().out
+    assert "助手回答有据性评测" in out2 and "| answer |" in out2
+
+
+def test_risk_and_answer_suites_default_and_dispatch() -> None:
+    """风险闸门与回答有据性套件默认包含、离线可跑，并进入总报告与阈值判定。"""
+    assert "risk" in runner.CASES and "risk" in runner.DEFAULT_SUITES
+    assert "answer" in runner.CASES and "answer" in runner.DEFAULT_SUITES
+    assert len(runner.list_cases("risk")) >= 40
+    assert len(runner.list_cases("answer")) >= 12
+
+    fake_risk = lambda: {"suite": "risk", "status": "ran", "summary": {"precision": 1.0, "recall": 1.0}}
+    fake_answer = lambda: {"suite": "answer", "status": "ran", "summary": {"passRate": 1.0}}
+    assert runner.run_suite("risk", run_risk=fake_risk)["suite"] == "risk"
+    assert runner.run_suite("answer", run_answer=fake_answer)["suite"] == "answer"
+
+    risk_res = runner.run_suite("risk", run_risk=runner._run_risk)
+    assert risk_res["status"] == "ran"
+    assert risk_res["summary"]["precision"] >= 0.95
+    assert risk_res["summary"]["recall"] >= 0.95
+    answer_res = runner.run_suite("answer", run_answer=runner._run_answer)
+    assert answer_res["status"] == "ran"
+    assert answer_res["summary"]["passRate"] >= 0.9
+    assert answer_res["summary"]["citationValidity"] >= 0.9
+
+    report = runner.build_report([risk_res, answer_res])
+    overall = report["overall"]
+    assert overall["riskPrecision"] == risk_res["summary"]["precision"]
+    assert overall["riskRecall"] == risk_res["summary"]["recall"]
+    assert overall["riskAccuracy"] == risk_res["summary"]["accuracy"]
+    assert overall["answerPassRate"] == answer_res["summary"]["passRate"]
+    assert overall["answerCitationValidity"] == answer_res["summary"]["citationValidity"]
+    assert overall["answerSupportRate"] == answer_res["summary"]["supportRate"]
+
+    low = runner.build_report(
+        [
+            {"suite": "risk", "status": "ran", "summary": {"precision": 0.5, "recall": 1.0, "accuracy": 0.75}},
+            {"suite": "answer", "status": "ran", "summary": {"passRate": 0.6}},
+        ]
+    )
+    assert runner.below_threshold(low, 0.9) is True
+    low_answer = runner.build_report(
+        [{"suite": "answer", "status": "ran", "summary": {"passRate": 0.6}}]
+    )
+    assert runner.below_threshold(low_answer, 0.9) is True
+
+    md = runner.markdown_summary(report)
+    assert "| risk |" in md and "| answer |" in md
+
+
+def test_print_summary_and_cli_for_new_suites(capsys: pytest.CaptureFixture[str]) -> None:
+    report = runner.build_report(
+        [
+            {"suite": "risk", "status": "ran", "summary": {
+                "cases": 52, "precision": 1.0, "recall": 1.0, "f1": 1.0,
+                "falsePositives": 0, "falseNegatives": 0,
+            }},
+            {"suite": "answer", "status": "ran", "summary": {
+                "cases": 12, "passed": 12, "passRate": 1.0,
+                "citationValidity": 0.933, "supportRate": 0.733, "factCitationRate": 0.833,
+            }},
+        ]
+    )
+    runner.print_summary(report)
+    out = capsys.readouterr().out
+    assert "- risk:" in out and "- answer:" in out
+
+    assert runner.main(["--only", "risk", "--no-report"]) == 0
+    assert "风险闸门评测" in capsys.readouterr().out
+    assert runner.main(["--only", "answer", "--no-report", "--markdown"]) == 0
+    out2 = capsys.readouterr().out
+    assert "助手回答有据性评测" in out2 and "| answer |" in out2

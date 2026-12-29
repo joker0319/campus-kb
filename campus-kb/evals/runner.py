@@ -1,24 +1,29 @@
-"""评测总入口：一条命令跑完成稿 / 检索 / 意图 / 评审 / A/B 评测，输出汇总与报告。
+"""评测总入口：一条命令跑完成稿 / 检索 / 意图 / 风险 / 回答有据性 / 评审 / A/B 评测，输出统一汇总与报告。
 
-平台化第三步：把散落的评测脚本（compose_eval / rag_eval / judge_eval / skill_ab_eval / intent_eval）收进统一 runner。
+平台化第三步：把散落的评测脚本（compose_eval / rag_eval / judge_eval / skill_ab_eval / intent_eval /
+risk_eval / answer_eval）收进统一 runner。
 
 设计取舍：
 - 只做「编排 + 汇总 + 落报告」，评测逻辑仍由各 eval 模块负责，
   避免把两套判定规则复制一份漂移。
 - 检索评测在没有语料时（CI 干净检出）自动跳过；成稿/评审评测在模型未配置时跳过
-  （未设密钥且 provider 不是 mock；与 compose_eval 原有行为一致）；意图评测纯规则、始终可跑。
+  （未设密钥且 provider 不是 mock；与 compose_eval 原有行为一致）；
+  意图 / 风险闸门 / 回答有据性评测纯离线确定性、始终可跑。
 - 报告写到 data/eval-reports/<时间戳>.json，便于和历史对比；gitignore 已忽略 data/。
 - evaluate_* 接受传进来的行结果，便于单测不调真实模型/语料。
 
 用法：
     cd campus-kb
-    python -m evals.runner                    # 跑 compose + rag + intent（judge 需显式 --only judge）
+    python -m evals.runner                    # 一键跑 compose + rag + intent + risk + answer（judge/ab 需显式 --only）
     python -m evals.runner --only compose     # 只跑成稿
     python -m evals.runner --only rag --mode keyword
     python -m evals.runner --only intent      # 只跑意图路由（离线确定性）
+    python -m evals.runner --only risk        # 只跑输入侧风险闸门（离线确定性）
+    python -m evals.runner --only answer      # 只跑助手回答有据性（离线确定性）
     python -m evals.runner --only judge       # 成稿 + 评审模型打分（不依赖 compose 报告）
     python -m evals.runner --only ab          # 三个 skill 的 A/B 成对盲评 + 符号检验
     python -m evals.runner --json             # 输出机器可读
+    python -m evals.runner --markdown         # 额外打印可直接贴进 README 的指标汇总表
     python -m evals.runner --fail-under 0.7   # 任一项低于阈值退出码 1
 """
 
@@ -33,12 +38,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from evals import compose_eval, intent_eval, judge_eval, rag_eval, skill_ab_eval
+from evals import (
+    answer_eval,
+    compose_eval,
+    intent_eval,
+    judge_eval,
+    rag_eval,
+    risk_eval,
+    skill_ab_eval,
+)
 
-CASES = ("compose", "rag", "judge", "ab", "intent")
-# 默认跑 compose + rag + intent：intent 纯离线确定性，永远可跑；
+CASES = ("compose", "rag", "judge", "ab", "intent", "risk", "answer")
+# 默认跑 compose + rag + intent + risk + answer：intent / risk / answer 纯离线确定性，永远可跑；
 # judge / ab 会自己再成稿一遍（双倍生成成本），显式 --only 才跑
-DEFAULT_SUITES = ("compose", "rag", "intent")
+DEFAULT_SUITES = ("compose", "rag", "intent", "risk", "answer")
 
 
 def reports_dir() -> Path:
@@ -58,6 +71,10 @@ def list_cases(suite: str) -> list[dict[str, Any]]:
         return skill_ab_eval.load_cases()
     if suite == "intent":
         return intent_eval.load_cases()
+    if suite == "risk":
+        return risk_eval.load_cases()
+    if suite == "answer":
+        return answer_eval.load_cases()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -154,6 +171,60 @@ def _run_intent() -> dict[str, Any]:
     }
 
 
+def _run_risk() -> dict[str, Any]:
+    """跑输入侧风险闸门评测：纯离线规则判定，不依赖模型与语料。"""
+    cases = risk_eval.load_cases()
+    report = risk_eval.evaluate(cases)
+    risk_eval.print_table(report)
+    s = report["summary"]
+    summary = {
+        "suite": "risk",
+        "cases": s["cases"],
+        "precision": s["precision"],
+        "recall": s["recall"],
+        "f1": s["f1"],
+        "accuracy": s["accuracy"],
+        "falsePositives": s["fp"],
+        "falseNegatives": s["fn"],
+        "categoryExactRate": s["categoryExactRate"],
+    }
+    return {
+        "suite": "risk",
+        "status": "ran",
+        "summary": summary,
+        "rows": report["rows"],
+        "errors": report["errors"],
+    }
+
+
+def _run_answer() -> dict[str, Any]:
+    """跑助手回答有据性评测：纯离线确定性检查，不依赖模型与密钥。"""
+    cases = answer_eval.load_cases()
+    answer_eval.validate_cases(cases)
+    report = answer_eval.evaluate(cases)
+    answer_eval.print_table(report)
+    s = report["summary"]
+    summary = {
+        "suite": "answer",
+        "cases": s["cases"],
+        "passed": s["passed"],
+        "passRate": s["passRate"],
+        "citationValidity": s["citationValidity"],
+        "supportRate": s["supportRate"],
+        "factCitationRate": s["factCitationRate"],
+        "issuePrecision": s["issuePrecision"],
+        "issueRecall": s["issueRecall"],
+        "issueF1": s["issueF1"],
+    }
+    return {
+        "suite": "answer",
+        "status": "ran",
+        "summary": summary,
+        "rows": report["rows"],
+        "errors": report["errors"],
+    }
+
+
 def _run_judge() -> dict[str, Any]:
     """跑成稿 + 评审：每条用例成稿一次，再由评审模型按维度打分；缺模型配置时跳过。"""
     from api import deepseek
@@ -212,6 +283,8 @@ def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
               run_judge: Callable[..., dict] = _run_judge,
               run_ab: Callable[..., dict] = _run_ab,
               run_intent: Callable[..., dict] = _run_intent,
+              run_risk: Callable[..., dict] = _run_risk,
+              run_answer: Callable[..., dict] = _run_answer,
               mode: str = "keyword") -> dict[str, Any]:
     """执行一个套件；函数可注入便于单测。"""
     if suite == "compose":
@@ -224,6 +297,10 @@ def run_suite(suite: str, *, run_compose: Callable[..., dict] = _run_compose,
         return run_ab()
     if suite == "intent":
         return run_intent()
+    if suite == "risk":
+        return run_risk()
+    if suite == "answer":
+        return run_answer()
     raise ValueError(f"未知评测套件：{suite}")
 
 
@@ -255,6 +332,27 @@ def build_report(results: list[dict[str, Any]]) -> dict[str, Any]:
         ),
         "intentMacroF1": next(
             (r["summary"]["macroF1"] for r in ran if r["suite"] == "intent"), None
+        ),
+        "riskPrecision": next(
+            (r["summary"].get("precision") for r in ran if r["suite"] == "risk"), None
+        ),
+        "riskRecall": next(
+            (r["summary"].get("recall") for r in ran if r["suite"] == "risk"), None
+        ),
+        "riskAccuracy": next(
+            (r["summary"].get("accuracy") for r in ran if r["suite"] == "risk"), None
+        ),
+        "answerPassRate": next(
+            (r["summary"].get("passRate") for r in ran if r["suite"] == "answer"), None
+        ),
+        "answerCitationValidity": next(
+            (r["summary"].get("citationValidity") for r in ran if r["suite"] == "answer"), None
+        ),
+        "answerSupportRate": next(
+            (r["summary"].get("supportRate") for r in ran if r["suite"] == "answer"), None
+        ),
+        "answerFactCitationRate": next(
+            (r["summary"].get("factCitationRate") for r in ran if r["suite"] == "answer"), None
         ),
     }
     return {
@@ -303,6 +401,19 @@ def print_summary(report: dict[str, Any]) -> None:
                 f"（{s.get('accuracy', 0):.1%}）macro-F1={s.get('macroF1', 0):.4f}"
                 + (f"｜误判 {s['errors']} 条" if s.get("errors") else "")
             )
+        elif r["suite"] == "risk":
+            print(
+                f"- risk: precision={s.get('precision', 0):.1%}"
+                f" recall={s.get('recall', 0):.1%} F1={s.get('f1', 0):.4f}"
+                f"（{s.get('cases')} 条，误杀 {s.get('falsePositives')} / 漏拦 {s.get('falseNegatives')}）"
+            )
+        elif r["suite"] == "answer":
+            print(
+                f"- answer: 案例通过 {s.get('passed')}/{s.get('cases')}"
+                f"（{s.get('passRate', 0):.0%}）引用有效率 {s.get('citationValidity', 0):.1%}"
+                f" 有据率 {s.get('supportRate', 0):.1%}"
+                f" 硬事实引用率 {s.get('factCitationRate', 0):.1%}"
+            )
         else:
             dims = " ".join(
                 f"{judge_eval.DIMENSION_LABELS[d]} {s.get('meanScores', {}).get(d, 0):.2f}"
@@ -313,6 +424,49 @@ def print_summary(report: dict[str, Any]) -> None:
                 f"（{s.get('passRate', 0):.0%}）均分 {s.get('meanOverall', 0):.2f}｜{dims}"
                 + (f"｜标签 {s['failureTags']}" if s.get("failureTags") else "")
             )
+
+
+def markdown_summary(report: dict[str, Any]) -> str:
+    """把总报告压成一张 Markdown 指标表，便于贴进 README 基线。"""
+    lines = ["| 评测套件 | 关键指标 | 结果 |", "|---|---|---|"]
+    for r in report.get("results") or []:
+        suite = r.get("suite", "")
+        if r.get("status") == "skipped":
+            lines.append(f"| {suite} | — | 跳过：{r.get('reason', '')} |")
+            continue
+        s = r.get("summary") or {}
+        if suite == "compose":
+            lines.append(
+                f"| compose | 通过率 | {s.get('passed')}/{s.get('cases')}（{s.get('passRate', 0):.0%}） |"
+            )
+        elif suite == "rag":
+            lines.append(
+                f"| rag | hit@k / MRR | {s.get('hit_at_k', 0):.1%} / {s.get('mrr', 0):.4f}（{s.get('mode', '')}） |"
+            )
+        elif suite == "intent":
+            lines.append(
+                f"| intent | 命中率 / macro-F1 | {s.get('accuracy', 0):.1%} / {s.get('macroF1', 0):.4f} |"
+            )
+        elif suite == "risk":
+            lines.append(
+                f"| risk | precision / recall / F1 | {s.get('precision', 0):.1%} / {s.get('recall', 0):.1%} / {s.get('f1', 0):.4f} |"
+            )
+        elif suite == "answer":
+            lines.append(
+                f"| answer | 案例通过率 | {s.get('passed')}/{s.get('cases')}（{s.get('passRate', 0):.0%}） |"
+            )
+            lines.append(
+                f"| answer | 引用有效率 / 有据率 / 硬事实引用率 | {s.get('citationValidity', 0):.1%} / {s.get('supportRate', 0):.1%} / {s.get('factCitationRate', 0):.1%} |"
+            )
+        elif suite == "judge":
+            lines.append(
+                f"| judge | 通过率 | {s.get('passed')}/{s.get('cases')}（{s.get('passRate', 0):.0%}） |"
+            )
+        elif suite == "ab":
+            lines.append(
+                f"| ab | B 胜率 / p 值 | {s.get('bWinRate', 0):.0%} / {s.get('pValue')} |"
+            )
+    return "\n".join(lines)
 
 
 def write_report(report: dict[str, Any], at: datetime | None = None) -> Path:
@@ -336,6 +490,12 @@ def below_threshold(report: dict[str, Any], fail_under: float | None) -> bool:
         return True
     if o.get("intentAccuracy") is not None and o["intentAccuracy"] < fail_under:
         return True
+    if o.get("riskPrecision") is not None and o["riskPrecision"] < fail_under:
+        return True
+    if o.get("riskRecall") is not None and o["riskRecall"] < fail_under:
+        return True
+    if o.get("answerPassRate") is not None and o["answerPassRate"] < fail_under:
+        return True
     return False
 
 
@@ -344,6 +504,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", choices=CASES, help="只跑某一套件")
     parser.add_argument("--mode", default="keyword", choices=["hybrid", "keyword", "semantic"])
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    parser.add_argument("--markdown", action="store_true", help="额外打印 Markdown 指标汇总表")
     parser.add_argument("--fail-under", type=float, help="任一套件指标低于此值时退出码 1")
     parser.add_argument("--no-report", action="store_true", help="不写报告文件")
     args = parser.parse_args(argv)
@@ -357,6 +518,9 @@ def main(argv: list[str] | None = None) -> int:
     report = build_report(results)
     if not args.json:
         print_summary(report)
+        if args.markdown:
+            print("\n=== 指标汇总（Markdown） ===")
+            print(markdown_summary(report))
     else:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     if not args.no_report:

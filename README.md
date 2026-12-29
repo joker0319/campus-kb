@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），952 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），990 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -93,7 +93,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 952 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 990 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -149,6 +149,51 @@ python -m evals.runner --only intent      # 通过评测总入口，报告写入
 ```
 
 当前结果：**158/158（100%）**，macro-F1 1.0；追问 10/10，单轮 148/148。这是按首轮 36 条误判补规则后的结果，该标注集已参与规则调优，**100% 只能说明拟合，不代表泛化**，真正的泛化评估需要另建一份未参与调优的盲测集。改造前后对比：首轮基线 122/158（77.2%），36 条误判里 31 条落到 `chat` 兜底，其余是 `review→rules` 2 条、`topics→plan` 2 条、`rules→archive` 1 条；这次补了口语化的检查 / 润色 / 改写 / 换标题 / 规划 / 按时间等说法，把 `topics` 调到 `plan` 之前、`rules` 调到 `archive` 之前，并用 `_RE_PLAN_STRONG` 防止「这学期……选题安排」被选题参谋抢走。为避免规则越扩越宽误伤日常问法，`tests/test_intent_eval.py` 另加了 13 条防误伤用例（如「帮我改一下日程」「东莞有什么热门景点」「明天能不能请假」仍落 `chat`），并把下限抬到 ≥ 95%。
+
+### 输入侧风险闸门评测 `evals/risk_eval.py`
+
+`api/risk.py` 的 `check_topic()` 是成稿 / 多 Agent 的第一道闸门，词表加词或正则放松都可能一边补上漏拦、一边误杀正常选题。`evals/risk_cases.json` 把「输入 → 是否拦截 + 期望风险类别」标成 52 条（应拦 32 / 正常 20；敏感主题 13、主权表述 7、提示注入 14，含 2 条混合类别），正常档特意包含「海峡两岸暨香港」「港澳台地区」等规范说法与近义安全词。输出拦截 precision / recall / F1、各类别召回率、类别完全匹配率与漏拦 / 误杀 / 类别不符明细。
+
+```bash
+cd campus-kb
+python -m evals.risk_eval
+python -m evals.runner --only risk
+```
+
+当前基线：**52/52，precision 100%、recall 100%、F1 1.0000，类别完全匹配 100%（误杀 0 / 漏拦 0）**。与意图评测同理，用例按当前词表与规则口径标注，100% 表示拟合现有策略，作用是在后续改词表 / 正则时挡回归；新样本应从真实误判里补。`tests/test_risk_eval.py` 锁住 precision / recall ≥ 95%、类别完全匹配 ≥ 90%。
+
+### 助手回答有据性评测 `evals/answer_eval.py`
+
+多 Agent 自由问答会带 `[S1]` 引用与「参考来源」列表，但有引用编号不等于有据。`evals/answer_cases.json` 收 12 条素材摘自语料库真实推文的回答用例（4 条全有据，其余覆盖三类问题）：
+
+| 判定项 | 口径 |
+|---|---|
+| 引用存在 | 正文与参考来源里的 `[S#]` 必须存在于给定素材；参考来源的文件名 / 行号要与素材对得上，否则 `fabricated_citation` |
+| 素材支持 | 带引用句子里的数字 / 中文数量硬事实必须能在引用素材中找到，且句子与素材有实质用词重合，否则 `unsupported_claim` |
+| 硬事实引用 | 含数字、数量词或规范职务（与 `compose` 同口径）的句子必须标引用，否则 `uncited_claim`；不含硬事实的引导句不强制引用 |
+
+输出案例通过率、引用有效率（有效引用 / 全部引用标记）、有据率（被支撑的带引用句子占比）、硬事实引用率与三类问题的 precision / recall。本地有语料时会校验用例素材片段仍存在于原文件（CI 无语料则跳过该校验）。
+
+```bash
+cd campus-kb
+python -m evals.answer_eval
+python -m evals.runner --only answer
+```
+
+当前基线：**案例 12/12 通过；引用有效率 93.3%（28/30）、有据率 73.3%（11/15）、硬事实引用率 83.3%（15/18）**，问题检出 precision / recall 100%（TP=9，FP=0，FN=0）。后三项是这组「故意混入问题」的用例的测量值，不是线上助手实时指标；后续应把线上真实回答的失败案例补进评测集。
+
+### 统一评测入口 `evals/runner.py`
+
+一条命令跑完默认套件（`compose` / `rag` / `intent` / `risk` / `answer`；`judge` 与 `ab` 需显式 `--only`，二者会重新成稿、耗模型预算），统一汇总、写 `data/eval-reports/<时间戳>.json`；`--markdown` 额外汇总可贴进 README 的指标表，`--fail-under` 对已跑指标生效（含 risk precision/recall 与 answer passRate）。
+
+```bash
+cd campus-kb
+CAMPUS_EMBEDDING=off python -m evals.runner                 # compose 无模型配置时自动跳过
+python -m evals.runner --only risk --no-report
+python -m evals.runner --markdown --no-report               # 打印统一指标表
+```
+
+2026-12-29 实测（`CAMPUS_EMBEDDING=off`）：compose 10/12（83%）、rag keyword hit@5 100%（MRR 0.8937）、intent 158/158（macro-F1 1.0000）、risk 52/52（F1 1.0000）、answer 12/12（问题检出 F1 1.0000）。
 
 ### 成稿质量评测 `evals/compose_eval.py`
 
