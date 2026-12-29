@@ -584,6 +584,12 @@ class JobRetryResponse(BaseModel):
     requeued: int
 
 
+class JobResumeResponse(BaseModel):
+    id: str
+    status: str
+    resumed: int
+
+
 class DeadLetterItem(BaseModel):
     jobId: str
     index: int

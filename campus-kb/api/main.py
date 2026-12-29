@@ -7,12 +7,13 @@
   uv run uvicorn api.main:app --reload --port 8000
 """
 
+import asyncio
 import json
 import os
 import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -43,6 +44,8 @@ from .compose import (
 from . import docx_io  # noqa: E402
 from . import drafts as drafts_store  # noqa: E402
 from . import jobs as jobs_store  # noqa: E402
+from . import mail  # noqa: E402
+from . import ratelimit  # noqa: E402
 from . import feedback  # noqa: E402
 from . import figures  # noqa: E402
 from . import memory  # noqa: E402
@@ -83,6 +86,7 @@ from .schemas import (  # noqa: E402
     JobDetail,
     JobListResponse,
     JobRetryResponse,
+    JobResumeResponse,
     JobSummary,
     SkillRunRequest,
     DraftsSaveRequest,
@@ -124,7 +128,17 @@ auth.ensure_secret_persisted()
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # 空库启动自动建表；已有库不动。需要版本化迁移时在 campus-kb/ 下跑 `alembic upgrade head`
     db_store.init_db()
-    yield
+    # 启动自恢复：上次进程中断的任务（running/pending）在后台续跑，不阻塞服务启动
+    recover_task = None
+    if jobs_store.unfinished_jobs():
+        recover_task = asyncio.create_task(jobs_store.recover_unfinished_jobs(checker.load_rules()))
+    try:
+        yield
+    finally:
+        if recover_task is not None and not recover_task.done():
+            recover_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await recover_task
 
 
 app = FastAPI(
@@ -244,19 +258,35 @@ def health() -> dict[str, str]:
 # ---------- 登录（邮箱验证码）----------
 
 
+def _enforce_rate_limit(request: Request, bucket: str) -> None:
+    """接口级滑动窗口限流（按客户端 IP）；超限抛 429 并带 Retry-After。"""
+    retry_after = ratelimit.hit(bucket, ratelimit.client_ip(request))
+    if retry_after is not None:
+        seconds = int(retry_after)
+        raise HTTPException(
+            status_code=429,
+            detail=f"请求过于频繁，请 {seconds} 秒后再试",
+            headers={"Retry-After": str(seconds)},
+        )
+
+
 @app.post("/api/auth/code", response_model=AuthCodeResponse)
-def auth_code(req: AuthCodeRequest) -> AuthCodeResponse:
+def auth_code(req: AuthCodeRequest, request: Request) -> AuthCodeResponse:
     """获取邮箱登录验证码。开发环境把验证码放在 dev_code 里回显，便于本地联调。"""
+    _enforce_rate_limit(request, "auth_code")
     try:
         result = auth.request_code(req.email)
+    except mail.MailError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=429 if "频繁" in str(exc) else 400, detail=str(exc)) from exc
     return AuthCodeResponse(**result)
 
 
 @app.post("/api/auth/verify", response_model=AuthSession)
-def auth_verify(req: AuthVerifyRequest) -> AuthSession:
+def auth_verify(req: AuthVerifyRequest, request: Request) -> AuthSession:
     """校验验证码，签发带角色的登录 token（首次登录自动建用户）。"""
+    _enforce_rate_limit(request, "auth_verify")
     try:
         token, expires_at = auth.verify_code(req.email, req.code)
     except ValueError as exc:
@@ -1132,45 +1162,6 @@ def style_profile_reject(platform: str, user: EditorDep, clear: bool = True) -> 
     return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
 
 
-# ---------- 账号风格画像（按平台） ----------
-
-
-@app.get("/api/style-profile")
-def style_profile_list() -> dict:
-    """列出各平台的账号画像摘要（统计约定 + 待确认/已生效的文风）。"""
-    return {
-        "updated": style_profile.load().get("updated", ""),
-        "platforms": {
-            "wechat": style_profile.meta("wechat"),
-            "xhs": style_profile.meta("xhs"),
-        },
-    }
-
-
-@app.post("/api/style-profile/{platform}/approve")
-def style_profile_approve(platform: str, user: EditorDep) -> dict:
-    """人工确认待审文风：pending → active，确认后才进提示词。"""
-    if platform not in ("wechat", "xhs"):
-        raise HTTPException(status_code=400, detail="未知平台")
-    try:
-        profile = style_profile.approve(platform)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
-
-
-@app.post("/api/style-profile/{platform}/reject")
-def style_profile_reject(platform: str, user: EditorDep, clear: bool = True) -> dict:
-    """驳回待审文风：默认清空 persona；clear=false 只保留待审状态。"""
-    if platform not in ("wechat", "xhs"):
-        raise HTTPException(status_code=400, detail="未知平台")
-    try:
-        profile = style_profile.reject(platform, clear=clear)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"platform": platform, "status": profile.get("status", ""), "persona": profile.get("persona", "")}
-
-
 @app.post("/api/jobs", response_model=JobCreateResponse)
 async def create_job(
     req: JobCreateRequest,
@@ -1277,3 +1268,34 @@ async def retry_job(
 
     background_tasks.add_task(_run)
     return JobRetryResponse(id=out["id"], status=out["status"], requeued=out["requeued"])
+
+
+@app.post("/api/jobs/{job_id}/resume", response_model=JobResumeResponse)
+async def resume_job(
+    job_id: str,
+    engine: EngineDep,
+    user: EditorDep,
+    background_tasks: BackgroundTasks,
+) -> JobResumeResponse:
+    """恢复中断任务：把非终态条目重置为待办并在后台续跑（已完成条目跳过）；他人任务 404。"""
+    if not deepseek.get_settings().configured:
+        raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+    scope = _owner_scope(user)
+    if scope is not None:
+        try:
+            visible = jobs_store.load_job(job_id, owner=scope)
+            exists = jobs_store.load_job(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if visible is None and exists is not None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+    try:
+        out = jobs_store.resume_job(job_id, owner=scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    async def _run() -> None:
+        await jobs_store.run_job(job_id, engine[0], email=user.email)
+
+    background_tasks.add_task(_run)
+    return JobResumeResponse(id=out["id"], status=out["status"], resumed=out["resumed"])

@@ -157,30 +157,3 @@ def test_ensure_secret_skipped_in_prod(tmp_path, monkeypatch: pytest.MonkeyPatch
     assert auth.ensure_secret_persisted(env) is False
     assert env.read_text(encoding="utf-8") == ""
 
-def test_ensure_secret_persisted_writes_once(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """本地未配密钥时生成长密钥写进 .env；已配置则不再重复写。"""
-    env = tmp_path / ".env"
-    env.write_text("DEEPSEEK_API_KEY=sk-x\n", encoding="utf-8")
-    monkeypatch.delenv("CAMPUS_AUTH_SECRET", raising=False)
-    monkeypatch.setenv("CAMPUS_AUTH_DEV", "1")
-    monkeypatch.setattr(auth, "_fallback_secret", auth.secrets.token_bytes(32))
-
-    first = auth.ensure_secret_persisted(env)
-    assert first is True
-    text = env.read_text(encoding="utf-8")
-    assert "CAMPUS_AUTH_SECRET=" in text
-    assert "DEEPSEEK_API_KEY=sk-x" in text  # 原内容保留
-
-    # 已经在 env 变量里了：不再写第二份
-    second = auth.ensure_secret_persisted(env)
-    assert second is False
-    assert text.count("CAMPUS_AUTH_SECRET=") == 1
-
-
-def test_ensure_secret_skipped_in_prod(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    env = tmp_path / ".env"
-    env.write_text("", encoding="utf-8")
-    monkeypatch.delenv("CAMPUS_AUTH_SECRET", raising=False)
-    monkeypatch.setenv("CAMPUS_AUTH_DEV", "0")
-    assert auth.ensure_secret_persisted(env) is False
-    assert env.read_text(encoding="utf-8") == ""

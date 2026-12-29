@@ -28,6 +28,16 @@ def embedding_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def rate_limit_reset() -> None:
+    """进程内限流计数按用例清零，避免跨用例累计触发 429。"""
+    from api import ratelimit
+
+    ratelimit.reset()
+    yield
+    ratelimit.reset()
+
+
+@pytest.fixture(autouse=True)
 def signed_in_client(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
     """成稿/Agent 接口默认带一个已登录测试用户。
 

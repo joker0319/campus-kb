@@ -6,8 +6,10 @@
 3. GET  /api/auth/me   Authorization: Bearer <token> → 返回当前登录邮箱与角色
 
 设计取舍：
-- 没有 SMTP 时，`dev_code` 只在开发环境（默认）返回；生产设置
-  CAMPUS_AUTH_DEV=0 后不再回显验证码，需要自行接邮件通道。
+- 验证码邮件经 `api/mail.py` 的通道发送（CAMPUS_MAIL_PROVIDER=noop/smtp，sso 预留），
+  发送失败回滚验证码并由接口返回 503；`dev_code` 只在开发环境（默认）返回，
+  生产设置 CAMPUS_AUTH_DEV=0 后不回显，需配置 smtp 通道。
+- 发码与登录校验接口在 main.py 做按客户端 IP 的滑动窗口限流（api/ratelimit.py），超限 429。
 - token 自包含 `sub` / `role` / `exp`，重启后仍有效；改 CAMPUS_AUTH_SECRET 即全体失效。
 - token 里的 role 是签发时的声明；实际权限以 users 表为准（见 main.current_user），
   改角色立即生效、不必等旧 token 过期。T0.4 之前签发的旧 token（无 role 字段）仍可解析。
@@ -29,6 +31,7 @@ import secrets
 import threading
 import time
 
+from . import mail
 from . import users as users_store
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
@@ -145,7 +148,10 @@ def _decode_token(token: str) -> str | None:
 
 
 def request_code(email: str) -> dict[str, object]:
-    """生成验证码；受冷却限制。返回 {sent, cooldown, dev_code?}。"""
+    """生成验证码并经邮件通道发送；受重发冷却限制。返回 {sent, cooldown, dev_code?}。
+
+    发送失败抛 mail.MailError，并回滚刚生成的验证码（不占用重发冷却）。
+    """
     addr = normalize_email(email)
     now = time.time()
     with _lock:
@@ -154,6 +160,12 @@ def request_code(email: str) -> dict[str, object]:
             raise ValueError(f"验证码发送太频繁，请 {int(RESEND_COOLDOWN - (now - float(entry['issued'])))} 秒后再试")
         code = f"{secrets.randbelow(10**6):06d}"
         _codes[addr] = {"code": code, "exp": now + CODE_TTL, "issued": now, "attempts": 0}
+    try:
+        mail.send_login_code(addr, code, CODE_TTL)
+    except mail.MailError:
+        with _lock:
+            _codes.pop(addr, None)
+        raise
     result: dict[str, object] = {"sent": True, "cooldown": RESEND_COOLDOWN}
     if _dev_mode():
         result["dev_code"] = code

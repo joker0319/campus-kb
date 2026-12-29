@@ -14,7 +14,7 @@
 3. **工具治理**：仅 MCP API Key + 限流，缺「按风险授权 + 调用审计 + 人工审批」；
 4. **评测闭环**：集数规模大于 mind-py，但缺 `risk_eval`、助手回答质量评测、一键 harness 汇总，CI 未真正自语料跑评测。
 
-另有两处**现成缺陷**（顺手记入 TODO）：`/api/style-profile` 整组路由在 `api/main.py` 重复注册两遍（994–1030 与 1033–1069）；`jobs.resume_job()` 只有 MCP 入口（`api/mcp_server.py:355`），没有 HTTP 或启动自恢复。
+另有两处**现成缺陷**（T0.7 已修）：`/api/style-profile` 路由重复注册、`jobs.resume_job()` 缺 HTTP 与启动自恢复。
 
 ---
 
@@ -30,7 +30,7 @@
 | 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 899 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
+| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 919 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
@@ -70,12 +70,14 @@
   - 前端：`api.ts` 的 `postFeedback` / `saveFinal` / `getFinals` 改用 `authFetch`，带登录头
   - 迁移：`tools/migrate_json_to_db.py` 读取记录 `owner` 并回填关系库 `owner` 列；`conftest.py` 把默认关系库隔离到临时目录，测试不再碰真实 `data/campus.db`
   - 验收：`tests/test_ownership.py` 6 条（traces/runs/反馈/最终版/任务/会话交叉访问 404/403、admin 全量、无主历史可见、会话认领、viewer 写 403/读 200、任务幂等键按归属隔离）；`tests/test_migrate_json_to_db.py` 补 owner 回填 1 条；后端全量 899 passed；前端 177 passed
-- [ ] **T0.6 生产邮件通道与接口级限流**
-  - `auth.py` 验证码发送抽象为 provider（noop / SMTP / 预留 SSO）；登录与发送验证码接口加滑动窗口限流
-  - 验收：SMTP provider 用本地捕获服务（如 MailHog）做集成测试；超限返回 429
-- [ ] **T0.7 修现成缺陷**
-  - 删除 `api/main.py` 重复注册的 `/api/style-profile` 三路由（994–1030 或 1033–1069 之一）；`jobs.resume_job` 补 HTTP 入口与启动时未完成任务自恢复
-  - 验收：`/api/style-profile` 在 OpenAPI 里只出现一次；重启后未完成 job 自动进入运行或标记失败原因
+- [x] **T0.6 生产邮件通道与接口级限流** — 2026-12-29 完成
+  - `api/mail.py`：`CAMPUS_MAIL_PROVIDER` 切换 noop（默认，开发回显 dev_code）/ smtp（`CAMPUS_SMTP_*`：主机、端口、账号、STARTTLS/SSL、超时、发件人）/ sso（预留，显式报错）；发送失败抛 `MailError`，`auth.request_code` 回滚本次验证码与冷却，接口层转 503
+  - `api/ratelimit.py`：通用进程内滑动窗口（`次数/秒` 环境变量配置，按 IP 计数；内网反代取 X-Real-IP，不信任公网直连的转发头）；`/api/auth/code` 默认 5/60、`/api/auth/verify` 默认 10/60，超限 429 + `Retry-After`
+  - 验收：`tests/test_auth_mail_ratelimit.py` 11 条（本地 SMTP 捕获服务端到端收码登录、缺 host/SSO/未知通道 503、SMTP 默认值、两端点 429 与窗口过期、IP 提取与配置回落）；后端全量 919 passed
+- [x] **T0.7 修现成缺陷** — 2026-12-29 完成
+  - 删除 `api/main.py` 重复注册的第二段 `/api/style-profile` 三路由（OpenAPI 与 `app.routes` 各路径只出现一次）；顺手清理 `tests/test_jobs.py`、`tests/test_auth.py` 里整段复制粘贴的重复用例
+  - `api/jobs.py`：`unfinished_jobs`（未完成任务枚举）、`mark_interrupted_failed`（缺模型时标记失败原因、可 retry 重排）、`recover_unfinished_jobs`（启动恢复；条目全终态仅收尾、单个任务异常不阻塞其它）；`api/main.py` lifespan 启动时若有未完成任务则在后台恢复（不阻塞启动，shutdown 取消）；新增 `POST /api/jobs/{job_id}/resume`（editor、归属 404、无中断条目 400）
+  - 验收：`tests/test_job_recovery.py` 9 条（任务枚举、续跑、缺模型标记失败、全终态收尾、异常隔离、HTTP 恢复/跨用户 404、lifespan 触发、style-profile 路由唯一）；后端全量 919 passed
 
 ### P1 — 工具治理、知识库运维、评测闭环
 

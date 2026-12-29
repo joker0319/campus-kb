@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -48,6 +49,8 @@ from . import drafts as drafts_store
 from . import pipeline, risk, styles
 from .feedback import data_dir
 from .trace import RunRecorder
+
+logger = logging.getLogger(__name__)
 
 JOB_ID_RE = re.compile(r"^job-[A-Za-z0-9_-]{4,60}$")
 IDEM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
@@ -738,6 +741,74 @@ def resume_job(job_id: str, *, owner: str | None = None) -> dict[str, Any]:
     job.pop("finishedAt", None)
     _write(job)
     return {"id": job["id"], "status": job["status"], "resumed": count}
+
+
+def unfinished_jobs() -> list[dict[str, Any]]:
+    """重启后需要恢复的任务：状态非 done，或仍有未终结条目；按创建时间正序。"""
+    out: list[dict[str, Any]] = []
+    for job in _load_all():
+        open_items = [
+            it for it in (job.get("items") or []) if (it.get("status") or "pending") not in TERMINAL_ITEM
+        ]
+        if (job.get("status") or "pending") != "done" or open_items:
+            out.append(job)
+    out.sort(key=lambda x: x.get("createdAt") or "")
+    return out
+
+
+def mark_interrupted_failed(job_id: str, reason: str) -> dict[str, Any]:
+    """无法续跑时把中断条目记为 failed 并写明原因（任务收尾为 done，可用 retry 重排）。"""
+    job = load_job(job_id)
+    if job is None:
+        raise ValueError("任务不存在")
+    count = 0
+    for it in job.get("items") or []:
+        if (it.get("status") or "pending") not in TERMINAL_ITEM:
+            it["status"] = "failed"
+            it["error"] = reason
+            it["finishedAt"] = _now()
+            count += 1
+    job["status"] = "done"
+    job["finishedAt"] = _now()
+    _write(job)
+    return {"id": job_id, "status": "done", "failed": count, "error": reason}
+
+
+async def recover_unfinished_jobs(
+    rules: list[dict[str, Any]], *, settings: Any = None
+) -> list[dict[str, Any]]:
+    """启动自恢复：中断任务重置后逐个续跑；模型未配置时标记失败原因。
+
+    单个任务异常不影响其它任务；已完成条目不会重跑。
+    """
+    from . import deepseek
+
+    cfg = settings if settings is not None else deepseek.get_settings()
+    results: list[dict[str, Any]] = []
+    for job in unfinished_jobs():
+        job_id = str(job.get("id") or "")
+        try:
+            try:
+                info = resume_job(job_id)
+            except ValueError:
+                # 条目都已终结、只是任务状态没收尾（崩溃发生在收尾前）：直接收敛
+                job["status"] = "done"
+                job["finishedAt"] = _now()
+                _write(job)
+                results.append({"id": job_id, "status": "done", "resumed": 0})
+                continue
+            if not getattr(cfg, "configured", False):
+                out = mark_interrupted_failed(job_id, "服务重启后未配置模型密钥，中断任务未续跑")
+                results.append({"id": job_id, **out})
+                continue
+            done = await run_job(job_id, rules, settings=cfg)
+            results.append(
+                {"id": job_id, "status": done.get("status"), "resumed": info.get("resumed", 0)}
+            )
+        except Exception as exc:  # noqa: BLE001 - 恢复失败的任务保留现场并继续其它任务
+            logger.exception("启动恢复任务失败：%s", job_id)
+            results.append({"id": job_id, "status": "error", "error": str(exc) or exc.__class__.__name__})
+    return results
 
 
 def stats(owner: str | None = None) -> dict[str, Any]:
