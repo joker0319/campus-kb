@@ -116,7 +116,8 @@ def _write(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def load_job(job_id: str) -> dict[str, Any] | None:
+def load_job(job_id: str, owner: str | None = None) -> dict[str, Any] | None:
+    """读取任务；不存在/损坏返回 None；`owner` 非空时不属于该用户且非无主的任务也返回 None。"""
     path = _job_path(job_id)  # 先校验 id，非法抛 ValueError（与 trace/drafts 一致）
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -124,7 +125,13 @@ def load_job(job_id: str) -> dict[str, Any] | None:
         return None
     if not isinstance(raw, dict) or not raw.get("id"):
         return None
+    if owner is not None and raw.get("owner") not in (None, owner):
+        return None
     return raw
+
+
+def _visible(job: dict[str, Any], owner: str | None) -> bool:
+    return owner is None or job.get("owner") in (None, owner)
 
 
 def _load_all() -> list[dict[str, Any]]:
@@ -143,9 +150,9 @@ def _load_all() -> list[dict[str, Any]]:
     return out
 
 
-def list_jobs(limit: int = 20) -> list[dict[str, Any]]:
-    """最近任务（摘要，按创建时间倒序）。"""
-    out = [summarize(job) for job in _load_all()]
+def list_jobs(limit: int = 20, owner: str | None = None) -> list[dict[str, Any]]:
+    """最近任务（摘要，按创建时间倒序）；`owner` 非空时只返回该用户与无主记录。"""
+    out = [summarize(job) for job in _load_all() if _visible(job, owner)]
     out.sort(key=lambda x: x.get("createdAt") or "", reverse=True)
     return out[: max(0, limit)]
 
@@ -193,6 +200,7 @@ def _fingerprint(
     kind: str = "article",
     skill: str = "",
     params: dict[str, Any] | None = None,
+    owner: str = "",
 ) -> str:
     payload: dict[str, Any] = {
         "topics": topics,
@@ -201,6 +209,9 @@ def _fingerprint(
         "autoRevise": auto_revise,
         "wordLimit": word_limit,
     }
+    if owner:
+        # 归属进指纹：不同用户碰巧用同一个幂等键时不能重放到别人的任务
+        payload["owner"] = owner
     if kind != "article" or skill or params is not None:
         payload.update({"kind": kind, "skill": skill, "params": params or {}})
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
@@ -375,8 +386,12 @@ def create_job(
     auto_revise: bool = True,
     word_limit: int | None = None,
     idempotency_key: str | None = None,
+    owner: str = "",
 ) -> dict[str, Any]:
-    """登记一批成稿任务；校验选题数量与长度；带 idempotency_key 时重复提交返回原任务。"""
+    """登记一批成稿任务；校验选题数量与长度；带 idempotency_key 时重复提交返回原任务。
+
+    `owner` 为发起者邮箱，写进任务记录用于归属过滤与结果草稿归属。
+    """
     started = time.perf_counter()
     clean = [t.strip() for t in topics if t and t.strip()]
     if not clean:
@@ -388,7 +403,7 @@ def create_job(
             raise ValueError("选题长度需在 2–400 字之间")
 
     key = _validate_idem_key(idempotency_key)
-    fingerprint = _fingerprint(clean, platform, style, auto_revise, word_limit)
+    fingerprint = _fingerprint(clean, platform, style, auto_revise, word_limit, owner=owner)
     claim, replayed = _claim_for_create(key, fingerprint)
     if replayed is not None:
         return replayed
@@ -405,6 +420,8 @@ def create_job(
         "createdAt": _now(),
         "items": [_new_item(t) for t in clean],
     }
+    if owner:
+        job["owner"] = owner
     return _save_new_job(job, key=key, fingerprint=fingerprint, claim=claim, started=started)
 
 
@@ -414,6 +431,7 @@ def create_skill_job(
     *,
     label: str = "",
     idempotency_key: str | None = None,
+    owner: str = "",
 ) -> dict[str, Any]:
     """登记一条 skill 异步任务（单条目）。
 
@@ -444,7 +462,7 @@ def create_skill_job(
 
     key = _validate_idem_key(idempotency_key)
     fingerprint = _fingerprint(
-        [title_label], "", "", False, None, kind="skill", skill=name, params=clean_params
+        [title_label], "", "", False, None, kind="skill", skill=name, params=clean_params, owner=owner
     )
     claim, replayed = _claim_for_create(key, fingerprint)
     if replayed is not None:
@@ -465,6 +483,8 @@ def create_skill_job(
         "createdAt": _now(),
         "items": [_new_item(title_label)],
     }
+    if owner:
+        job["owner"] = owner
     return _save_new_job(job, key=key, fingerprint=fingerprint, claim=claim, started=started)
 
 
@@ -494,6 +514,7 @@ def _recorder(job: dict[str, Any], topic: str) -> RunRecorder:
         platform=job.get("platform") or styles.DEFAULT_PLATFORM,
         style=job.get("style") or "auto",
         auto_revise=bool(job.get("autoRevise", True)),
+        owner=str(job.get("owner") or ""),
     )
 
 
@@ -552,6 +573,7 @@ async def run_job(
         it.get("status") in TERMINAL_ITEM for it in job.get("items") or []
     ):
         return job
+    owner_email = email or str(job.get("owner") or "")
     job["status"] = "running"
     job.setdefault("startedAt", _now())
     _write(job)
@@ -602,7 +624,7 @@ async def run_job(
                 item["counts"] = (result.get("review") or {}).get("counts")
                 item["error"] = None
                 item["finishedAt"] = _now()
-                draft_id = _add_to_drafts(email, topic, result)
+                draft_id = _add_to_drafts(owner_email, topic, result)
                 if draft_id:
                     item["draftId"] = draft_id
                 _write(job)
@@ -649,10 +671,12 @@ async def run_job(
     return job
 
 
-def list_dead_letters(limit: int = 50) -> list[dict[str, Any]]:
-    """跨任务汇总死信条目（重试耗尽的条目），按时间倒序。"""
+def list_dead_letters(limit: int = 50, owner: str | None = None) -> list[dict[str, Any]]:
+    """跨任务汇总死信条目（重试耗尽的条目），按时间倒序；`owner` 非空时按归属过滤。"""
     out: list[dict[str, Any]] = []
     for job in _load_all():
+        if not _visible(job, owner):
+            continue
         for idx, it in enumerate(job.get("items") or []):
             if it.get("status") != "dead":
                 continue
@@ -670,9 +694,9 @@ def list_dead_letters(limit: int = 50) -> list[dict[str, Any]]:
     return out[: max(0, limit)]
 
 
-def requeue_failed(job_id: str) -> dict[str, Any]:
+def requeue_failed(job_id: str, *, owner: str | None = None) -> dict[str, Any]:
     """把任务里的失败/死信条目重置为待办，返回重排数量；供死信重放。"""
-    job = load_job(job_id)
+    job = load_job(job_id, owner=owner)
     if job is None:
         raise ValueError("任务不存在")
     count = 0
@@ -692,13 +716,13 @@ def requeue_failed(job_id: str) -> dict[str, Any]:
     return {"id": job["id"], "status": job["status"], "requeued": count}
 
 
-def resume_job(job_id: str) -> dict[str, Any]:
+def resume_job(job_id: str, *, owner: str | None = None) -> dict[str, Any]:
     """恢复中断任务：把非终态条目统一重置为 pending，等调用方重新 run_job。
 
     用于进程崩溃/重启后任务停在 running、条目停在 running 的场景（没有 failed/dead
     可重放时）。已完成/失败/死信条目保持原样，不会被重跑。
     """
-    job = load_job(job_id)
+    job = load_job(job_id, owner=owner)
     if job is None:
         raise ValueError("任务不存在")
     count = 0
@@ -716,9 +740,12 @@ def resume_job(job_id: str) -> dict[str, Any]:
     return {"id": job["id"], "status": job["status"], "resumed": count}
 
 
-def stats() -> dict[str, Any]:
-    """队列指标：任务/条目状态计数、重试总次数、死信数与入队耗时 P95。"""
-    jobs = _load_all()
+def stats(owner: str | None = None) -> dict[str, Any]:
+    """队列指标：任务/条目状态计数、重试总次数、死信数与入队耗时 P95。
+
+    `owner` 非空时只统计该用户与无主任务；入队耗时是进程级指标不做归属拆分。
+    """
+    jobs = [job for job in _load_all() if _visible(job, owner)]
     items = [it for job in jobs for it in (job.get("items") or [])]
     job_status = Counter((job.get("status") or "pending") for job in jobs)
     item_status = Counter((it.get("status") or "pending") for it in items)

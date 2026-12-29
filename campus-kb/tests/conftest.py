@@ -28,20 +28,26 @@ def embedding_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def signed_in_client(request, monkeypatch: pytest.MonkeyPatch):
+def signed_in_client(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
     """成稿/Agent 接口默认带一个已登录测试用户。
 
     `require_user` 直接依赖 `_auth.token_email`；打桩后测试不用关心 token 登录流程。
-    验证鉴权本身的用例（tests/test_auth.py）会自行清零。
+    验证鉴权/角色/归属本身的用例（test_auth / test_roles / test_ownership）自己建用户与临时库，不走这里。
     """
-    if "test_auth.py" in str(request.node.fspath) or "test_roles.py" in str(request.node.fspath):
+    if any(
+        name in str(request.node.fspath)
+        for name in ("test_auth.py", "test_roles.py", "test_ownership.py")
+    ):
         yield
         return
     from fastapi.testclient import TestClient
 
-    from api import auth
+    from api import auth, db
     from api.main import app
 
+    # 隔离默认关系库：接口鉴权（current_user → users 表）不再读写真实 data/campus.db
+    monkeypatch.setenv("CAMPUS_DATABASE_URL", f"sqlite:///{(tmp_path / 'test-campus.db').as_posix()}")
+    db.init_db()
     monkeypatch.setattr(auth, "token_email", lambda token: "test@campus.local")
     authed = TestClient(app)
     authed.headers["Authorization"] = "Bearer test-token"

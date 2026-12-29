@@ -30,7 +30,7 @@
 | 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 892 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
+| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 899 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
@@ -64,10 +64,12 @@
   - `api/main.py`：`AuthUser` + `current_user`（角色查 `users` 表，改角色立即生效）、`require_role(*roles)` 工厂；管理接口 `GET /api/admin/users`、`POST /api/admin/users/{email}/role`（仅 admin，404/400 处理）
   - 验收：`tests/test_roles.py` 8 条（token 带 role、环境变量授予 admin、editor/viewer 403、匿名 401、升降级即时生效、最后一名 admin 保护、非法角色/未知用户、旧 token 兼容、CLI）；`tests/test_auth.py` 已适配临时库与 `role` 字段；后端全量 880 passed
   - 说明：viewer 对业务写接口的只读限制、资源归属过滤留待 T0.5
-- [ ] **T0.5 资源归属与查询过滤**
-  - sessions / drafts / traces / runs / jobs / finals / feedback 增加 `owner_id`；查询与详情接口统一过滤；admin 可看全部
-  - 验收：两个用户交叉访问返回 404/403；至少 3 条隔离单测（读、写、列表）
-  - 注意：现有前端调用若不带用户身份需同步补（`campus-portal/web/src/lib/api.ts`）
+- [x] **T0.5 资源归属与查询过滤** — 2026-12-29 完成
+  - 存储层（记录自带 `owner` 字段，文件存储不变）：`memory.append(owner=…)`（无主会话首写认领）、`RunRecorder(owner=…)`、`runlog.start_run(owner=…)`（owner 不做 PII 脱敏）、`jobs.create_job/create_skill_job(owner=…)`（owner 进幂等指纹，跨用户同键不重放）、`feedback.record_feedback/save_final(owner=…)`；各 `load/list/stats/get` 支持 `owner` 过滤（本人 + 无主历史，admin 传 None 看全部）；草稿仍按登录邮箱哈希天然隔离
+  - 接口层（`api/main.py`）：`AuthUserDep` + `_owner_scope()` 统一过滤 traces / runs / jobs / finals / feedback（交叉访问详情 404、会话 403、重试 404）；`EditorDep = require_role("admin","editor")` 锁住生成、反馈、最终版、草稿写、任务创建/重试、风格画像审批等写接口，`viewer` 只读可查自己的资源；`memory` 会话归属校验（他人会话 403）
+  - 前端：`api.ts` 的 `postFeedback` / `saveFinal` / `getFinals` 改用 `authFetch`，带登录头
+  - 迁移：`tools/migrate_json_to_db.py` 读取记录 `owner` 并回填关系库 `owner` 列；`conftest.py` 把默认关系库隔离到临时目录，测试不再碰真实 `data/campus.db`
+  - 验收：`tests/test_ownership.py` 6 条（traces/runs/反馈/最终版/任务/会话交叉访问 404/403、admin 全量、无主历史可见、会话认领、viewer 写 403/读 200、任务幂等键按归属隔离）；`tests/test_migrate_json_to_db.py` 补 owner 回填 1 条；后端全量 899 passed；前端 177 passed
 - [ ] **T0.6 生产邮件通道与接口级限流**
   - `auth.py` 验证码发送抽象为 provider（noop / SMTP / 预留 SSO）；登录与发送验证码接口加滑动窗口限流
   - 验收：SMTP provider 用本地捕获服务（如 MailHog）做集成测试；超限返回 429

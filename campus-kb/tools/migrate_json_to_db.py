@@ -56,6 +56,12 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _owner_of(raw: dict[str, Any]) -> str | None:
+    """归属邮箱（T0.5 起记录里带 owner）；无主历史数据返回 None。"""
+    owner = raw.get("owner")
+    return owner.strip().lower() if isinstance(owner, str) and owner.strip() else None
+
+
 def _parse_ts(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
@@ -116,7 +122,7 @@ def _collect_sessions(root: Path) -> tuple[list[dict[str, Any]], int]:
         rows.append(
             {
                 "id": path.stem,
-                "owner": None,
+                "owner": _owner_of(raw),
                 "turns": turns,
                 "brief": brief if isinstance(brief, str) else "",
                 "updated_at": _parse_ts(raw.get("updatedAt")) or _utcnow(),
@@ -181,7 +187,7 @@ def _collect_traces(root: Path) -> tuple[list[dict[str, Any]], int]:
                 "error": None if error is None else str(error),
                 "step_count": len(steps) if isinstance(steps, list) else 0,
                 "total_ms": _parse_int(raw.get("totalMs")),
-                "owner": None,
+                "owner": _owner_of(raw),
                 "payload": raw,
                 "updated_at": _parse_ts(raw.get("updatedAt")) or _utcnow(),
             }
@@ -249,7 +255,7 @@ def _collect_runs(root: Path) -> tuple[list[dict[str, Any]], int]:
                 "started_at": _parse_int(meta.get("at")),
                 "finished_at": None if finished is None else _parse_int(finished),
                 "event_count": len(events),
-                "owner": None,
+                "owner": _owner_of(meta),
                 "meta": meta,
                 "events": events,
                 "summary": summary,
@@ -279,7 +285,7 @@ def _collect_jobs(root: Path) -> tuple[list[dict[str, Any]], int]:
                 ),
                 "style": str(raw.get("style") or "auto"),
                 "status": str(raw.get("status") or "pending"),
-                "owner": None,
+                "owner": _owner_of(raw),
                 "created_at": created,
                 "updated_at": _parse_ts(raw.get("updatedAt")) or created,
                 "payload": raw,
@@ -305,7 +311,7 @@ def _collect_finals(root: Path) -> tuple[list[dict[str, Any]], int]:
                 "platform": str(raw.get("platform") or "wechat"),
                 "style": str(raw.get("style") or "auto"),
                 "mode": str(raw.get("mode") or ""),
-                "owner": None,
+                "owner": _owner_of(raw),
                 "payload": raw,
             }
         )
@@ -349,7 +355,7 @@ def _collect_feedback(root: Path) -> tuple[list[dict[str, Any]], int]:
             "session_id": str(entry.get("sessionId") or "")[:64],
             "instruction": str(entry.get("instruction") or ""),
             "note": str(entry.get("note") or ""),
-            "owner": None,
+            "owner": _owner_of(entry),
         }
     return list(rows.values()), skipped
 

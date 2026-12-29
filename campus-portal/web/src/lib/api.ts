@@ -1123,7 +1123,7 @@ export interface FeedbackPayload {
 export async function postFeedback(
   payload: FeedbackPayload,
 ): Promise<{ id: string; at: string; rating: string }> {
-  const r = await fetch('/api/feedback', {
+  const r = await authFetch('/api/feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -1156,7 +1156,7 @@ export interface FinalVersion {
 
 /** 把这一版保存为最终版（可发布版），返回记录。 */
 export async function saveFinal(payload: SaveFinalPayload): Promise<FinalVersion> {
-  const r = await fetch('/api/final', {
+  const r = await authFetch('/api/final', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -1170,7 +1170,7 @@ export async function saveFinal(payload: SaveFinalPayload): Promise<FinalVersion
 
 /** 列出已保存的最终版（摘要）。 */
 export async function getFinals(): Promise<{ total: number; items: readonly FinalVersion[] }> {
-  const r = await fetch('/api/final');
+  const r = await authFetch('/api/final');
   if (!r.ok) throw new Error(`最终版列表失败：${r.status}`);
   return (await r.json()) as { total: number; items: readonly FinalVersion[] };
 }

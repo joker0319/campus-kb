@@ -1332,6 +1332,7 @@ async def run_multi_agent(
     max_rounds: int | None = None,
     budget_limit: int | None = None,
     token_budget: int | None = None,
+    owner: str | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     on_token: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
@@ -1339,6 +1340,7 @@ async def run_multi_agent(
 
     budget_limit 按模型调用次数计费；token_budget 为可选的 token 上限（0/None 走环境变量，
     环境变量也为 0 时不启用），超出后不再派发需要模型调用（cost>0）的后续任务。
+    `owner` 为发起者邮箱，写入 runlog 用于运行列表/详情/统计的归属过滤。
     """
     cfg = settings or deepseek.get_settings()
     if not cfg.configured:
@@ -1393,6 +1395,7 @@ async def run_multi_agent(
         agents=agent_infos,
         budget=resolved_budget,
         max_rounds=resolved_rounds,
+        owner=owner or "",
     )
     try:
         outcome = await run_event_driven(
@@ -1512,6 +1515,7 @@ async def run_multi_agent_stream(
     max_rounds: int | None = None,
     budget_limit: int | None = None,
     token_budget: int | None = None,
+    owner: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """流式版本：meta → 任务板事件 + 回复增量 token → acceptance → done。
 
@@ -1543,6 +1547,7 @@ async def run_multi_agent_stream(
                 max_rounds=max_rounds,
                 budget_limit=budget_limit,
                 token_budget=token_budget,
+                owner=owner,
                 on_event=emit,
                 on_token=on_token,
             )

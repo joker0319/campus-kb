@@ -43,14 +43,20 @@ def new_run_id() -> str:
     return f"tr-{_now_ms()}-{os.urandom(2).hex()}"
 
 
-def load_run(run_id: str) -> dict[str, Any] | None:
-    """读取一次运行记录；不存在或损坏返回 None（非法 id 抛 ValueError，由接口层转 400）。"""
+def load_run(run_id: str, owner: str | None = None) -> dict[str, Any] | None:
+    """读取一次运行记录；不存在、损坏或不属于 `owner` 时返回 None。
+
+    `owner=None` 不做归属过滤（admin 或内部调用）；无主历史记录对登录用户可见
+    （`owner not in (None, owner)` 才拦截），保证升级前的旧数据还能查。
+    """
     path = _run_path(run_id)  # 先校验 id，避免把 ValueError 当读盘失败吞掉
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(raw, dict) or not raw.get("runId"):
+        return None
+    if owner is not None and raw.get("owner") not in (None, owner):
         return None
     return raw
 
@@ -75,8 +81,8 @@ def save_run(record: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def list_runs(limit: int = 20) -> list[dict[str, Any]]:
-    """列出最近的运行（摘要，按时间倒序）。"""
+def list_runs(limit: int = 20, owner: str | None = None) -> list[dict[str, Any]]:
+    """列出最近的运行（摘要，按时间倒序）；`owner` 非空时只返回该用户与无主记录。"""
     try:
         files = list(trace_dir().glob("*.json"))
     except OSError:
@@ -88,6 +94,8 @@ def list_runs(limit: int = 20) -> list[dict[str, Any]]:
         except (OSError, ValueError):
             continue
         if not isinstance(raw, dict) or not raw.get("runId"):
+            continue
+        if owner is not None and raw.get("owner") not in (None, owner):
             continue
         items.append(summarize(raw))
     items.sort(key=lambda x: x.get("at") or 0, reverse=True)
@@ -114,7 +122,15 @@ def summarize(record: dict[str, Any]) -> dict[str, Any]:
 class RunRecorder:
     """一次运行的记录器：每次 step/完成都落盘，中途崩溃也留得下已有步骤。"""
 
-    def __init__(self, *, topic: str, platform: str, style: str, auto_revise: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        topic: str,
+        platform: str,
+        style: str,
+        auto_revise: bool = True,
+        owner: str = "",
+    ) -> None:
         self.run_id = new_run_id()
         self._started = _now_ms()
         self.record: dict[str, Any] = {
@@ -128,6 +144,8 @@ class RunRecorder:
             "ok": False,
             "error": None,
         }
+        if owner:
+            self.record["owner"] = owner
         self._last_ms = self._started
         self._persist()
 

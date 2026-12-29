@@ -166,6 +166,39 @@ def test_collect_parses_each_store(tmp_path):
     assert tables["audit"] == []
 
 
+def test_collect_carries_owner_into_db(tmp_path):
+    """T0.5 起记录带 owner：导入脚本要把归属回填到关系库 owner 列（邮箱大小写归一）。"""
+    root = tmp_path / "data"
+    _write_json(root / "sessions" / "s-owner.json", {"turns": [], "brief": "", "owner": "Alice@Example.com"})
+    _write_json(root / "traces" / "tr-owner.json", {"runId": "tr-owner", "owner": "alice@example.com", "steps": []})
+    _write(
+        root / "runs" / "ma-owner.jsonl",
+        json.dumps({"record": "run", "runId": "ma-owner", "owner": "alice@example.com"}) + "\n",
+    )
+    _write_json(root / "jobs" / "job-owner.json", {"id": "job-owner", "owner": "alice@example.com", "items": []})
+    _write_json(
+        root / "finals" / "fin-owner.json",
+        {"id": "fin-owner", "owner": "alice@example.com", "article": {"title": "t"}},
+    )
+    _write(
+        root / "feedback.jsonl",
+        json.dumps({"id": "fb-owner", "rating": "up", "owner": "alice@example.com"}) + "\n",
+    )
+
+    tables, _ = migrate.collect(root)
+    for table in ("sessions", "traces", "runs", "jobs", "finals", "feedback"):
+        assert tables[table][0]["owner"] == "alice@example.com", table
+
+    # 无 owner 字段的旧记录保持 None（无主历史数据）
+    legacy = tmp_path / "legacy"
+    _fixture_data(legacy)
+    legacy_tables, _ = migrate.collect(legacy)
+    assert legacy_tables["traces"][0]["owner"] is None
+    assert legacy_tables["runs"][0]["owner"] is None
+    assert legacy_tables["jobs"][0]["owner"] is None
+    assert legacy_tables["feedback"][0]["owner"] is None
+
+
 def test_write_rows_is_idempotent(tmp_path):
     data_root = tmp_path / "data"
     _fixture_data(data_root)

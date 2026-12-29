@@ -13,7 +13,7 @@
 
 字段约定：摘要/列表接口常读的字段单独成列并建索引，完整记录原文保留在
 `payload`（或 `meta/events/summary`）JSON 列里，导入导出可无损对回 JSON。
-`owner` 均为可空列，等 T0.5 做归属隔离时开始填值，避免再次改表。
+`owner` 归属邮箱列：T0.5 起业务落盘记录自带 owner，导入脚本会回填到这里；业务读写切到关系库后可直接用它做归属过滤（无主为历史数据）。
 """
 
 from __future__ import annotations

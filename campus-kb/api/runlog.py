@@ -49,7 +49,11 @@ def _append(run_id: str, record: dict[str, Any]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # 落盘前统一做 PII 脱敏：问题原文、事件消息、收尾汇总都不带原样手机号/邮箱/证件号
-        line = json.dumps(privacy.sanitize_obj(record), ensure_ascii=False, separators=(",", ":"))
+        clean = privacy.sanitize_obj(record)
+        if isinstance(clean, dict) and "owner" in record:
+            # 归属邮箱是权限标识而非正文 PII，保持原样才能按 owner 做查询过滤
+            clean["owner"] = record["owner"]
+        line = json.dumps(clean, ensure_ascii=False, separators=(",", ":"))
         with path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except (OSError, TypeError, ValueError):
@@ -65,23 +69,24 @@ def start_run(
     agents: list[dict[str, Any]] | None = None,
     budget: int | None = None,
     max_rounds: int | None = None,
+    owner: str = "",
 ) -> None:
-    """写入一次运行的头部记录。"""
-    _append(
-        run_id,
-        {
-            "record": "run",
-            "runId": run_id,
-            "at": _now_ms(),
-            "startedAt": datetime.now(timezone.utc).isoformat(),
-            "question": privacy.sanitize_text(str(question or ""))[:MAX_QUESTION_CHARS],
-            "runtime": runtime,
-            "model": model,
-            "agents": agents or [],
-            "budget": budget,
-            "maxRounds": max_rounds,
-        },
-    )
+    """写入一次运行的头部记录；`owner` 为发起者邮箱（用于归属过滤）。"""
+    record: dict[str, Any] = {
+        "record": "run",
+        "runId": run_id,
+        "at": _now_ms(),
+        "startedAt": datetime.now(timezone.utc).isoformat(),
+        "question": privacy.sanitize_text(str(question or ""))[:MAX_QUESTION_CHARS],
+        "runtime": runtime,
+        "model": model,
+        "agents": agents or [],
+        "budget": budget,
+        "maxRounds": max_rounds,
+    }
+    if owner:
+        record["owner"] = owner
+    _append(run_id, record)
 
 
 def append_event(run_id: str, event: dict[str, Any]) -> None:
@@ -134,8 +139,11 @@ def _iter_runs() -> Iterator[tuple[dict[str, Any], list[dict[str, Any]], dict[st
         yield meta, events, summary
 
 
-def load_run(run_id: str) -> dict[str, Any] | None:
-    """读取一次运行：头部 + 全部事件 + 汇总；不存在/损坏返回 None（非法 id 抛 ValueError）。"""
+def load_run(run_id: str, owner: str | None = None) -> dict[str, Any] | None:
+    """读取一次运行：头部 + 全部事件 + 汇总；不存在/损坏/不属于 `owner` 返回 None。
+
+    `owner=None` 不做归属过滤；无主历史记录对登录用户可见，有主记录仅本人与 admin 可读。
+    """
     path = _run_path(run_id)
     try:
         text = path.read_text(encoding="utf-8")
@@ -143,6 +151,8 @@ def load_run(run_id: str) -> dict[str, Any] | None:
         return None
     meta, events, summary = _parse_lines(text)
     if not meta.get("runId"):
+        return None
+    if owner is not None and meta.get("owner") not in (None, owner):
         return None
     return {
         **meta,
@@ -175,9 +185,17 @@ def _summarize(
     }
 
 
-def list_runs(limit: int = 20) -> list[dict[str, Any]]:
-    """最近 N 次运行摘要，按开始时间倒序。"""
-    items = [_summarize(meta, events, summary) for meta, events, summary in _iter_runs()]
+def _visible(meta: dict[str, Any], owner: str | None) -> bool:
+    return owner is None or meta.get("owner") in (None, owner)
+
+
+def list_runs(limit: int = 20, owner: str | None = None) -> list[dict[str, Any]]:
+    """最近 N 次运行摘要，按开始时间倒序；`owner` 非空时只返回该用户与无主记录。"""
+    items = [
+        _summarize(meta, events, summary)
+        for meta, events, summary in _iter_runs()
+        if _visible(meta, owner)
+    ]
     items.sort(key=lambda x: x.get("at") or 0, reverse=True)
     return items[: max(0, limit)]
 
@@ -214,8 +232,11 @@ def _add_usage(bucket: dict[str, dict[str, int]], key: str, entry: dict[str, Any
     item["totalTokens"] += int(entry.get("totalTokens") or 0)
 
 
-def stats() -> dict[str, Any]:
-    """聚合全部运行记录：采纳率、平均轮次/耗时、token 总量、按 Agent/模型/意图分布。"""
+def stats(owner: str | None = None) -> dict[str, Any]:
+    """聚合运行记录：采纳率、平均轮次/耗时、token 总量、按 Agent/模型/意图分布。
+
+    `owner` 非空时只统计该用户与无主记录；admin 传 None 看全局。
+    """
     total = 0
     accepted = 0
     vetoed = 0
@@ -229,6 +250,8 @@ def stats() -> dict[str, Any]:
     by_intent: dict[str, int] = {}
 
     for meta, events, summary in _iter_runs():
+        if not _visible(meta, owner):
+            continue
         total += 1
         event_count += len(events)
         s = summary or {}

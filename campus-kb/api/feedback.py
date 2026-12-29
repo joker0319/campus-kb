@@ -63,8 +63,12 @@ def record_feedback(
     session_id: str = "",
     instruction: str = "",
     note: str = "",
+    owner: str = "",
 ) -> dict[str, Any]:
-    """追加一条成稿反馈。rating 只能是 up / down。返回落盘的那条记录。"""
+    """追加一条成稿反馈。rating 只能是 up / down。返回落盘的那条记录。
+
+    `owner` 为提交者邮箱（登录用户），写进记录用于按归属过滤与统计。
+    """
     if rating not in RATING_VALUES:
         raise ValueError("rating 只能是 up 或 down")
     if session_id:
@@ -81,6 +85,8 @@ def record_feedback(
         "instruction": instruction[:200],
         "note": note[:500],
     }
+    if owner:
+        entry["owner"] = owner
     target = _feedback_file()
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -92,8 +98,11 @@ def record_feedback(
     return entry
 
 
-def load_feedback() -> list[dict[str, Any]]:
-    """读全部反馈；文件缺失/损坏行跳过，不阻断接口。"""
+def load_feedback(owner: str | None = None) -> list[dict[str, Any]]:
+    """读反馈；文件缺失/损坏行跳过，不阻断接口。
+
+    `owner` 非空时只返回该用户的反馈与无主历史反馈（admin 传 None 看全部）。
+    """
     path = _feedback_file()
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -108,14 +117,17 @@ def load_feedback() -> list[dict[str, Any]]:
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and entry.get("rating") in RATING_VALUES:
-            out.append(entry)
+        if not isinstance(entry, dict) or entry.get("rating") not in RATING_VALUES:
+            continue
+        if owner is not None and entry.get("owner") not in (None, owner):
+            continue
+        out.append(entry)
     return out
 
 
-def summary() -> dict[str, Any]:
+def summary(owner: str | None = None) -> dict[str, Any]:
     """反馈汇总：总条数、好评率、按平台/模式的拆分，供 README 或看板使用。"""
-    rows = load_feedback()
+    rows = load_feedback(owner=owner)
     total = len(rows)
     up = sum(1 for r in rows if r["rating"] == "up")
     down = total - up
@@ -141,10 +153,11 @@ def summary() -> dict[str, Any]:
 
 # ---------- 最终版 ----------
 
-def save_final(payload: dict[str, Any]) -> dict[str, Any]:
+def save_final(payload: dict[str, Any], *, owner: str = "") -> dict[str, Any]:
     """把一版稿子保存为最终版。返回带 id 的记录；payload 至少含 article/sources。
 
     最终版只存「可发布内容 + 来源」，不存对话轨迹；id 由调用方给或自动生成。
+    `owner` 为保存者邮箱，写进记录用于归属过滤。
     """
     final_id = str(payload.get("id") or f"fin-{uuid.uuid4().hex[:12]}")
     _check_id(final_id, "finalId")
@@ -164,6 +177,8 @@ def save_final(payload: dict[str, Any]) -> dict[str, Any]:
         "plain": str(payload.get("plain") or ""),
         "sources": payload.get("sources") or [],
     }
+    if owner:
+        record["owner"] = owner
     target = _final_path(final_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(f".{os.getpid()}.tmp")
@@ -176,8 +191,11 @@ def save_final(payload: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
-def list_finals() -> list[dict[str, Any]]:
-    """列出最终版（按保存时间倒序）；只返回摘要，正文按需读取。"""
+def list_finals(owner: str | None = None) -> list[dict[str, Any]]:
+    """列出最终版（按保存时间倒序）；只返回摘要，正文按需读取。
+
+    `owner` 非空时只返回该用户保存的与无主历史最终版（admin 传 None 看全部）。
+    """
     root = _finals_dir()
     if not root.is_dir():
         return []
@@ -189,6 +207,8 @@ def list_finals() -> list[dict[str, Any]]:
             continue
         if not isinstance(data, dict) or not data.get("id"):
             continue
+        if owner is not None and data.get("owner") not in (None, owner):
+            continue
         items.append({
             "id": data["id"], "at": data.get("at", ""), "topic": data.get("topic", ""),
             "title": data.get("title", ""), "platform": data.get("platform", ""),
@@ -198,12 +218,16 @@ def list_finals() -> list[dict[str, Any]]:
     return items
 
 
-def get_final(final_id: str) -> dict[str, Any] | None:
-    """读取最终版全文；非法 id 返回 None（不抛错，方便接口 404）。"""
+def get_final(final_id: str, owner: str | None = None) -> dict[str, Any] | None:
+    """读取最终版全文；非法 id、不存在或不属于 `owner` 返回 None（接口层转 404）。"""
     if not ID_RE.fullmatch(final_id or ""):
         return None
     try:
         data = json.loads(_final_path(final_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if owner is not None and data.get("owner") not in (None, owner):
+        return None
+    return data

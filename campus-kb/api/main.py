@@ -209,6 +209,21 @@ def require_role(*allowed: str) -> Callable[[Request], AuthUser]:
 
 
 AdminDep = Annotated[AuthUser, Depends(require_role("admin"))]
+EditorDep = Annotated[AuthUser, Depends(require_role("admin", "editor"))]
+
+
+def _owner_scope(user: AuthUser) -> str | None:
+    """归属过滤范围：admin 看全部（None）；其余用户只看自己与无主历史记录。"""
+    return None if user.role == "admin" else user.email
+
+
+def _session_guard(session_id: str, user: AuthUser) -> None:
+    """会话归属校验：属于他人返回 403；无主历史会话允许访问（写入时认领）。"""
+    if user.role == "admin":
+        return
+    owner = memory.owner_of(session_id)
+    if owner is not None and owner != user.email:
+        raise HTTPException(status_code=403, detail="无权访问该会话")
 
 
 def _source_by_id() -> dict[str, str]:
@@ -434,19 +449,24 @@ async def chat(req: ChatRequest, engine: EngineDep, user: UserDep) -> ChatRespon
     return ChatResponse(**result)
 
 
-def _agent_history(req: AgentRequest) -> list[dict]:
+def _agent_history(req: AgentRequest, user: AuthUser) -> list[dict]:
     """有会话记忆时以服务端为准；首次会话或无 sessionId 时兼容前端传入的 history。"""
-    stored = memory.load(req.sessionId) if req.sessionId else []
+    if not req.sessionId:
+        return [m.model_dump() for m in req.history]
+    _session_guard(req.sessionId, user)
+    stored = memory.load(req.sessionId)
     return stored or [m.model_dump() for m in req.history]
 
 
-def _agent_context(req: AgentRequest) -> tuple[list[dict], str]:
+def _agent_context(req: AgentRequest, user: AuthUser) -> tuple[list[dict], str]:
     """受限上下文：返回（最近若干轮原文, 早前对话摘要 brief）。
 
     有服务端会话记忆时用 memory.context()：最近轮次原文 + 受限摘要；
     首次会话或无 sessionId 时用前端传入 history，摘要为空。
+    会话属于他人时直接 403（不返回对方历史，也不允许继续写入）。
     """
     if req.sessionId:
+        _session_guard(req.sessionId, user)
         ctx = memory.context(req.sessionId)
         if ctx["turns"]:
             return ctx["turns"], ctx["brief"]
@@ -454,14 +474,14 @@ def _agent_context(req: AgentRequest) -> tuple[list[dict], str]:
 
 
 @app.post("/api/agent")
-async def agent_chat(req: AgentRequest, engine: EngineDep, user: UserDep) -> AgentResponse:
+async def agent_chat(req: AgentRequest, engine: EngineDep, user: EditorDep) -> AgentResponse:
     """Agent 助手：模型自选工具，工具在后端确定性执行，结果回灌后生成回答。
 
     工具轨迹（steps）一并返回前端展示；校验类结论以规则引擎输出为准。
     未配置密钥 503；上游失败 502。
     """
     try:
-        history, brief = _agent_context(req)
+        history, brief = _agent_context(req, user)
         result = await agent.run_agent(
             req.message, engine[0], history, session_id=req.sessionId or None, brief=brief
         )
@@ -470,12 +490,12 @@ async def agent_chat(req: AgentRequest, engine: EngineDep, user: UserDep) -> Age
     except deepseek.DeepSeekUnavailable as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if req.sessionId:
-        memory.append(req.sessionId, req.message, result["answer"])
+        memory.append(req.sessionId, req.message, result["answer"], owner=user.email)
     return AgentResponse(**result)
 
 
 @app.post("/api/agent/stream")
-async def agent_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
+async def agent_stream(req: AgentRequest, engine: EngineDep, user: EditorDep) -> StreamingResponse:
     """助手流式问答（SSE）：工具轨迹与回答增量实时下发。
 
     事件序列：`meta`（模型名）→ 每次工具调用先 `toolstart`、完成再 `step` →
@@ -488,7 +508,7 @@ async def agent_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> S
             detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥",
         )
 
-    history, brief = _agent_context(req)
+    history, brief = _agent_context(req, user)
 
     async def frames():
         try:
@@ -497,7 +517,7 @@ async def agent_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> S
             ):
                 if event.get("type") == "done" and req.sessionId:
                     answer = (event.get("result") or {}).get("answer", "")
-                    memory.append(req.sessionId, req.message, answer)
+                    memory.append(req.sessionId, req.message, answer, owner=user.email)
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except (
             deepseek.DeepSeekUnavailable,
@@ -522,8 +542,9 @@ async def agent_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> S
 
 
 @app.delete("/api/agent/memory/{session_id}")
-async def clear_agent_memory(session_id: str, user: UserDep) -> dict[str, bool]:
-    """清空会话记忆，供前端「新对话」调用；非法 id 视为无记录，不报错。"""
+async def clear_agent_memory(session_id: str, user: EditorDep) -> dict[str, bool]:
+    """清空会话记忆，供前端「新对话」调用；非法 id 视为无记录，不报错；他人会话返回 403。"""
+    _session_guard(session_id, user)
     memory.clear(session_id)
     return {"ok": True}
 
@@ -535,16 +556,17 @@ def list_agents(user: UserDep) -> AgentsResponse:
 
 
 @app.post("/api/agent/multi", response_model=MultiAgentResponse)
-async def agent_multi(req: AgentRequest, engine: EngineDep, user: UserDep) -> MultiAgentResponse:
+async def agent_multi(req: AgentRequest, engine: EngineDep, user: EditorDep) -> MultiAgentResponse:
     """多 Agent 协作（event_driven_multi_agent）：共享任务板 + 能力声明 + 协调器控制。
 
     与 /api/agent 并存：这里固定走事件驱动多 Agent 运行时，返回任务板、事件流与最终验收。
     未配置密钥 503；上游失败 502；参数校验失败 400。
     """
     try:
-        history, brief = _agent_context(req)
+        history, brief = _agent_context(req, user)
         result = await multi_agent.run_multi_agent(
-            req.message, engine[0], history=history, session_id=req.sessionId or None, brief=brief
+            req.message, engine[0], history=history, session_id=req.sessionId or None, brief=brief,
+            owner=user.email,
         )
     except deepseek.DeepSeekNotConfigured as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -553,12 +575,12 @@ async def agent_multi(req: AgentRequest, engine: EngineDep, user: UserDep) -> Mu
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if req.sessionId:
-        memory.append(req.sessionId, req.message, result["answer"])
+        memory.append(req.sessionId, req.message, result["answer"], owner=user.email)
     return MultiAgentResponse(**result)
 
 
 @app.post("/api/agent/multi/stream")
-async def agent_multi_stream(req: AgentRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
+async def agent_multi_stream(req: AgentRequest, engine: EngineDep, user: EditorDep) -> StreamingResponse:
     """多 Agent 协作流式版（SSE）：meta → 任务板事件 → acceptance → done。
 
     事件类型：run.started / task.published / task.claimed / task.completed /
@@ -571,16 +593,17 @@ async def agent_multi_stream(req: AgentRequest, engine: EngineDep, user: UserDep
             detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥",
         )
 
-    history, brief = _agent_context(req)
+    history, brief = _agent_context(req, user)
 
     async def frames():
         try:
             async for event in multi_agent.run_multi_agent_stream(
-                req.message, engine[0], history=history, session_id=req.sessionId or None, brief=brief
+                req.message, engine[0], history=history, session_id=req.sessionId or None, brief=brief,
+                owner=user.email,
             ):
                 if event.get("type") == "done" and req.sessionId:
                     answer = (event.get("result") or {}).get("answer", "")
-                    memory.append(req.sessionId, req.message, answer)
+                    memory.append(req.sessionId, req.message, answer, owner=user.email)
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except (
             deepseek.DeepSeekUnavailable,
@@ -605,7 +628,7 @@ async def agent_multi_stream(req: AgentRequest, engine: EngineDep, user: UserDep
 
 
 @app.post("/api/compose")
-async def compose(req: ComposeRequest, engine: EngineDep, user: UserDep) -> ComposeResponse:
+async def compose(req: ComposeRequest, engine: EngineDep, user: EditorDep) -> ComposeResponse:
     """文章生成：检索知识库 → DeepSeek 成稿 → 后端校验出处与规范。
 
     模型只用检索到的编号素材写稿；无出处的段落会被标记，不冒充有据。
@@ -624,7 +647,7 @@ async def compose(req: ComposeRequest, engine: EngineDep, user: UserDep) -> Comp
 
 
 @app.post("/api/compose/stream")
-async def compose_stream(req: ComposeRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
+async def compose_stream(req: ComposeRequest, engine: EngineDep, user: EditorDep) -> StreamingResponse:
     """流式成稿（SSE），让写文章页能边生成边显示。
 
     事件序列：`meta`（定下的文体）→ 若干 `delta`（模型原始 JSON 片段）→ `done`（完整结果，
@@ -663,7 +686,7 @@ async def compose_stream(req: ComposeRequest, engine: EngineDep, user: UserDep) 
 
 
 @app.post("/api/pipeline/outline")
-async def pipeline_outline(req: OutlineRequest, engine: EngineDep, user: UserDep) -> dict:
+async def pipeline_outline(req: OutlineRequest, engine: EngineDep, user: EditorDep) -> dict:
     """只生成大纲（不调成稿模型）：给前端「确认后再输出」用。"""
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
@@ -678,7 +701,7 @@ async def pipeline_outline(req: OutlineRequest, engine: EngineDep, user: UserDep
 
 
 @app.post("/api/pipeline/outline/revise")
-async def pipeline_outline_revise(req: OutlineReviseRequest, engine: EngineDep, user: UserDep) -> dict:
+async def pipeline_outline_revise(req: OutlineReviseRequest, engine: EngineDep, user: EditorDep) -> dict:
     """按用户要求改大纲（不写正文），返回修改后的完整大纲。"""
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
@@ -699,7 +722,7 @@ async def pipeline_outline_revise(req: OutlineReviseRequest, engine: EngineDep, 
 
 
 @app.post("/api/pipeline/stream")
-async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep) -> StreamingResponse:
+async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: EditorDep) -> StreamingResponse:
     """一键成稿（SSE）：检索 → 成稿 → 发前检查 → 自动修订 → 导出，全程可见。
 
     事件序列：`meta`（步骤清单 + 文体）→ `step`（每步完成）与 `delta`（成稿增量）
@@ -718,6 +741,7 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
         platform=req.platform,
         style=req.style,
         auto_revise=req.autoRevise,
+        owner=user.email,
     )
 
     async def frames():
@@ -775,17 +799,20 @@ async def pipeline_stream(req: PipelineRequest, engine: EngineDep, user: UserDep
 
 
 @app.get("/api/traces", response_model=TraceListResponse)
-def list_traces(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> TraceListResponse:
-    """最近 N 次成稿流水线运行（摘要，按时间倒序）。"""
-    runs = [TraceRun(**x) for x in trace_store.list_runs(limit=limit)]
+def list_traces(user: AuthUserDep, limit: int = Query(default=20, ge=1, le=100)) -> TraceListResponse:
+    """最近 N 次成稿流水线运行（摘要，按时间倒序）；只返回本人与无主历史记录（admin 看全部）。"""
+    runs = [
+        TraceRun(**x)
+        for x in trace_store.list_runs(limit=limit, owner=_owner_scope(user))
+    ]
     return TraceListResponse(total=len(runs), items=runs)
 
 
 @app.get("/api/traces/{run_id}")
-def get_trace(run_id: str, user: UserDep) -> dict:
-    """一次运行的完整步骤（含每步耗时与摘要）。"""
+def get_trace(run_id: str, user: AuthUserDep) -> dict:
+    """一次运行的完整步骤（含每步耗时与摘要）；看不到不属于自己的记录（404）。"""
     try:
-        record = trace_store.load_run(run_id)
+        record = trace_store.load_run(run_id, owner=_owner_scope(user))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if record is None:
@@ -797,23 +824,26 @@ def get_trace(run_id: str, user: UserDep) -> dict:
 
 
 @app.get("/api/runs", response_model=RunListResponse)
-def list_agent_runs(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> RunListResponse:
-    """最近 N 次多 Agent 运行摘要（按开始时间倒序）。"""
-    items = [RunSummary(**x) for x in runlog.list_runs(limit=limit)]
+def list_agent_runs(user: AuthUserDep, limit: int = Query(default=20, ge=1, le=100)) -> RunListResponse:
+    """最近 N 次多 Agent 运行摘要（按开始时间倒序）；只返回本人与无主历史记录（admin 看全部）。"""
+    items = [
+        RunSummary(**x)
+        for x in runlog.list_runs(limit=limit, owner=_owner_scope(user))
+    ]
     return RunListResponse(total=len(items), items=items)
 
 
 @app.get("/api/runs/stats", response_model=RunStatsResponse)
-def agent_run_stats(user: UserDep) -> RunStatsResponse:
-    """多 Agent 运行聚合指标：采纳率、平均轮次/耗时、token、按 Agent/模型/意图分布。"""
-    return RunStatsResponse(**runlog.stats())
+def agent_run_stats(user: AuthUserDep) -> RunStatsResponse:
+    """多 Agent 运行聚合指标（按归属过滤）：采纳率、平均轮次/耗时、token、分布。"""
+    return RunStatsResponse(**runlog.stats(owner=_owner_scope(user)))
 
 
 @app.get("/api/runs/{run_id}")
-def get_agent_run(run_id: str, user: UserDep) -> dict:
-    """一次多 Agent 运行的完整记录：头部信息 + 事件流 + 收尾汇总。"""
+def get_agent_run(run_id: str, user: AuthUserDep) -> dict:
+    """一次多 Agent 运行的完整记录：头部信息 + 事件流 + 收尾汇总；非本人记录 404。"""
     try:
-        record = runlog.load_run(run_id)
+        record = runlog.load_run(run_id, owner=_owner_scope(user))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if record is None:
@@ -822,7 +852,7 @@ def get_agent_run(run_id: str, user: UserDep) -> dict:
 
 
 @app.post("/api/compose/revise")
-async def revise(req: ReviseRequest, engine: EngineDep, user: UserDep) -> ReviseResponse:
+async def revise(req: ReviseRequest, engine: EngineDep, user: EditorDep) -> ReviseResponse:
     """改稿：在已有草稿上按指令继续改，沿用原素材编号，只重跑出处与规范检查。
 
     无状态设计——上一版 article 与 sources 由前端带回，服务端不缓存草稿。
@@ -869,7 +899,7 @@ async def revise(req: ReviseRequest, engine: EngineDep, user: UserDep) -> Revise
 
 
 @app.post("/api/skills/plan")
-async def skill_plan(req: SkillPlanRequest, engine: EngineDep, user: UserDep) -> dict:
+async def skill_plan(req: SkillPlanRequest, engine: EngineDep, user: EditorDep) -> dict:
     """内容策划：按节点给选题清单，落草稿文件。"""
     try:
         return await skill_services.plan_content(
@@ -885,7 +915,7 @@ async def skill_plan(req: SkillPlanRequest, engine: EngineDep, user: UserDep) ->
 
 
 @app.post("/api/skills/news")
-async def skill_news(req: SkillNewsRequest, engine: EngineDep, user: UserDep) -> dict:
+async def skill_news(req: SkillNewsRequest, engine: EngineDep, user: EditorDep) -> dict:
     """新闻稿：要素卡走现有成稿流水线（news 文体），落草稿文件。"""
     try:
         return await skill_services.write_news(
@@ -902,7 +932,7 @@ async def skill_news(req: SkillNewsRequest, engine: EngineDep, user: UserDep) ->
 
 
 @app.post("/api/skills/speech")
-async def skill_speech(req: SkillSpeechRequest, engine: EngineDep, user: UserDep) -> dict:
+async def skill_speech(req: SkillSpeechRequest, engine: EngineDep, user: EditorDep) -> dict:
     """校长致辞：按活动要素写致辞稿，落草稿文件。"""
     try:
         return await skill_services.write_speech(
@@ -926,7 +956,7 @@ def list_skills(user: UserDep) -> dict:
 
 
 @app.post("/api/skills/run")
-async def run_skill(req: SkillRunRequest, engine: EngineDep, user: UserDep) -> dict:
+async def run_skill(req: SkillRunRequest, engine: EngineDep, user: EditorDep) -> dict:
     """按注册名执行 skill（动态分发）；停用、未注册或参数缺失返回 422。"""
     try:
         return await skill_registry.run_skill(req.skill, req.params, rules=engine[0])
@@ -978,14 +1008,14 @@ def archive_article(file: str) -> ArchiveArticleResponse:
 # ---------- 成稿反馈与最终版（P3 闭环） ----------
 
 @app.post("/api/feedback", response_model=FeedbackResponse)
-def create_feedback(req: FeedbackRequest) -> FeedbackResponse:
-    """对一版成稿点👍/👎；只记录，不影响生成。"""
+def create_feedback(req: FeedbackRequest, user: EditorDep) -> FeedbackResponse:
+    """对一版成稿点👍/👎；只记录，不影响生成；归属记当前登录用户。"""
     try:
         entry = feedback.record_feedback(
             req.rating,
             title=req.title, platform=req.platform, style=req.style,
             mode=req.mode, session_id=req.sessionId, instruction=req.instruction,
-            note=req.note,
+            note=req.note, owner=user.email,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -993,35 +1023,35 @@ def create_feedback(req: FeedbackRequest) -> FeedbackResponse:
 
 
 @app.get("/api/feedback/summary", response_model=FeedbackSummary)
-def feedback_summary() -> FeedbackSummary:
-    """反馈汇总：好评率与按平台/模式的拆分，用于判断哪类稿子更常被否。"""
-    return FeedbackSummary(**feedback.summary())
+def feedback_summary(user: AuthUserDep) -> FeedbackSummary:
+    """反馈汇总（按归属过滤，admin 看全局）：好评率与按平台/模式的拆分。"""
+    return FeedbackSummary(**feedback.summary(owner=_owner_scope(user)))
 
 
 @app.post("/api/final", response_model=FinalDetail)
-def create_final(req: SaveFinalRequest) -> FinalDetail:
-    """把当前这一版保存为最终版（可发布版）。"""
+def create_final(req: SaveFinalRequest, user: EditorDep) -> FinalDetail:
+    """把当前这一版保存为最终版（可发布版），归属记当前登录用户。"""
     payload = req.model_dump()
     payload["article"] = req.article
     payload["sources"] = [s.model_dump() for s in req.sources]
     try:
-        record = feedback.save_final(payload)
+        record = feedback.save_final(payload, owner=user.email)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return FinalDetail(**record)
 
 
 @app.get("/api/final", response_model=FinalListResponse)
-def list_finals() -> FinalListResponse:
-    """列出所有最终版（摘要，按保存时间倒序）。"""
-    items = [FinalVersion(**x) for x in feedback.list_finals()]
+def list_finals(user: AuthUserDep) -> FinalListResponse:
+    """列出最终版（摘要，按保存时间倒序）；只返回本人与无主历史记录（admin 看全部）。"""
+    items = [FinalVersion(**x) for x in feedback.list_finals(owner=_owner_scope(user))]
     return FinalListResponse(total=len(items), items=items)
 
 
 @app.get("/api/final/{final_id}", response_model=FinalDetail)
-def get_final(final_id: str) -> FinalDetail:
-    """读取最终版全文。"""
-    record = feedback.get_final(final_id)
+def get_final(final_id: str, user: AuthUserDep) -> FinalDetail:
+    """读取最终版全文；不属于当前用户返回 404（admin 可看全部）。"""
+    record = feedback.get_final(final_id, owner=_owner_scope(user))
     if record is None:
         raise HTTPException(status_code=404, detail="最终版不存在")
     return FinalDetail(**record)
@@ -1031,18 +1061,18 @@ def get_final(final_id: str) -> FinalDetail:
 
 
 @app.get("/api/drafts", response_model=DraftListResponse)
-def list_drafts(user: UserDep) -> DraftListResponse:
+def list_drafts(user: AuthUserDep) -> DraftListResponse:
     """当前登录用户的草稿列表（按时间倒序，最多 5 篇）。"""
-    items = [DraftItem(**d) for d in drafts_store.load_drafts(user)]
+    items = [DraftItem(**d) for d in drafts_store.load_drafts(user.email)]
     return DraftListResponse(total=len(items), items=items)
 
 
 @app.put("/api/drafts", response_model=DraftListResponse)
-def put_drafts(req: DraftsSaveRequest, user: UserDep) -> DraftListResponse:
-    """整份覆盖当前用户的草稿列表。"""
+def put_drafts(req: DraftsSaveRequest, user: EditorDep) -> DraftListResponse:
+    """整份覆盖当前用户的草稿列表（viewer 只读，403）。"""
     payload = [d.model_dump() for d in req.drafts]
     try:
-        saved = drafts_store.save_drafts(user, payload)
+        saved = drafts_store.save_drafts(user.email, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     items = [DraftItem(**d) for d in saved]
@@ -1050,10 +1080,10 @@ def put_drafts(req: DraftsSaveRequest, user: UserDep) -> DraftListResponse:
 
 
 @app.delete("/api/drafts/{draft_id}", response_model=DraftListResponse)
-def delete_draft(draft_id: str, user: UserDep) -> DraftListResponse:
-    """删除一篇草稿（幂等：不存在也返回剩余列表）。"""
+def delete_draft(draft_id: str, user: EditorDep) -> DraftListResponse:
+    """删除一篇草稿（幂等：不存在也返回剩余列表）；viewer 只读，403。"""
     try:
-        remaining = drafts_store.delete_draft(user, draft_id)
+        remaining = drafts_store.delete_draft(user.email, draft_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     items = [DraftItem(**d) for d in remaining]
@@ -1079,7 +1109,7 @@ def style_profile_list() -> dict:
 
 
 @app.post("/api/style-profile/{platform}/approve")
-def style_profile_approve(platform: str, user: UserDep) -> dict:
+def style_profile_approve(platform: str, user: EditorDep) -> dict:
     """人工确认待审文风：pending → active，确认后才进提示词。"""
     if platform not in ("wechat", "xhs"):
         raise HTTPException(status_code=400, detail="未知平台")
@@ -1091,7 +1121,7 @@ def style_profile_approve(platform: str, user: UserDep) -> dict:
 
 
 @app.post("/api/style-profile/{platform}/reject")
-def style_profile_reject(platform: str, user: UserDep, clear: bool = True) -> dict:
+def style_profile_reject(platform: str, user: EditorDep, clear: bool = True) -> dict:
     """驳回待审文风：默认清空 persona；clear=false 只保留待审状态。"""
     if platform not in ("wechat", "xhs"):
         raise HTTPException(status_code=400, detail="未知平台")
@@ -1118,7 +1148,7 @@ def style_profile_list() -> dict:
 
 
 @app.post("/api/style-profile/{platform}/approve")
-def style_profile_approve(platform: str, user: UserDep) -> dict:
+def style_profile_approve(platform: str, user: EditorDep) -> dict:
     """人工确认待审文风：pending → active，确认后才进提示词。"""
     if platform not in ("wechat", "xhs"):
         raise HTTPException(status_code=400, detail="未知平台")
@@ -1130,7 +1160,7 @@ def style_profile_approve(platform: str, user: UserDep) -> dict:
 
 
 @app.post("/api/style-profile/{platform}/reject")
-def style_profile_reject(platform: str, user: UserDep, clear: bool = True) -> dict:
+def style_profile_reject(platform: str, user: EditorDep, clear: bool = True) -> dict:
     """驳回待审文风：默认清空 persona；clear=false 只保留待审状态。"""
     if platform not in ("wechat", "xhs"):
         raise HTTPException(status_code=400, detail="未知平台")
@@ -1145,7 +1175,7 @@ def style_profile_reject(platform: str, user: UserDep, clear: bool = True) -> di
 async def create_job(
     req: JobCreateRequest,
     engine: EngineDep,
-    user: UserDep,
+    user: EditorDep,
     background_tasks: BackgroundTasks,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> JobCreateResponse:
@@ -1159,7 +1189,7 @@ async def create_job(
     try:
         job = jobs_store.create_job(
             req.topics, platform=req.platform, style=req.style, auto_revise=req.autoRevise,
-            word_limit=req.wordLimit, idempotency_key=idempotency_key,
+            word_limit=req.wordLimit, idempotency_key=idempotency_key, owner=user.email,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1167,7 +1197,7 @@ async def create_job(
     replayed = bool(job.get("replayed"))
     if not replayed:
         async def _run() -> None:
-            await jobs_store.run_job(job["id"], engine[0], email=user)
+            await jobs_store.run_job(job["id"], engine[0], email=user.email)
 
         background_tasks.add_task(_run)
     return JobCreateResponse(
@@ -1176,30 +1206,33 @@ async def create_job(
 
 
 @app.get("/api/jobs", response_model=JobListResponse)
-def list_jobs(user: UserDep, limit: int = Query(default=20, ge=1, le=100)) -> JobListResponse:
-    """最近任务列表（摘要，按创建时间倒序）。"""
-    items = [JobSummary(**x) for x in jobs_store.list_jobs(limit=limit)]
+def list_jobs(user: AuthUserDep, limit: int = Query(default=20, ge=1, le=100)) -> JobListResponse:
+    """最近任务列表（摘要，按创建时间倒序）；只返回本人与无主历史任务（admin 看全部）。"""
+    items = [
+        JobSummary(**x)
+        for x in jobs_store.list_jobs(limit=limit, owner=_owner_scope(user))
+    ]
     return JobListResponse(total=len(items), items=items)
 
 
 @app.get("/api/jobs/stats")
-def get_job_stats(user: UserDep) -> dict:
-    """队列指标：任务/条目状态计数、重试次数、死信数与入队耗时 P95。"""
-    return jobs_store.stats()
+def get_job_stats(user: AuthUserDep) -> dict:
+    """队列指标（按归属过滤）：任务/条目状态计数、重试次数、死信数；入队耗时为全局。"""
+    return jobs_store.stats(owner=_owner_scope(user))
 
 
 @app.get("/api/jobs/dead", response_model=DeadLetterListResponse)
-def list_dead_letters(user: UserDep, limit: int = Query(default=50, ge=1, le=200)) -> DeadLetterListResponse:
-    """死信列表：重试耗尽仍失败的条目（含异常原因与尝试次数）。"""
-    items = jobs_store.list_dead_letters(limit=limit)
+def list_dead_letters(user: AuthUserDep, limit: int = Query(default=50, ge=1, le=200)) -> DeadLetterListResponse:
+    """死信列表（按归属过滤）：重试耗尽仍失败的条目（含异常原因与尝试次数）。"""
+    items = jobs_store.list_dead_letters(limit=limit, owner=_owner_scope(user))
     return DeadLetterListResponse(total=len(items), items=items)
 
 
 @app.get("/api/jobs/{job_id}", response_model=JobDetail)
-def get_job(job_id: str, user: UserDep) -> JobDetail:
-    """任务详情：每条选题的状态、runId、结果摘要。"""
+def get_job(job_id: str, user: AuthUserDep) -> JobDetail:
+    """任务详情：每条选题的状态、runId、结果摘要；不属于当前用户返回 404（admin 可看全部）。"""
     try:
-        job = jobs_store.load_job(job_id)
+        job = jobs_store.load_job(job_id, owner=_owner_scope(user))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if job is None:
@@ -1218,19 +1251,29 @@ def get_job(job_id: str, user: UserDep) -> JobDetail:
 async def retry_job(
     job_id: str,
     engine: EngineDep,
-    user: UserDep,
+    user: EditorDep,
     background_tasks: BackgroundTasks,
 ) -> JobRetryResponse:
-    """死信重放：把失败/死信条目重置为待办并在后台重跑（已完成条目跳过）。"""
+    """死信重放：把失败/死信条目重置为待办并在后台重跑（已完成条目跳过）；他人任务 404。"""
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
+    scope = _owner_scope(user)
+    if scope is not None:
+        # 有主且属于他人的任务按不存在处理（404，不泄露存在性）；真不存在仍走原 400 语义
+        try:
+            visible = jobs_store.load_job(job_id, owner=scope)
+            exists = jobs_store.load_job(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if visible is None and exists is not None:
+            raise HTTPException(status_code=404, detail="任务不存在")
     try:
-        out = jobs_store.requeue_failed(job_id)
+        out = jobs_store.requeue_failed(job_id, owner=scope)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     async def _run() -> None:
-        await jobs_store.run_job(job_id, engine[0], email=user)
+        await jobs_store.run_job(job_id, engine[0], email=user.email)
 
     background_tasks.add_task(_run)
     return JobRetryResponse(id=out["id"], status=out["status"], requeued=out["requeued"])

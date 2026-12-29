@@ -61,15 +61,29 @@ def _clean_turns(turns: Any) -> list[dict[str, str]]:
 
 
 def _load_raw(session_id: str) -> dict[str, Any]:
-    """读原始落盘结构：{turns, brief}；文件损坏/非法 id 时返回空结构，不阻断问答。"""
+    """读原始落盘结构：{turns, brief, owner}；文件损坏/非法 id 时返回空结构，不阻断问答。"""
+    empty: dict[str, Any] = {"turns": [], "brief": "", "owner": None}
     try:
         raw = json.loads(_path(session_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"turns": [], "brief": ""}
+        return empty
     if not isinstance(raw, dict):
-        return {"turns": [], "brief": ""}
+        return empty
     brief = raw.get("brief")
-    return {"turns": _clean_turns(raw.get("turns", [])), "brief": brief if isinstance(brief, str) else ""}
+    owner = raw.get("owner")
+    return {
+        "turns": _clean_turns(raw.get("turns", [])),
+        "brief": brief if isinstance(brief, str) else "",
+        "owner": owner if isinstance(owner, str) and owner else None,
+    }
+
+
+def owner_of(session_id: str) -> str | None:
+    """会话归属邮箱；无记录/损坏/非法 id 均返回 None（历史无主会话）。"""
+    try:
+        return _load_raw(session_id)["owner"]
+    except ValueError:
+        return None
 
 
 def load(session_id: str) -> list[dict[str, str]]:
@@ -158,8 +172,12 @@ def context(session_id: str) -> dict[str, Any]:
     return {"brief": brief, "turns": turns}
 
 
-def append(session_id: str, question: str, answer: str) -> None:
-    """追加一轮问答；超出窗口的旧轮次压进 brief；临时文件 + 原子替换写盘。"""
+def append(session_id: str, question: str, answer: str, *, owner: str | None = None) -> None:
+    """追加一轮问答；超出窗口的旧轮次压进 brief；临时文件 + 原子替换写盘。
+
+    `owner` 是登录邮箱：新会话首次写入时记下归属；已有归属的会话保留原 owner，
+    不会因为 admin 代管或其他调用被改掉。不传 owner 时保持旧行为（历史/内部调用）。
+    """
     if not answer.strip():
         return
     raw = _load_raw(session_id)
@@ -179,6 +197,9 @@ def append(session_id: str, question: str, answer: str) -> None:
         "brief": brief,
         "updatedAt": datetime.now(timezone.utc).isoformat(),
     }
+    session_owner = raw.get("owner") or owner
+    if session_owner:
+        payload["owner"] = session_owner
     tmp = target.with_suffix(f".{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
