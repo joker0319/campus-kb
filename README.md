@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），854 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），861 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -167,16 +167,18 @@ python -m evals.rag_eval --mode hybrid --k 5 --scope all   # 含内部档案用�
 
 | 档 / 模式 | hit@5 | MRR | 降级 |
 |---|---|---|---|
-| public · hybrid（BM25 + 向量） | **95.8%（23/24）** | 0.8347 | 否 |
-| public · keyword（纯 BM25） | **100%（24/24）** | 0.8708 | 是 |
-| all · hybrid | 96.4%（27/28） | 0.8345 | 否 |
-| all · keyword | **100%（28/28）** | 0.8429 | 是 |
+| public · hybrid（BM25 + 向量） | **100%（24/24）** | 0.8972 | 否 |
+| public · keyword（纯 BM25） | **100%（24/24）** | 0.8937 | 是 |
+| all · hybrid | **100%（28/28）** | 0.8881 | 否 |
+| all · keyword | **100%（28/28）** | 0.8702 | 是 |
 
 检索前会去掉问句里的疑问短语（`clean_query`，避免「是多少」和相邻词拼出「名是」「多少」这类跨边界 2-gram 噪声；这些 bigram 在语料里罕见、IDF 偏高，会把无关文档顶上来），BM25 另外给标题（文件名去日期后缀）单独建倒排并按 `TITLE_WEIGHT=0.5` 加权。语料从 119 篇扩到 234 篇后，public keyword 一度掉到 22/24（MRR 0.7569），加上这两条后回到 24/24（MRR 0.8708）。
 
 OCR 文章文末的「推荐阅读」卡片（模板 ~2.35:1 横图，连续 2~10 张，封面印着别的文章标题）原先会被 OCR 识进正文造成跨文档污染——Vlog 推文里混入「Q5 世界大学排名 亚洲第七…」，把 `qs-world-2027` 的稠密检索第 1 名顶成了噪声块。`tools/fetch_wechat.py` 现在在 OCR 前按模板比例剔除尾部卡片图（`strip_recommend_cards`），文字层的截断也改成按段落开头匹配并容忍 OCR 错一个字（`推荐阋读`）；34 篇 OCR 文章已重跑，`all · keyword` 随之从 27/28 回到 28/28（MRR 0.8429）。
 
-hybrid 仍漏 `qs-world-2027`：清理后 top1 是「全球第75！THE世界大学排名再创新高」等正当的排名类文章，期望的 5 个「第52位」片段排在稀疏第 5 名之外、稠密 29 名之后，属于查询歧义与排序问题（问「QS 世界大学排名」而语料里 THE / 软科 / QS 学科排名都在竞争），要靠重排或更明确的期望标注解决。`tests/test_rag_eval.py` 锁住两档 keyword 基线（public hit@5 ≥ 0.95、MRR ≥ 0.85；all hit@5 ≥ 0.92、MRR ≥ 0.80）并校验评测集没和语料脱节；混合检索基线用上面的命令手工跑。
+hybrid 曾漏 `qs-world-2027`：清理后 top1 变成「全球第75！THE世界大学排名再创新高」等排名类文章，期望的「第52位」片段排在融合第 10。原因是两个排序信号缺失，现在一并补上：① **英文实体词约束**——查询点名了 `QS` / `THE` / `HKTech300` 这类带字母的词，候选块必须真的含它（`entity_tokens`，纯数字不算），否则「世界大学排名」这种通用词会让 THE / 软科 / QS 学科排名文章压过真正点名 QS 的段落；② **时效加权**——问「最新的…」且没指定年份时，近一年内的文档按新旧拿到最多 1.5 倍融合分（`RECENCY_ALPHA=0.5`、窗口 365 天，日期取文件名 `_YYYYMMDD_`），否则去年「QS 第 63 位」的旧文会和最新「2027 年第 52 位」平起平坐；查询已点名具体年份（如「2027 年 QS 亚洲大学排名」）则不做时间加权。`tests/test_rag_eval.py` 锁住两档 keyword 基线（public hit@5 ≥ 0.95、MRR ≥ 0.88；all hit@5 ≥ 0.92、MRR ≥ 0.84）并校验评测集没和语料脱节；混合检索基线用上面的命令手工跑。
+
+`hybrid_search` 末尾再做一层**按文件限额重排**（`_cap_by_file`）：长文切块后同一篇的不同片段常同时进 top-k（如「十五运会187天」曾让同一篇占满前 5），现在同一文件最多保留 `MAX_CHUNKS_PER_FILE=2` 块、保持原融合分数顺序，其余名额让给其他来源；只留 1 块会把跨段事实丢掉（内部档案 `founding-agenda` 的「出席人员」和「议程」分属同文件两块），保留 2 块则四档基线全部维持 100%（`all · keyword` MRR 还从 0.8655 升到 0.8702），同时 top-5 不再被单篇霸榜。
 
 ### 4.2 前端
 

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -125,10 +126,97 @@ def test_title_match_breaks_ranking_tie():
     assert chunks[ranked[0][0]].file == "教师节表彰大会_20260910_WX"
 
 
+def test_entity_tokens_picks_latin_words_only():
+    """英文实体词识别：字母缩写 / 型号算，纯数字（年份、金额）不算。"""
+    assert rag.entity_tokens("学校最新的QS世界大学排名是多少？") == ["qs"]
+    assert rag.entity_tokens("2027年THE世界大学排名") == ["the"]
+    assert rag.entity_tokens("第四届HKTech300东莞赛区") == ["hktech300"]
+    assert rag.entity_tokens("2026年开学典礼有多少新生") == []
+
+
+def test_recency_helpers_parse_date_and_cue():
+    assert rag.wants_recent("学校最新的QS世界大学排名是多少？") is True
+    assert rag.wants_recent("港城大2027年QS亚洲大学排名情况如何？") is False
+    assert rag.wants_recent("2027年THE世界大学排名最新进展") is False  # 已点名具体年份
+    assert rag.doc_date("软科：世界一流大学学位_20260625_WX.txt") == date(2026, 6, 25)
+    # 非法日期（如 DDMMYYYY 的旧档案）返回 None，不能把检索打挂
+    assert rag.doc_date("办学难点分析_19042021_DOCUMENT.txt") is None
+    assert rag.recency_boost("a_20260625_WX.txt", date(2026, 6, 25)) == 1.0
+    assert rag.recency_boost("a_20240625_WX.txt", date(2026, 6, 25)) == 0.0
+
+
+def test_entity_constraint_filters_other_rankings(tmp_path):
+    """问 QS 时，只提 THE、字面更密的世界大学排名文章不能把 QS 文章挤下去。"""
+    root = _corpus(
+        tmp_path,
+        {
+            "the": "港城大在THE世界大学排名中表现亮眼，" * 10 + "世界大学排名前列。",
+            "qs": "香港城市大学在QS世界大学排名中位列第52位。",
+        },
+    )
+    r = search.search("最新的QS世界大学排名是多少？", root=root, mode="keyword")
+    assert r["results"]
+    assert r["results"][0]["file"] == "qs"
+    assert all(x["file"] == "qs" for x in r["results"])
+
+
+def test_entity_constraint_falls_back_when_entity_missing(tmp_path):
+    """查询里的英文词在语料里根本不存在时，退回不加约束的检索，不能返回空。"""
+    root = _corpus(tmp_path, {"a": "学校排名与办学理念 " * 8})
+    r = search.search("学校 XYZ 排名", root=root, mode="keyword")
+    assert r["results"]
+
+
+def test_recent_query_boosts_newer_document(tmp_path):
+    """问「最新的」时，同为软科重申同一内容的两篇文档，新的排前面。"""
+    body = "港城大软科世界大学学术排名稳步提升，产学研融合成果突出。" * 3
+    root = tmp_path / "text"
+    root.mkdir()
+    (root / "同题_20250101_WX.txt").write_text(body, encoding="utf-8")
+    (root / "同题_20260601_WX.txt").write_text(body, encoding="utf-8")
+    r = search.search("最新的软科世界大学学术排名", root=str(root), mode="keyword")
+    assert r["results"][0]["file"] == "同题_20260601_WX"
+    plain = search.search("软科世界大学学术排名", root=str(root), mode="keyword")
+    assert {x["file"] for x in plain["results"]} == {"同题_20250101_WX", "同题_20260601_WX"}
+
+
 def test_rrf_favours_item_present_in_both_rankings():
     fused = rag._rrf([[(1, 3.0), (2, 2.0)], [(2, 0.9), (3, 0.8)]])
     assert fused[0][0] == 2          # 两路都命中
     assert fused[0][2] == 0b11
+
+
+def test_cap_by_file_keeps_at_most_two_chunks_per_file():
+    """同一篇的命中块最多保留 2 块，保持分数顺序且受 limit 约束。"""
+    chunks = (
+        rag.Chunk("a", 1, 5, "a1"),
+        rag.Chunk("a", 10, 15, "a2"),
+        rag.Chunk("a", 20, 25, "a3"),
+        rag.Chunk("b", 1, 4, "b1"),
+    )
+    fused = [(0, 0.9, 0b11), (1, 0.8, 0b11), (2, 0.7, 0b11), (3, 0.5, 0b01)]
+    assert [i for i, _, _ in rag._cap_by_file(fused, chunks, 5)] == [0, 1, 3]
+    assert [i for i, _, _ in rag._cap_by_file(fused, chunks, 2)] == [0, 1]
+
+
+def test_search_results_cap_two_chunks_per_file(tmp_path):
+    """长文被切成多块时，同一文件最多出现两次，剩余名额让给别篇。"""
+    long_text = "\n".join(
+        f"第{i}段 港城莞机器人战队训练与比赛记录 " * 2 for i in range(1, 30)
+    )
+    root = _corpus(
+        tmp_path,
+        {
+            "机器人战队": long_text,
+            "机器人比赛": "机器人战队在比赛中获奖。",
+            "机器人招新": "机器人战队秋季招新，欢迎同学报名。",
+        },
+    )
+    r = search.search("机器人战队", root=root, mode="keyword", limit=5)
+    files = [x["file"] for x in r["results"]]
+    assert files
+    assert files.count("机器人战队") == 2
+    assert {"机器人比赛", "机器人招新"} <= set(files)
 
 
 # ---------- 降级与模式 ----------

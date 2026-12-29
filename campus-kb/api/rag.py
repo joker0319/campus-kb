@@ -20,6 +20,7 @@ import math
 import os
 import re
 from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -34,8 +35,14 @@ RRF_K = 60
 CANDIDATE_K = 40         # 每路进融合的候选数
 _EMBED_BATCH = 32        # 全量索引重建时的编码批量，控制内存峰值
 TITLE_WEIGHT = 0.5       # 标题（文件名去后缀）命中时的加权系数：标题是强主题信号
+RECENCY_ALPHA = 0.5      # 查询带时效词（「最新」等）时，近一年内文档的排名加权幅度
+RECENCY_WINDOW_DAYS = 365  # 时效加权窗口：比最新文档早超过一年就不再加权
+MAX_CHUNKS_PER_FILE = 2  # 重排时每个文件最多保留的块数：既防霸榜，也保住跨段事实
 
 _TITLE_SUFFIX_RE = re.compile(r"(_\d{8}_WX|_XHS|_DOCUMENT)$")
+_DATE_RE = re.compile(r"_(\d{8})_")
+_RECENCY_RE = re.compile(r"最新|最近|今年|当前|目前|现在|近期|如今")
+_YEAR_RE = re.compile(r"(?:19|20)\d{2}\s*年")
 # 自然语言问句里的疑问 / 客套短语。中文按 2-gram 切词时，疑问词会和相邻内容词拼出
 # 「名是」「是多」「了什」这类跨边界 bigram；它们在语料里很罕见、IDF 反而偏高，
 # 会把碰巧含这些串的无关文档顶到前面。检索前先去掉，只留主题词。
@@ -117,6 +124,47 @@ def title_of(file: str) -> str:
     return _TITLE_SUFFIX_RE.sub("", file)
 
 
+def entity_tokens(query: str) -> list[str]:
+    """查询里的英文实体词（QS、THE、HKTech300…）：含字母且长度 >= 2。
+
+    纯数字（年份、金额）不算：它们在语料里写法多样，硬过滤会误杀；
+    英文缩写 / 型号几乎只有一种写法，查询点名了它，命中的块就必须真的含有它。
+    """
+    out: list[str] = []
+    for t in tokenize(query):
+        if t.isascii() and len(t) >= 2 and any(ch.isalpha() for ch in t) and t not in out:
+            out.append(t)
+    return out
+
+
+def doc_date(file: str) -> date | None:
+    """从语料文件名 `_YYYYMMDD_` 取发布日期；缺失或非法（如 DDMMYYYY）返回 None。"""
+    m = _DATE_RE.search(file)
+    if not m:
+        return None
+    s = m.group(1)
+    try:
+        return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+    except ValueError:
+        return None
+
+
+def wants_recent(query: str) -> bool:
+    """查询是否在问「最新的」：带时效词且没指定具体年份时才做时间加权。"""
+    return bool(_RECENCY_RE.search(query)) and not _YEAR_RE.search(query)
+
+
+def recency_boost(file: str, latest: date | None) -> float:
+    """文档越新加成越大，取值 [0, 1]；超出窗口或取不到日期为 0。"""
+    d = doc_date(file)
+    if latest is None or d is None:
+        return 0.0
+    age = (latest - d).days
+    if age < 0 or age > RECENCY_WINDOW_DAYS:
+        return 0.0
+    return 1.0 - age / RECENCY_WINDOW_DAYS
+
+
 def _flush(out: list[Chunk], name: str, buf: list[tuple[int, str]]) -> None:
     if not buf:
         return
@@ -176,6 +224,7 @@ class BM25Index:
     def __init__(self, chunks: Sequence[Chunk]) -> None:
         self.chunks = chunks
         self.doc_tokens = [tokenize(c.text) for c in chunks]
+        self.doc_sets = [set(t) for t in self.doc_tokens]
         self.doc_len = [len(t) for t in self.doc_tokens]
         self.avgdl = sum(self.doc_len) / max(1, len(self.doc_len))
         self.postings: dict[str, list[tuple[int, int]]] = {}
@@ -377,6 +426,30 @@ def _rrf(rankings: Sequence[Sequence[tuple[int, float]]]) -> list[tuple[int, flo
     return [(i, s, mask[i]) for i, s in sorted(scores.items(), key=lambda x: -x[1])]
 
 
+def _cap_by_file(
+    fused: Sequence[tuple[int, float, int]],
+    chunks: Sequence[Chunk],
+    limit: int,
+) -> list[tuple[int, float, int]]:
+    """按文件限额重排：同一文件最多保留 MAX_CHUNKS_PER_FILE 块，保持原有分数顺序。
+
+    长文切成多块后，RRF 常让同一篇的不同片段霸占前排，挤掉其他同样相关的文章；
+    但硬去重到 1 块又会丢掉跨段事实（同一文件的不同块可能各答了问题的一部分）。
+    限额 2 既能让 top-k 覆盖更多来源，又保住这些跨段内容。
+    """
+    counts: dict[str, int] = {}
+    kept: list[tuple[int, float, int]] = []
+    for item in fused:
+        f = chunks[item[0]].file
+        if counts.get(f, 0) >= MAX_CHUNKS_PER_FILE:
+            continue
+        counts[f] = counts.get(f, 0) + 1
+        kept.append(item)
+        if len(kept) >= limit:
+            break
+    return kept
+
+
 def _excerpt(chunk: Chunk, query: str, width: int = 96) -> str:
     text = " ".join(chunk.text.split())
     low = text.lower()
@@ -417,18 +490,48 @@ def hybrid_search(
     if not chunks:
         return []
 
-    sparse = _bm25_for(chunks).rank(query)[:CANDIDATE_K] if mode != "semantic" else []
+    bm = _bm25_for(chunks) if mode != "semantic" else None
+    sparse = bm.rank(query)[:CANDIDATE_K] if bm is not None else []
     dense = dense_rank(query, chunks, stamp, root, CANDIDATE_K) if mode != "keyword" else []
     if not sparse and not dense and mode == "semantic":
         # 稠密路不可用（模型未下载/被禁用）——诚实降级，不假装做过语义检索
-        sparse = _bm25_for(chunks).rank(query)[:CANDIDATE_K]
+        bm = bm or _bm25_for(chunks)
+        sparse = bm.rank(query)[:CANDIDATE_K]
         mode = "keyword"
 
+    # 英文实体词约束：查询点名了 QS / THE / HKTech300，候选块就必须真的含这个词。
+    # 「世界大学排名」这类通用词在 THE / 软科 / QS 学科排名文章里都高频出现，
+    # 不约束的话，它们会把点名 QS 的提问带到别的排名文章上。
+    ents = entity_tokens(query)
+    if ents:
+        bm = bm or _bm25_for(chunks)
+        allowed = {i for i, toks in enumerate(bm.doc_sets) if all(e in toks for e in ents)}
+        if allowed:
+            sparse = [(i, s) for i, s in sparse if i in allowed] or sparse
+            dense = [(i, s) for i, s in dense if i in allowed] or dense
+
     fused = _rrf([sparse, dense])
+
+    # 时效加权：问「最新的…」时，近一年内的文档按新旧拿融合分加成（最多 1 + RECENCY_ALPHA 倍）。
+    # 没有这层，同样命中「QS世界大学排名」的旧文（如 2026 年第 63 位）会和最新的 2027 第 52 位平起平坐。
+    if wants_recent(query) and fused:
+        latest = max(
+            (d for d in (doc_date(c.file) for c in chunks) if d is not None), default=None
+        )
+        if latest is not None:
+            fused = sorted(
+                (
+                    (i, s * (1.0 + RECENCY_ALPHA * recency_boost(chunks[i].file, latest)), m)
+                    for i, s, m in fused
+                ),
+                key=lambda x: -x[1],
+            )
+    deduped = _cap_by_file(fused, chunks, limit)
+
     sparse_scores = dict(sparse)
     dense_scores = dict(dense)
     out: list[dict] = []
-    for idx, score, mask in fused[:limit]:
+    for idx, score, mask in deduped:
         c = chunks[idx]
         via = "hybrid" if mask == 0b11 else ("semantic" if mask == 0b10 else "keyword")
         out.append(
