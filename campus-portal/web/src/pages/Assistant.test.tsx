@@ -73,6 +73,11 @@ function controlledStream() {
       if (url.includes('/api/style-profile')) {
         return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
       }
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          new Response('{"email":"test@campus.local","role":"editor"}', { status: 200 }),
+        );
+      }
       return Promise.resolve(new Response(body, { status: 200 }));
     }),
   );
@@ -112,6 +117,11 @@ describe('助手页 Agent 模式', () => {
         // 侧栏挂载时拉账号画像（判断是否有待确认文风）
         if (url.includes('/api/style-profile')) {
           return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
+        }
+        if (url.includes('/api/auth/me')) {
+          return Promise.resolve(
+            new Response('{"email":"test@campus.local","role":"editor"}', { status: 200 }),
+          );
         }
         throw new Error(`unexpected url ${url}`);
       }),

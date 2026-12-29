@@ -1479,3 +1479,68 @@ export function postSkillSpeech(input: SkillSpeechInput): Promise<SkillResult> {
   const { speakerName = '', ...rest } = input;
   return runSkill(SKILL_NAMES.speech, { ...rest, speaker_name: speakerName }, '致辞生成失败');
 }
+
+// ---------- 管理后台：工具调用审计与人工审批（T1.2 / T1.3，仅 admin） ----------
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export type AuditStatus = 'ok' | 'error' | 'denied';
+export type ToolRisk = 'read' | 'write' | 'destructive';
+
+export interface AuditEventItem {
+  readonly id: string;
+  readonly at: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly risk: string;
+  readonly status: string;
+  readonly detail: Record<string, unknown>;
+}
+
+export interface AuditListResult {
+  readonly total: number;
+  readonly items: readonly AuditEventItem[];
+}
+
+export interface AuditQuery {
+  readonly action?: string;
+  readonly status?: AuditStatus | '';
+  readonly actor?: string;
+  readonly tool?: string;
+  readonly risk?: ToolRisk | '';
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+async function adminFail(r: Response, fallback: string): Promise<never> {
+  const data = (await r.json().catch(() => null)) as { detail?: unknown } | null;
+  const detail = typeof data?.detail === 'string' ? data.detail : '';
+  throw new ApiHttpError(r.status, detail || `${fallback}（${r.status}）`);
+}
+
+/** 审计事件分页查询（GET /api/admin/audit，仅 admin；非 admin 返回 403）。 */
+export async function getAuditEvents(
+  query: AuditQuery = {},
+  signal?: AbortSignal,
+): Promise<AuditListResult> {
+  const params = new URLSearchParams();
+  if (query.action) params.set('action', query.action);
+  if (query.status) params.set('status', query.status);
+  if (query.actor?.trim()) params.set('actor', query.actor.trim());
+  if (query.tool?.trim()) params.set('tool', query.tool.trim());
+  if (query.risk) params.set('risk', query.risk);
+  if (query.limit != null) params.set('limit', String(query.limit));
+  if (query.offset != null) params.set('offset', String(query.offset));
+  const qs = params.toString();
+  const r = await authFetch(`/api/admin/audit${qs ? `?${qs}` : ''}`, { signal });
+  if (!r.ok) await adminFail(r, '获取审计记录失败');
+  return (await r.json()) as AuditListResult;
+}

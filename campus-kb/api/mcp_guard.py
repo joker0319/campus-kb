@@ -20,6 +20,11 @@
   （CallToolResult，isError=true，`{"ok": false, "error": {"code": "forbidden" | "confirmation_required", ...}}`）；
 - `tools/list` 按角色过滤：只返回该角色有权调用的工具（读/写/破坏级工具均带 `_meta.risk`）。
 
+审计（T1.2，见 api/audit.py）：
+- 每次 `tools/call`（成功、工具报错、被限流/权限/确认拦截）都往 `audit` 表写一条
+  `tool.call` 记录，含调用主体、角色、工具、风险级、脱敏参数摘要、结果状态与耗时；
+- 审计写入失败只记日志，不阻断工具调用。
+
 错误码：鉴权失败 -32001，限流 -32029（JSON-RPC Server error 区间）。
 """
 
@@ -34,7 +39,7 @@ from typing import Any, Mapping
 
 from mcp.shared.exceptions import MCPError
 
-from . import tool_risk
+from . import audit, tool_risk
 
 UNAUTHORIZED = -32001
 RATE_LIMITED = -32029
@@ -186,12 +191,74 @@ async def guard_middleware(ctx: Any, call_next: Any) -> Any:
     if method == "tools/call":
         params = getattr(ctx, "params", None) or {}
         tool = str(params.get("name") or "") if isinstance(params, Mapping) else ""
-        check_rate_limit(principal, tool)
+        arguments = params.get("arguments") if isinstance(params, Mapping) else None
+        transport = "http" if headers is not None else "stdio"
+        risk = tool_risk.risk_of(tool) if tool else ""
+        started = time.perf_counter()
+
+        def _ms() -> int:
+            return int((time.perf_counter() - started) * 1000)
+
+        try:
+            check_rate_limit(principal, tool)
+        except MCPError as exc:
+            if tool:
+                audit.record_call(
+                    principal=principal,
+                    role=role,
+                    tool=tool,
+                    risk=risk,
+                    status=audit.STATUS_DENIED,
+                    arguments=arguments,
+                    duration_ms=_ms(),
+                    code="rate_limited",
+                    message=str(exc.message),
+                    transport=transport,
+                )
+            raise
         if tool:
-            arguments = params.get("arguments") if isinstance(params, Mapping) else None
             denied = tool_risk.authorize(tool, role, arguments)
             if denied is not None:
+                audit.record_denied(
+                    principal=principal,
+                    role=role,
+                    tool=tool,
+                    risk=risk,
+                    arguments=arguments,
+                    payload=denied,
+                    duration_ms=_ms(),
+                    transport=transport,
+                )
                 return tool_risk.denial_result(denied)
+        try:
+            result = await call_next(ctx)
+        except Exception as exc:
+            if tool:
+                audit.record_call(
+                    principal=principal,
+                    role=role,
+                    tool=tool,
+                    risk=risk,
+                    status=audit.STATUS_ERROR,
+                    arguments=arguments,
+                    duration_ms=_ms(),
+                    code="exception",
+                    message=str(exc),
+                    transport=transport,
+                )
+            raise
+        if tool:
+            audit.record_result(
+                principal=principal,
+                role=role,
+                tool=tool,
+                risk=risk,
+                arguments=arguments,
+                result=result,
+                duration_ms=_ms(),
+                transport=transport,
+            )
+        return result
     elif method == "tools/list":
         return _filter_tools(await call_next(ctx), role)
     return await call_next(ctx)

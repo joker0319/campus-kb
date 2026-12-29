@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import checker  # noqa: E402  # sys.path 调整必须在前
 from . import agent  # noqa: E402
 from . import archive  # noqa: E402
+from . import audit  # noqa: E402
 from . import auth  # noqa: E402
 from . import db as db_store  # noqa: E402
 from . import deepseek  # noqa: E402
@@ -68,6 +69,8 @@ from .schemas import (  # noqa: E402
     MultiAgentResponse,
     ArchiveArticleResponse,
     ArchiveResponse,
+    AuditEventOut,
+    AuditListResponse,
     AuthCodeRequest,
     AuthCodeResponse,
     AuthMeResponse,
@@ -331,6 +334,33 @@ def admin_set_user_role(email: str, req: UserRoleRequest, _admin: AdminDep) -> U
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return UserOut(**row)
+
+
+# ---------- 工具调用审计（仅 admin，T1.2）----------
+
+
+@app.get("/api/admin/audit", response_model=AuditListResponse)
+def admin_list_audit(
+    _admin: AdminDep,
+    action: str | None = Query(default=None, max_length=80),
+    status: str | None = Query(default=None, pattern="^(ok|error|denied)$"),
+    actor: str | None = Query(default=None, max_length=120, description="调用主体（模糊匹配）"),
+    tool: str | None = Query(default=None, max_length=80, description="工具名（模糊匹配）"),
+    risk: str | None = Query(default=None, pattern="^(read|write|destructive)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> AuditListResponse:
+    """分页查询审计事件（默认全部 action，可传 action=tool.call 只看工具调用）。"""
+    total, rows = audit.list_events(
+        action=action,
+        status=status,
+        actor=actor,
+        tool=tool,
+        risk=risk,
+        limit=limit,
+        offset=offset,
+    )
+    return AuditListResponse(total=total, items=[AuditEventOut(**row) for row in rows])
 
 
 @app.get("/api/rules")

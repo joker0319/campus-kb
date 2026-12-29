@@ -7,9 +7,10 @@ import Archive from './pages/Archive';
 import Skills from './pages/Skills';
 import Login from './pages/Login';
 import StyleProfile from './pages/StyleProfile';
+import AdminAudit from './pages/AdminAudit';
 import { loadSession, needsLogin, saveSession, type SessionUser } from './lib/auth';
 
-type Route = 'home' | 'desk' | 'assistant' | 'compose' | 'archive' | 'skills' | 'login' | 'style';
+type Route = 'home' | 'desk' | 'assistant' | 'compose' | 'archive' | 'skills' | 'login' | 'style' | 'audit';
 
 const parse = (): Route => {
   if (window.location.hash.startsWith('#/desk')) return 'desk';
@@ -19,6 +20,7 @@ const parse = (): Route => {
   if (window.location.hash.startsWith('#/skills')) return 'skills';
   if (window.location.hash.startsWith('#/login')) return 'login';
   if (window.location.hash.startsWith('#/style')) return 'style';
+  if (window.location.hash.startsWith('#/audit')) return 'audit';
   return 'home';
 };
 
@@ -68,5 +70,6 @@ export default function App() {
   if (route === 'archive') return <Archive />;
   if (route === 'skills') return <Skills />;
   if (route === 'style') return <StyleProfile />;
+  if (route === 'audit') return <AdminAudit />;
   return <Landing />;
 }

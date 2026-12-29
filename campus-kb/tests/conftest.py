@@ -46,7 +46,12 @@ def signed_in_client(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
     """
     if any(
         name in str(request.node.fspath)
-        for name in ("test_auth.py", "test_roles.py", "test_ownership.py")
+        for name in (
+            "test_auth.py",
+            "test_roles.py",
+            "test_ownership.py",
+            "test_audit.py",
+        )
     ):
         yield
         return

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { loadSession } from '../lib/auth';
+import { fetchAuthMe, loadSession, saveSession } from '../lib/auth';
 import { fetchStyleProfiles } from '../lib/api';
 import { StyleProfilePanel } from './StyleProfilePanel';
 import s from '../styles/appRail.module.css';
 
-export type RailTab = 'assistant' | 'compose' | 'desk' | 'skills';
+export type RailTab = 'assistant' | 'compose' | 'desk' | 'skills' | 'audit';
 
 export interface RailDraft {
   id: string;
@@ -36,7 +36,9 @@ export function AppRail({
   /** 打开「批量成稿」弹层（写文章页才提供） */
   onBatch?: () => void;
 }) {
-  const [user, setUser] = useState<string | null>(() => loadSession()?.email ?? null);
+  const [session, setSession] = useState(() => loadSession());
+  const user = session?.email ?? null;
+  const isAdminUser = session?.role === 'admin';
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -45,10 +47,27 @@ export function AppRail({
 
   // 登录态变化（登录/退出）时刷新底部账号
   useEffect(() => {
-    const sync = () => setUser(loadSession()?.email ?? null);
+    const sync = () => setSession(loadSession());
     window.addEventListener('hashchange', sync);
     return () => window.removeEventListener('hashchange', sync);
   }, []);
+
+  // 旧会话里没有角色：向 /api/auth/me 取一次，决定是否显示管理入口
+  useEffect(() => {
+    if (!session || session.role) return;
+    let alive = true;
+    void fetchAuthMe().then((me) => {
+      if (!alive || !me) return;
+      const next = { ...session, role: me.role };
+      saveSession(next);
+      setSession(next);
+    });
+    return () => {
+      alive = false;
+    };
+    // 只在进入页面或账号切换时补一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.email, session?.token, session?.role]);
 
   // 账号风格画像是否有待确认项：有则在校准入口亮一个小点
   useEffect(() => {
@@ -96,6 +115,7 @@ export function AppRail({
     { id: 'assistant', label: '资料库查询', href: '#/assistant' },
     { id: 'desk', label: '校稿台', href: '#/desk' },
     { id: 'skills', label: '策划工具', href: '#/skills' },
+    ...(isAdminUser ? [{ id: 'audit' as const, label: '审计管理', href: '#/audit' }] : []),
   ];
 
   return (
@@ -109,7 +129,9 @@ export function AppRail({
               ? '校稿台'
               : active === 'skills'
                 ? '策划工具'
-                : '资料库查询'}
+                : active === 'audit'
+                  ? '审计管理'
+                  : '资料库查询'}
         </span>
       </div>
 

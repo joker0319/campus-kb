@@ -74,6 +74,26 @@ CAMPUS_MCP_API_KEYS="claude:sk-key-a,cursor:sk-key-b" \
 
 缺少确认标记时 `code` 为 `confirmation_required`，并带 `confirm_required: true`。`tools/list` 也按调用主体角色过滤，只返回该角色有权调用的工具。
 
+## 调用审计（`api/audit.py`，T1.2）
+
+每次 `tools/call` 无论成功、工具报错、异常还是被限流 / 权限 / 确认拦截，都会往 `audit` 表写一条 `action = tool.call` 的记录：
+
+- 调用者：`actor` 为调用主体（HTTP API Key 名 / stdio），`detail.role` 为当时角色，`detail.transport` 为 `http` / `stdio`；
+- 工具：`target_id` 为工具名，`risk` 为风险级；
+- 结果：`status` 取 `ok`（正常返回）/ `error`（工具返回错误或抛异常）/ `denied`（被拦截），`detail.code` / `detail.message` 为拒绝或错误原因（如 `forbidden`、`confirmation_required`、`rate_limited`、`exception`）；
+- 参数：`detail.argsDigest` 为规范化参数摘要（SHA-256，剔除 confirm / approval_id），`detail.argsSummary` 为脱敏摘要（`secret` / `token` / `password` / `api_key` / `authorization` / `cookie` 等键打码为 `***`，长字符串截断）；
+- 耗时：`detail.durationMs` 为本次调用处理耗时（毫秒）。
+
+审计写入失败只记日志，不阻断工具调用。管理员查询接口（仅 admin，401/403）：
+
+```http
+GET /api/admin/audit?action=tool.call&status=denied&risk=write&actor=claude&tool=draft_article&limit=50&offset=0
+```
+
+返回 `{ "total": 12, "items": [{ "id": "ev-...", "at": "...", "actor": "claude", "action": "tool.call", "targetType": "tool", "targetId": "draft_article", "risk": "write", "status": "denied", "detail": { "role": "viewer", "argsDigest": "...", "argsSummary": { ... }, "durationMs": 2, "code": "forbidden", "message": "..." } }] }`。
+
+Web 端入口：管理员登录后侧栏出现「审计管理」（`#/audit`），展示「调用审计」列表（过滤 / 分页 / 脱敏摘要 / 耗时）；非管理员访问接口返回 403，页面显示「需要管理员权限」。
+
 ## 客户端配置
 
 ### Claude / Cursor / WorkBuddy 通用 JSON（stdio）
@@ -171,10 +191,11 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_tool_risk.py tests/test_jobs.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_tool_risk.py tests/test_audit.py tests/test_jobs.py
 ```
 
 覆盖：工具清单（16 个：13 个内置工具含 4 个异步任务 + 3 个动态 skill）、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）；
 鉴权与限流（多 key 解析、Header/Bearer、未配置拒绝、滑动窗口超限、主体隔离、发现请求不占额度）；
 异步任务（skill 入队校验/参数清洗/幂等重放/后台执行/轮询取结果/死信重排/中断恢复、成稿任务失败进死信再重试成功）；
-风险分级与授权（清单元数据、未知工具兜底、角色矩阵、主体映射、confirm 校验、tools/list 过滤）。
+风险分级与授权（清单元数据、未知工具兜底、角色矩阵、主体映射、confirm 校验、tools/list 过滤）；
+调用审计（成功/报错/拒绝全路径落库、脱敏不落密钥、管理接口权限与过滤分页）。

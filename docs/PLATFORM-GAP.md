@@ -91,9 +91,11 @@
   - 工具元数据：`tools/list` 每个工具带 `_meta.risk` 与 `ToolAnnotations`（readOnlyHint / destructiveHint）；三个 SKILL.md 声明 `risk: write`，技能注册表解析 `risk` 字段（缺省 write、非法 destructive）
   - 中间件（`api/mcp_guard.py`）：鉴权 → 限流 → 风险授权；write/destructive 工具要求参数显式 `confirm=true`（严格布尔真），未授权或未确认直接返回结构化 JSON 拒绝（CallToolResult，isError=true，error.code = forbidden / confirmation_required），不进入工具函数；`tools/list` 按角色过滤
   - 验收：新增 `tests/test_tool_risk.py` 9 条（清单与元数据一致、未知工具兜底、SKILL.md 风险声明、角色矩阵、主体映射、授权矩阵含字符串 confirm 拒绝、中间件结构化拒绝不调用下游、tools/list 按角色过滤、真实 stdio 子进程写工具需 confirm 且带 confirm 可执行）；`tests/test_mcp_guard.py`、`tests/test_mcp_server.py` 全通过；后端全量 935 passed（T1.1 完成时）
-- [ ] **T1.2 工具调用审计落库**
-  - 每次 MCP / 队列调用记录参数摘要、结果状态、耗时、调用者；admin 可查询（HTTP 接口 + 前端页）
-  - 验收：审计表有记录可查；脱敏规则不落密钥
+- [x] **T1.2 工具调用审计落库与审计管理页** — 2026-12-29 完成
+  - 新增 `api/audit.py`：每次 `tools/call`（成功 `ok`、工具返回错误或抛异常 `error`、被限流/权限/确认拦截 `denied`）写入 `audit` 表 `action = tool.call`，含调用主体（actor + detail.role）、工具名、风险级、结果状态、`durationMs`、`error.code` / `message`、`argsDigest` 与脱敏 `argsSummary`（敏感键打码、字符串截断，confirm / approval_id 不进摘要）；审计写库失败只记日志，不阻断工具调用
+  - `api/mcp_guard.py` 全路径接入审计（限流抛错、授权拒绝、下游异常/错误结果、正常返回）；`api/main.py` + `schemas.py`：`GET /api/admin/audit`（仅 admin；action / status / actor / tool / risk 过滤 + limit / offset 分页）
+  - 前端：新增 `#/audit` 审计管理页（`campus-portal/web/src/pages/AdminAudit.tsx`），展示调用审计列表（过滤、分页、脱敏参数摘要、耗时、错误码）；侧栏仅 admin 显示「审计管理」，登录响应保留 role，旧会话经 `/api/auth/me` 补齐
+  - 验收：新增 `tests/test_audit.py` 7 条（拒绝/确认拦截/工具错误/异常/限流全路径落库、参数脱敏不落密钥、审计失败不阻断、管理接口 401/403/过滤/分页/422）；前端 `AdminAudit.test.tsx` 3 条（列表与脱敏摘要、筛选翻页、403 无权限）；后端全量 942 passed、前端 180 passed
 - [ ] **T1.3 人工审批点**
   - destructive 级工具调用进入 pending 状态，admin 审批后执行；审批记录进审计表
   - 验收：pending → approved/rejected 状态机单测；审批前不产生副作用

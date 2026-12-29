@@ -3,21 +3,26 @@
 export interface SessionUser {
   readonly email: string;
   readonly token: string;
+  /** 当前角色（admin / editor / viewer），旧会话可能没有，由 /api/auth/me 补齐 */
+  readonly role?: string;
 }
 
 const STORAGE_KEY = 'campus.auth.v1';
 
 /** 需要登录才能访问的路由（首页、往期推文、校稿台保持公开）。 */
-export const AUTH_ROUTES = ['compose', 'assistant', 'style', 'skills'] as const;
+export const AUTH_ROUTES = ['compose', 'assistant', 'style', 'skills', 'audit'] as const;
 
 export function loadSession(): SessionUser | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SessionUser> | null;
-    return parsed && typeof parsed.email === 'string' && typeof parsed.token === 'string'
-      ? { email: parsed.email, token: parsed.token }
-      : null;
+    if (!parsed || typeof parsed.email !== 'string' || typeof parsed.token !== 'string') {
+      return null;
+    }
+    return typeof parsed.role === 'string'
+      ? { email: parsed.email, token: parsed.token, role: parsed.role }
+      : { email: parsed.email, token: parsed.token };
   } catch {
     return null;
   }
@@ -37,6 +42,11 @@ export function clearSession(): void {
   } catch {
     // 忽略
   }
+}
+
+/** 是否管理员（角色来自登录响应或 /api/auth/me）。 */
+export function isAdmin(session: SessionUser | null): boolean {
+  return session?.role === 'admin';
 }
 
 /** 取当前 token（没有就是空串）。 */
@@ -108,8 +118,23 @@ export async function verifyAuthCode(email: string, code: string): Promise<Sessi
     const detail = (await r.json().catch(() => null)) as { detail?: string } | null;
     throw new Error(detail?.detail || `登录失败（${r.status}）`);
   }
-  const data = (await r.json()) as { email: string; token: string };
-  return { email: data.email, token: data.token };
+  const data = (await r.json()) as { email: string; token: string; role?: string };
+  return typeof data.role === 'string'
+    ? { email: data.email, token: data.token, role: data.role }
+    : { email: data.email, token: data.token };
+}
+
+/** 查当前登录态与角色（/api/auth/me）；未登录或失效返回 null。 */
+export async function fetchAuthMe(): Promise<{ email: string; role: string } | null> {
+  try {
+    const r = await authFetch('/api/auth/me');
+    if (!r.ok) return null;
+    const data = (await r.json()) as { email?: string; role?: string };
+    if (typeof data.email !== 'string' || typeof data.role !== 'string') return null;
+    return { email: data.email, role: data.role };
+  } catch {
+    return null;
+  }
 }
 
 /** 退出登录：后端无状态 token，这里只清本地并尽力通知服务端。 */

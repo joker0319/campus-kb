@@ -146,6 +146,11 @@ function authAndFetch(frames: string | (() => Response)) {
       if (url.includes('/api/style-profile')) {
         return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
       }
+      if (url.includes('/api/auth/me')) {
+        return Promise.resolve(
+          new Response('{"email":"test@campus.local","role":"editor"}', { status: 200 }),
+        );
+      }
       if (url.includes('/api/agent/memory/')) {
         return Promise.resolve(new Response('{"ok":true}', { status: 200 }));
       }

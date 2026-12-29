@@ -464,6 +464,26 @@ class UserRoleRequest(BaseModel):
     role: str = Field(description="目标角色：admin / editor / viewer")
 
 
+# ---------- 审计管理（T1.2，数据来自 audit 表）----------
+
+
+class AuditEventOut(BaseModel):
+    id: str
+    at: str = ""
+    actor: str = ""
+    action: str = ""
+    targetType: str = ""
+    targetId: str = ""
+    risk: str = ""
+    status: str = ""
+    detail: dict = Field(default_factory=dict)
+
+
+class AuditListResponse(BaseModel):
+    total: int
+    items: list[AuditEventOut]
+
+
 class ExportDocxRequest(BaseModel):
     """校稿台「导出 docx」：把当前稿件文本写成 Word 文件。"""
 
