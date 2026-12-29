@@ -52,6 +52,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "CAMPUS_MCP_API_KEYS",
         "CAMPUS_MCP_RATE_LIMIT",
         "CAMPUS_MCP_RATE_WINDOW",
+        "CAMPUS_MCP_KEY_ROLES",
     ):
         monkeypatch.delenv(name, raising=False)
     mcp_guard.reset_rate_limits()

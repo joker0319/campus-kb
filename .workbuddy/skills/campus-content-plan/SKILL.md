@@ -4,6 +4,7 @@ description: 港城莞内容策划 skill。当用户要按节点（开学、毕�
 handler: plan_content
 version: "1.0.0"
 mcp_tool: content_plan
+risk: write
 ---
 
 # 内容策划

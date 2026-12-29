@@ -4,6 +4,7 @@ description: 港城莞校长致辞 skill。当用户要在某个活动（开学�
 handler: write_speech
 version: "1.0.0"
 mcp_tool: principal_speech
+risk: write
 ---
 
 # 校长致辞

@@ -30,12 +30,41 @@ import re
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
 import checker
 
-from . import agent, compose, deepseek, figures, jobs as jobs_store, mcp_guard, skill_registry, skills
+from . import (
+    agent,
+    compose,
+    deepseek,
+    figures,
+    jobs as jobs_store,
+    mcp_guard,
+    skill_registry,
+    skills,
+    tool_risk,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _risk_annotations(risk: str) -> ToolAnnotations:
+    if risk == tool_risk.READ:
+        return ToolAnnotations(read_only_hint=True)
+    if risk == tool_risk.DESTRUCTIVE:
+        return ToolAnnotations(read_only_hint=False, destructive_hint=True)
+    return ToolAnnotations(read_only_hint=False, destructive_hint=False)
+
+
+def _risk_tool(risk: str):
+    """@mcp.tool 的包装：工具清单带 `_meta.risk` 与标准 ToolAnnotations 提示。
+
+    destructive 级基础工具须在函数签名里自行加 `confirm: bool = False` 与
+    `approval_id: str = ""`（前者供 T1.1 确认，后者供 T1.3 审批消费）；
+    skill 工具由 _wrap_skill 自动补这两个参数。
+    """
+    return mcp.tool(meta={"risk": risk}, annotations=_risk_annotations(risk))
 
 mcp = MCPServer(
     name="campus-kb",
@@ -79,35 +108,35 @@ def _result_text(res: dict[str, Any]) -> str:
 # ---------------------------------------------------------------- 只读查询
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def search_rules(keyword: str) -> str:
     """查询写作规范与规则（标点、校名、序数、标题等）。keyword 为检索关键词或短语。"""
     res = await _run("search_rules", {"keyword": keyword})
     return _result_text(res)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def search_archive(query: str) -> str:
     """在本校历史档案与往期推文中混合检索（词面 + 语义）。query 可用自然语言，结果带文件名与行号。"""
     res = await _run("search_archive", {"query": query})
     return _result_text(res)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def compare_rule_versions(topic: str = "") -> str:
     """对比写作规范的现行版本与旧版/已废止口径。topic 可留空表示全部口径。"""
     res = await _run("compare_rule_versions", {"topic": topic})
     return _result_text(res)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def archive_timeline(topic: str) -> str:
     """按主题检索档案并按文件名日期排成时间线，返回日期、文件名与摘录。"""
     res = await _run("archive_timeline", {"topic": topic})
     return _result_text(res)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def topic_ideas(month: str = "", topic: str = "") -> str:
     """选题参谋：按月份或主题列出本校往期推文，给出可续写的选题清单（带出处）。month 如「9月」「2026-09」。"""
     res = await _run("topic_ideas", {"month": month, "topic": topic})
@@ -117,7 +146,7 @@ async def topic_ideas(month: str = "", topic: str = "") -> str:
 # ---------------------------------------------------------------- 校验
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def review_draft(content: str) -> str:
     """用确定性规则引擎校验一段稿件正文是否符合校内写作规范，返回命中的问题与改法。"""
     res = await _run("review_draft", {"content": content})
@@ -144,12 +173,15 @@ def _format_draft(structured: dict[str, Any], markdown: str, draft_path: str) ->
     return header + markdown
 
 
-@mcp.tool()
-async def draft_article(topic: str, platform: str = "wechat", style: str = "auto") -> str:
+@_risk_tool(tool_risk.WRITE)
+async def draft_article(
+    topic: str, platform: str = "wechat", style: str = "auto", confirm: bool = False
+) -> str:
     """围绕选题生成完整公众号/小红书草稿：检索本校素材 → 成稿 → 引用核对 → 规范检查 → 配图。
 
     topic：写作要求；platform：wechat（默认）或 xhs；style：auto/news/celebration/speech/note/flash。
     返回标题、模式、发前检查、草稿文件路径与完整 Markdown 正文。
+    写操作：调用时需显式传 confirm=true。
     """
     try:
         res = await _run("draft_article", {"topic": topic, "platform": platform, "style": style})
@@ -195,7 +227,7 @@ def _sections_from_markdown(markdown: str) -> list[dict[str, Any]]:
     return sections
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 async def recommend_figures(markdown: str) -> str:
     """为草稿各节匹配本校往期推文配图占位与图注（只给图注与来源，不嵌图片链接）。markdown 为稿件正文。"""
     sections = _sections_from_markdown(markdown)
@@ -257,7 +289,7 @@ def _job_submit_payload(job: dict[str, Any], *, replayed: bool) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.WRITE)
 async def submit_article_job(
     topics: list[str],
     platform: str = "wechat",
@@ -265,11 +297,13 @@ async def submit_article_job(
     auto_revise: bool = True,
     word_limit: int | None = None,
     idempotency_key: str = "",
+    confirm: bool = False,
 ) -> str:
     """提交异步批量成稿任务（1–10 条选题），立即返回 jobId；用 get_job 轮询结果。
 
     复用任务队列的幂等键、指数退避重试（最多 3 次）、死信与恢复机制。
     idempotency_key 相同的重复提交返回原任务（replayed=true），不会重复建单。
+    写操作：调用时需显式传 confirm=true。
     """
     missing = _model_ready()
     if missing:
@@ -291,17 +325,19 @@ async def submit_article_job(
     return _job_submit_payload(job, replayed=replayed)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.WRITE)
 async def submit_skill_job(
     skill: str,
     params: dict[str, Any] | None = None,
     idempotency_key: str = "",
+    confirm: bool = False,
 ) -> str:
     """提交异步 skill 任务（内容策划 / 新闻稿 / 校长致辞），立即返回 jobId；用 get_job 轮询。
 
     skill 填 list_skills 返回的 name（或 mcpTool 对应的 skill 名，如 campus-content-plan）；
     params 为对应 skill 的参数对象（如 {"node": "开学", "count": 3}）。
     提交前即校验 skill 是否存在/启用/必填参数齐全；后台执行复用同一套幂等、重试与死信机制。
+    写操作：调用时需显式传 confirm=true。
     """
     missing = _model_ready()
     if missing:
@@ -325,7 +361,7 @@ async def submit_skill_job(
     return _job_submit_payload(job, replayed=replayed)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 def get_job(job_id: str) -> str:
     """查询异步任务进度与结果（JSON）：status、各条状态/重试次数，完成后含结果摘要或 skill 产出。"""
     try:
@@ -337,9 +373,9 @@ def get_job(job_id: str) -> str:
     return json.dumps(job, ensure_ascii=False, indent=2)
 
 
-@mcp.tool()
-async def retry_job(job_id: str) -> str:
-    """重试/恢复异步任务：失败或死信条目重新入队；中断（停在 running）的任务从非终态条目续跑。"""
+@_risk_tool(tool_risk.WRITE)
+async def retry_job(job_id: str, confirm: bool = False) -> str:
+    """重试/恢复异步任务：失败或死信条目重新入队；中断（停在 running）的任务从非终态条目续跑。写操作：需显式传 confirm=true。"""
     try:
         job = jobs_store.load_job(job_id)
     except ValueError as exc:
@@ -378,20 +414,12 @@ _BASE_TOOLS = frozenset({
     "get_job",
     "retry_job",
 })
-_FALLBACK_TOOL_NAMES = {
-    "campus-content-plan": "content_plan",
-    "campus-news-release": "news_release",
-    "campus-principal-speech": "principal_speech",
-}
 _skill_tool_names: set[str] = set()
 
 
 def _tool_name(meta: dict[str, Any]) -> str:
     """MCP 工具名：优先 SKILL.md 的 mcp_tool，其次内置映射，最后由 skill 名派生。"""
-    name = str(meta.get("mcpTool") or "").strip() or _FALLBACK_TOOL_NAMES.get(str(meta.get("name")), "")
-    if not name:
-        name = "skill_" + re.sub(r"[^0-9a-zA-Z]+", "_", str(meta.get("name") or "")).strip("_")
-    return name
+    return tool_risk.skill_tool_name(meta)
 
 
 def _format_skill_result(res: dict[str, Any]) -> str:
@@ -410,11 +438,19 @@ def _format_skill_result(res: dict[str, Any]) -> str:
 
 
 def _wrap_skill(meta: dict[str, Any]):
-    """把注册表里的一个 skill 包成 MCP 工具；参数签名取自 handler，分发走 run_skill。"""
+    """把注册表里的一个 skill 包成 MCP 工具；参数签名取自 handler，分发走 run_skill。
+
+    非 read 风险的 skill 额外暴露 `confirm: bool = False` 参数（由授权中间件校验，
+    handler 不接收该参数，进入分发前弹出）；destructive 级还会暴露
+    `approval_id: str = ""` 供审批单消费（同样在分发前弹出）。
+    """
     skill_name = str(meta["name"])
     tool_name = _tool_name(meta)
+    risk = tool_risk.skill_meta_risk(meta)
 
     async def _tool(**kwargs: Any) -> str:
+        kwargs.pop("confirm", None)
+        kwargs.pop("approval_id", None)
         try:
             res = await skill_registry.run_skill(
                 skill_name, kwargs, rules=_rules(), settings=_settings()
@@ -431,6 +467,24 @@ def _wrap_skill(meta: dict[str, Any]):
             if key not in ("rules", "settings", "client", "instructions")
             and param.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
         ]
+        if risk != tool_risk.READ:
+            params.append(
+                inspect.Parameter(
+                    "confirm",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default=False,
+                    annotation=bool,
+                )
+            )
+        if risk == tool_risk.DESTRUCTIVE:
+            params.append(
+                inspect.Parameter(
+                    "approval_id",
+                    inspect.Parameter.KEYWORD_ONLY,
+                    default="",
+                    annotation=str,
+                )
+            )
         _tool.__signature__ = inspect.Signature(params, return_annotation=str)  # type: ignore[attr-defined]
     _tool.__name__ = tool_name
     _tool.__doc__ = str(meta.get("description") or f"{skill_name} skill")
@@ -444,6 +498,7 @@ def sync_skill_tools() -> list[str]:
     SKILL.md 并重启服务即可多一个 MCP 工具，不用在 MCP 服务里写死。
     """
     desired: dict[str, Any] = {}
+    risks: dict[str, str] = {}
     for meta in skill_registry.list_skills():
         if not meta.get("handler"):
             continue
@@ -451,6 +506,7 @@ def sync_skill_tools() -> list[str]:
         if name in _BASE_TOOLS:
             continue
         desired[name] = tool
+        risks[name] = tool_risk.skill_meta_risk(meta)
     for name in sorted(_skill_tool_names - set(desired)):
         try:
             mcp.remove_tool(name)
@@ -460,14 +516,21 @@ def sync_skill_tools() -> list[str]:
     for name, tool in desired.items():
         if name in _skill_tool_names:
             continue
-        mcp.add_tool(tool, name=name, description=str(tool.__doc__ or name))
+        risk = risks[name]
+        mcp.add_tool(
+            tool,
+            name=name,
+            description=str(tool.__doc__ or name),
+            meta={"risk": risk},
+            annotations=_risk_annotations(risk),
+        )
         _skill_tool_names.add(name)
     return sorted(_skill_tool_names)
 
 
-@mcp.tool()
+@_risk_tool(tool_risk.READ)
 def list_skills() -> str:
-    """列出当前可用的 skill 及其元数据（名称、说明、版本、是否启用、对应 MCP 工具名）。"""
+    """列出当前可用的 skill 及其元数据（名称、说明、版本、风险级别、是否启用、对应 MCP 工具名）。"""
     items = skill_registry.list_skills()
     return json.dumps({"total": len(items), "items": items}, ensure_ascii=False, indent=2)
 

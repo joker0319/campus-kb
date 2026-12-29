@@ -36,6 +36,44 @@ CAMPUS_MCP_API_KEYS="claude:sk-key-a,cursor:sk-key-b" \
   campus-kb/.venv/bin/python campus-kb/tools/mcp_server.py --transport streamable-http --port 8010
 ```
 
+## 风险分级与授权（`api/tool_risk.py`，T1.1）
+
+工具按副作用分成三级，随 `tools/list` 返回（`_meta.risk` + 标准 `ToolAnnotations`）：
+
+| 级别 | 含义 | 当前工具 |
+|---|---|---|
+| `read` | 只读查询/校验，无副作用 | `search_rules`、`search_archive`、`compare_rule_versions`、`archive_timeline`、`topic_ideas`、`review_draft`、`recommend_figures`、`list_skills`、`get_job` |
+| `write` | 生成草稿、写文件、提交/重试任务 | `draft_article`、`submit_article_job`、`submit_skill_job`、`retry_job`、`content_plan`、`news_release`、`principal_speech`（技能默认 write，可在 `SKILL.md` frontmatter 用 `risk:` 声明；未登记工具按 `destructive` 兜底） |
+| `destructive` | 删除/覆盖等不可逆操作 | 无（预留：后续知识库删除等操作按此级别登记） |
+
+角色可调集合（与 Web 端同一套角色名，MCP 主体到角色的映射见下）：
+
+| 角色 | 可调风险级别 |
+|---|---|
+| `viewer` | `read` |
+| `editor` | `read` + `write` |
+| `admin` | `read` + `write` + `destructive` |
+
+- **主体角色**：`stdio` 本机通道固定 `admin`；HTTP API Key 主体用 `CAMPUS_MCP_KEY_ROLES=claude:viewer,cursor:admin` 配置（`name:role`，逗号分隔）；未列出的 Key 默认 `editor`（兼容旧配置）；写了非法角色按 `viewer`。一个主体只能配一个角色，需要多角色时配多个 Key。
+- **显式确认**：`write` / `destructive` 工具的参数签名多一个 `confirm: bool = False`，调用时必须显式传 `confirm: true`（严格布尔真）才执行；只读工具没有这个参数。
+- **未授权 / 未确认**：中间件直接返回 `CallToolResult`（`isError=true`），正文是结构化 JSON，不会进入工具函数：
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "forbidden",
+    "message": "角色 viewer 无权调用 write 级工具 draft_article（需要角色：admin/editor）",
+    "tool": "draft_article",
+    "risk": "write",
+    "role": "viewer",
+    "required_roles": ["admin", "editor"]
+  }
+}
+```
+
+缺少确认标记时 `code` 为 `confirmation_required`，并带 `confirm_required: true`。`tools/list` 也按调用主体角色过滤，只返回该角色有权调用的工具。
+
 ## 客户端配置
 
 ### Claude / Cursor / WorkBuddy 通用 JSON（stdio）
@@ -133,9 +171,10 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 
 ```bash
 cd campus-kb
-CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_jobs.py
+CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_tool_risk.py tests/test_jobs.py
 ```
 
 覆盖：工具清单（16 个：13 个内置工具含 4 个异步任务 + 3 个动态 skill）、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）；
 鉴权与限流（多 key 解析、Header/Bearer、未配置拒绝、滑动窗口超限、主体隔离、发现请求不占额度）；
-异步任务（skill 入队校验/参数清洗/幂等重放/后台执行/轮询取结果/死信重排/中断恢复、成稿任务失败进死信再重试成功）。
+异步任务（skill 入队校验/参数清洗/幂等重放/后台执行/轮询取结果/死信重排/中断恢复、成稿任务失败进死信再重试成功）；
+风险分级与授权（清单元数据、未知工具兜底、角色矩阵、主体映射、confirm 校验、tools/list 过滤）。

@@ -5,7 +5,8 @@
 的 frontmatter，运行时扫描并按 mtime/size 热加载：
 
 - 元数据：SKILL.md 开头 `--- ... ---` 里的 key: value
-  （name / description / handler / version / enabled / mcp_tool），不用 yaml 依赖；
+  （name / description / handler / version / enabled / mcp_tool / risk），不用 yaml 依赖；
+  risk 为工具风险级别（read / write / destructive），未声明默认 write，非法值按 destructive；
 - 执行指令：SKILL.md 正文里的 `## 执行指令` 一节就是模型系统提示词，运行时由
   `instructions()` 读出交给 skill 执行器（缺省时回退到代码里的内置提示词）；
 - 目录来源（按顺序合并，同名先找到的优先）：
@@ -110,6 +111,9 @@ def _discover() -> tuple[
                 continue
             handler = (meta.get("handler") or _DEFAULT_HANDLERS.get(name, "")).strip()
             enabled_raw = (meta.get("enabled") or "true").strip().lower()
+            risk = (meta.get("risk") or "write").strip().lower()
+            if risk not in ("read", "write", "destructive"):
+                risk = "destructive"
             body_instr = parse_instructions(text)
             if body_instr:
                 instructions[name] = body_instr
@@ -119,6 +123,7 @@ def _discover() -> tuple[
                 "version": meta.get("version", "").strip() or "1",
                 "handler": handler,
                 "enabled": enabled_raw not in ("false", "0", "no", "off"),
+                "risk": risk,
                 "mcpTool": (meta.get("mcp_tool") or "").strip(),
                 "hasInstructions": bool(body_instr),
                 "source": str(md),

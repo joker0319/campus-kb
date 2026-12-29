@@ -86,9 +86,11 @@
 
 ### P1 — 工具治理、知识库运维、评测闭环
 
-- [ ] **T1.1 MCP 工具风险分级与授权**
-  - 工具清单加 `risk: read | write | destructive`；按角色允许可调集合；写操作要求显式确认标记
-  - 验收：未授权调用返回结构化拒绝；风险分级单测
+- [x] **T1.1 MCP 工具风险分级与授权** — 2026-12-29 完成
+  - 新增 `api/tool_risk.py`：三级风险（read / write / destructive，未知工具按 destructive 兜底）；角色矩阵 viewer=read、editor=read+write、admin=全部；主体角色用 `CAMPUS_MCP_KEY_ROLES=name:role` 配置（未列出默认 editor、非法按 viewer，stdio 固定 admin）；`catalog()` / `allowed_tools(role)` 供清单与测试使用
+  - 工具元数据：`tools/list` 每个工具带 `_meta.risk` 与 `ToolAnnotations`（readOnlyHint / destructiveHint）；三个 SKILL.md 声明 `risk: write`，技能注册表解析 `risk` 字段（缺省 write、非法 destructive）
+  - 中间件（`api/mcp_guard.py`）：鉴权 → 限流 → 风险授权；write/destructive 工具要求参数显式 `confirm=true`（严格布尔真），未授权或未确认直接返回结构化 JSON 拒绝（CallToolResult，isError=true，error.code = forbidden / confirmation_required），不进入工具函数；`tools/list` 按角色过滤
+  - 验收：新增 `tests/test_tool_risk.py` 9 条（清单与元数据一致、未知工具兜底、SKILL.md 风险声明、角色矩阵、主体映射、授权矩阵含字符串 confirm 拒绝、中间件结构化拒绝不调用下游、tools/list 按角色过滤、真实 stdio 子进程写工具需 confirm 且带 confirm 可执行）；`tests/test_mcp_guard.py`、`tests/test_mcp_server.py` 全通过；后端全量 935 passed（T1.1 完成时）
 - [ ] **T1.2 工具调用审计落库**
   - 每次 MCP / 队列调用记录参数摘要、结果状态、耗时、调用者；admin 可查询（HTTP 接口 + 前端页）
   - 验收：审计表有记录可查；脱敏规则不落密钥

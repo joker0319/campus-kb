@@ -14,6 +14,12 @@
   `CAMPUS_MCP_RATE_WINDOW` 调整；超限抛 MCPError(-32029) 并提示重试等待时间；
 - 只拦 `tools/call`，initialize / list_tools 等握手与发现请求不占额度。
 
+风险分级与授权（T1.1，规则见 api/tool_risk.py）：
+- 先鉴权、再限流，然后按调用主体角色检查工具风险级别；
+- 未授权或缺少 `confirm=true` 确认标记时不进入下游工具，直接返回结构化 JSON 拒绝
+  （CallToolResult，isError=true，`{"ok": false, "error": {"code": "forbidden" | "confirmation_required", ...}}`）；
+- `tools/list` 按角色过滤：只返回该角色有权调用的工具（读/写/破坏级工具均带 `_meta.risk`）。
+
 错误码：鉴权失败 -32001，限流 -32029（JSON-RPC Server error 区间）。
 """
 
@@ -27,6 +33,8 @@ from collections import deque
 from typing import Any, Mapping
 
 from mcp.shared.exceptions import MCPError
+
+from . import tool_risk
 
 UNAUTHORIZED = -32001
 RATE_LIMITED = -32029
@@ -146,8 +154,25 @@ def reset_rate_limits() -> None:
         _hits.clear()
 
 
+def _filter_tools(result: Any, role: str) -> Any:
+    """按角色过滤 tools/list 结果；不是列表结果时原样返回。"""
+    if not isinstance(result, Mapping) or not isinstance(result.get("tools"), list):
+        return result
+    kept = []
+    for item in result["tools"]:
+        if isinstance(item, Mapping):
+            name = str(item.get("name") or "")
+        else:
+            name = str(getattr(item, "name", "") or "")
+        if tool_risk.role_allows(role, tool_risk.risk_of(name)):
+            kept.append(item)
+    filtered = dict(result)
+    filtered["tools"] = kept
+    return filtered
+
+
 async def guard_middleware(ctx: Any, call_next: Any) -> Any:
-    """MCPServer 中间件：HTTP 先鉴权，再对 tools/call 做限流，最后交给下游处理器。"""
+    """MCPServer 中间件：鉴权 → tools/call 限流与风险授权 → tools/list 按角色过滤 → 下游。"""
     request = getattr(ctx, "request", None)
     headers = getattr(request, "headers", None) if request is not None else None
     if headers is not None:
@@ -155,8 +180,18 @@ async def guard_middleware(ctx: Any, call_next: Any) -> Any:
     else:
         principal = "stdio"
 
-    if getattr(ctx, "method", "") == "tools/call":
+    method = getattr(ctx, "method", "")
+    role = tool_risk.principal_role(principal)
+
+    if method == "tools/call":
         params = getattr(ctx, "params", None) or {}
         tool = str(params.get("name") or "") if isinstance(params, Mapping) else ""
         check_rate_limit(principal, tool)
+        if tool:
+            arguments = params.get("arguments") if isinstance(params, Mapping) else None
+            denied = tool_risk.authorize(tool, role, arguments)
+            if denied is not None:
+                return tool_risk.denial_result(denied)
+    elif method == "tools/list":
+        return _filter_tools(await call_next(ctx), role)
     return await call_next(ctx)

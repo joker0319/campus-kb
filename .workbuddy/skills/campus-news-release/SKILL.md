@@ -4,6 +4,7 @@ description: 港城莞新闻稿 skill。当用户给出一件刚发生或即将�
 handler: write_news
 version: "1.0.0"
 mcp_tool: news_release
+risk: write
 ---
 
 # 新闻稿
