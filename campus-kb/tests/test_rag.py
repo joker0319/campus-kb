@@ -102,6 +102,29 @@ def test_bm25_ranks_relevant_chunk_first():
     assert chunks[ranked[0][0]].file == "psy"
 
 
+def test_query_tokens_drop_interrogative_noise():
+    """问句里的疑问短语在检索前去掉，避免跨边界的 2-gram 噪声主导排序。"""
+    toks = rag.query_tokens("学校最新的QS世界大学排名是多少？")
+    assert toks == ["学校", "校最", "最新", "新的", "qs", "世界", "界大", "大学", "学排", "排名"]
+    assert "名是" not in toks and "多少" not in toks
+    assert "什么" not in rag.query_tokens("教师节学校发了什么推文？")
+    # 整句都是疑问词时退回原文分词，不能让查询变空
+    assert rag.query_tokens("是什么") == rag.tokenize("是什么")
+
+
+def test_title_match_breaks_ranking_tie():
+    """正文完全相同时，标题命中主题词的块排在前面（标题单独加权）。"""
+    chunks = rag.build_chunks(
+        (
+            Doc("校园动态_20260901_WX", "同一段正文内容，重复出现一些无关词语。" * 4),
+            Doc("教师节表彰大会_20260910_WX", "同一段正文内容，重复出现一些无关词语。" * 4),
+        )
+    )
+    ranked = rag.BM25Index(chunks).rank("教师节")
+    assert ranked
+    assert chunks[ranked[0][0]].file == "教师节表彰大会_20260910_WX"
+
+
 def test_rrf_favours_item_present_in_both_rankings():
     fused = rag._rrf([[(1, 3.0), (2, 2.0)], [(2, 0.9), (3, 0.8)]])
     assert fused[0][0] == 2          # 两路都命中

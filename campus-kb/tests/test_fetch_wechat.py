@@ -3,6 +3,8 @@
 不联网：用构造的 HTML 和 OCR 行验证解析规则，真实抓取靠手工验证。
 """
 
+from pathlib import Path
+
 from tools.fetch_wechat import (
     BodyParser,
     collect_urls,
@@ -11,6 +13,7 @@ from tools.fetch_wechat import (
     parse_meta,
     render,
     safe_filename,
+    strip_recommend_cards,
     truncate_tail,
 )
 
@@ -173,6 +176,76 @@ class TestTruncateTail:
 
     def test_空列表(self) -> None:
         assert truncate_tail([]) == []
+
+    def test_OCR错字也能识别(self) -> None:
+        # 实际语料里「推荐阅读」常被识成「推荐阋读」，之前靠整段等于标记会漏掉
+        paras = ["正文。", "推荐阋读", "别的文章标题", "点击关注"]
+        assert truncate_tail(paras) == ["正文。"]
+
+    def test_标记与卡片标题粘连时按段落开头判定(self) -> None:
+        paras = ["正文。", "推荐阋读 CityUers很好奇丨在港城莞做科研，香吗？", "另一篇标题"]
+        assert truncate_tail(paras) == ["正文。"]
+
+    def test_横幅尾随装饰字也能识别(self) -> None:
+        paras = ["正文。", "推荐阅读一", "高考放榜！报考港城莞"]
+        assert truncate_tail(paras) == ["正文。"]
+
+
+class TestStripRecommendCards:
+    """文末推荐卡片是成组的 ~2.35:1 横图，要在 OCR 前从图片层剔掉。"""
+
+    def _files(self) -> list[Path]:
+        return [Path(f"图{i}.png") for i in range(1, 9)]
+
+    def test_剔除末尾成组卡片及其后的页脚图(self) -> None:
+        files = self._files()
+        sizes = {
+            files[0]: (1000, 1500),
+            files[1]: (1000, 1500),
+            files[2]: (1000, 1800),
+            files[3]: (900, 383),   # 卡片 1
+            files[4]: (900, 383),   # 卡片 2
+            files[5]: (900, 383),   # 卡片 3
+            files[6]: (1080, 200),  # 点击关注横幅
+            files[7]: (860, 860),   # 二维码
+        }
+        kept = strip_recommend_cards(files, size_of=sizes.get)
+        assert kept == files[:3]
+
+    def test_正文里的单张横图不误伤(self) -> None:
+        files = self._files()
+        sizes = {
+            files[0]: (1000, 1500),
+            files[1]: (1080, 460),  # 正文插的一张横图，单独一张，不算卡片
+            files[2]: (1000, 1500),
+            files[3]: (1080, 460),  # 卡片 1
+            files[4]: (1080, 460),  # 卡片 2
+            files[5]: (1080, 200),
+            files[6]: (860, 860),
+            files[7]: (400, 400),
+        }
+        kept = strip_recommend_cards(files, size_of=sizes.get)
+        assert kept == files[:3]
+
+    def test_没有卡片时原样返回(self) -> None:
+        files = self._files()
+        sizes = {f: (1000, 1200) for f in files}
+        assert strip_recommend_cards(files, size_of=sizes.get) == files
+
+    def test_整篇都是卡片比例时不删空(self) -> None:
+        files = self._files()[:3]
+        sizes = {f: (900, 383) for f in files}
+        assert strip_recommend_cards(files, size_of=sizes.get) == files
+
+    def test_尺寸读不到时跳过该图不误判(self) -> None:
+        files = self._files()[:4]
+        sizes = {
+            files[0]: (1000, 1500),
+            files[1]: None,
+            files[2]: (900, 383),
+            files[3]: (900, 383),
+        }
+        assert strip_recommend_cards(files, size_of=sizes.get) == files[:2]
 
 
 class TestExtractLinks:

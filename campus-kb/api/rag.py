@@ -33,6 +33,17 @@ BM25_B = 0.75
 RRF_K = 60
 CANDIDATE_K = 40         # 每路进融合的候选数
 _EMBED_BATCH = 32        # 全量索引重建时的编码批量，控制内存峰值
+TITLE_WEIGHT = 0.5       # 标题（文件名去后缀）命中时的加权系数：标题是强主题信号
+
+_TITLE_SUFFIX_RE = re.compile(r"(_\d{8}_WX|_XHS|_DOCUMENT)$")
+# 自然语言问句里的疑问 / 客套短语。中文按 2-gram 切词时，疑问词会和相邻内容词拼出
+# 「名是」「是多」「了什」这类跨边界 bigram；它们在语料里很罕见、IDF 反而偏高，
+# 会把碰巧含这些串的无关文档顶到前面。检索前先去掉，只留主题词。
+_QUERY_STOP_RE = re.compile(
+    r"(请问|帮我查一下|帮我查|帮我|查一下|想了解一下|想知道|告诉我|"
+    r"是什么|是多少|是哪些|有哪些|有什么|发了什么|"
+    r"什么|多少|哪些|怎么|如何|有没有|是否)"
+)
 
 def _load_local_env() -> None:
     """把 campus-kb/.env 里的 CAMPUS_* / HF_* 配置补进 os.environ（shell 变量优先）。
@@ -90,6 +101,22 @@ def tokenize(text: str) -> list[str]:
     return out
 
 
+def clean_query(query: str) -> str:
+    """去掉问句里的疑问 / 客套短语，减少跨词边界 2-gram 噪声。"""
+    return _QUERY_STOP_RE.sub(" ", query)
+
+
+def query_tokens(query: str) -> list[str]:
+    """查询分词：优先用去噪后的结果；整句都是疑问词时退回原文，避免检索不到。"""
+    toks = tokenize(clean_query(query))
+    return toks if toks else tokenize(query)
+
+
+def title_of(file: str) -> str:
+    """文件名就是推文标题，去掉尾部日期与来源类型后缀。"""
+    return _TITLE_SUFFIX_RE.sub("", file)
+
+
 def _flush(out: list[Chunk], name: str, buf: list[tuple[int, str]]) -> None:
     if not buf:
         return
@@ -139,7 +166,12 @@ def build_chunks(docs: Iterable) -> tuple[Chunk, ...]:
 
 
 class BM25Index:
-    """纯 Python BM25，避免引入额外依赖；语料规模 <1000 块，内存里算足够快。"""
+    """纯 Python BM25，避免引入额外依赖；语料规模 <1000 块，内存里算足够快。
+
+    标题（文件名去后缀）单独建一份倒排，按 TITLE_WEIGHT 加到正文分上：
+    「教师节学校发了什么推文」这类提问，正文提到教师节的文章很多，但只有标题
+    直接点题的才该排前面。标题很短，用单独的 avgdl 归一化，避免长标题吃亏。
+    """
 
     def __init__(self, chunks: Sequence[Chunk]) -> None:
         self.chunks = chunks
@@ -156,19 +188,56 @@ class BM25Index:
                 self.df[t] = self.df.get(t, 0) + 1
                 self.postings.setdefault(t, []).append((idx, c))
 
-    def rank(self, query: str) -> list[tuple[int, float]]:
-        qtoks = set(tokenize(query))
+        self.title_tokens = [tokenize(title_of(c.file)) for c in chunks]
+        self.title_len = [len(t) for t in self.title_tokens]
+        self.title_avgdl = sum(self.title_len) / max(1, len(self.title_len))
+        self.title_postings: dict[str, list[tuple[int, int]]] = {}
+        self.title_df: dict[str, int] = {}
+        for idx, toks in enumerate(self.title_tokens):
+            counts = {}
+            for t in toks:
+                counts[t] = counts.get(t, 0) + 1
+            for t, c in counts.items():
+                self.title_df[t] = self.title_df.get(t, 0) + 1
+                self.title_postings.setdefault(t, []).append((idx, c))
+
+    def _accumulate(
+        self,
+        qtoks: set[str],
+        postings: dict[str, list[tuple[int, int]]],
+        df: dict[str, int],
+        doc_len: list[int],
+        avgdl: float,
+        weight: float,
+        scores: dict[int, float],
+    ) -> None:
         n = len(self.chunks)
-        scores: dict[int, float] = {}
         for t in qtoks:
-            pl = self.postings.get(t)
+            pl = postings.get(t)
             if not pl:
                 continue
-            idf = math.log(1 + (n - self.df[t] + 0.5) / (self.df[t] + 0.5))
+            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
             for idx, tf in pl:
-                dl = self.doc_len[idx]
-                denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * dl / self.avgdl)
-                scores[idx] = scores.get(idx, 0.0) + idf * tf * (BM25_K1 + 1) / denom
+                dl = doc_len[idx]
+                denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * dl / avgdl)
+                scores[idx] = scores.get(idx, 0.0) + weight * idf * tf * (BM25_K1 + 1) / denom
+
+    def rank(self, query: str) -> list[tuple[int, float]]:
+        qtoks = set(query_tokens(query))
+        scores: dict[int, float] = {}
+        self._accumulate(
+            qtoks, self.postings, self.df, self.doc_len, self.avgdl, 1.0, scores
+        )
+        if TITLE_WEIGHT:
+            self._accumulate(
+                qtoks,
+                self.title_postings,
+                self.title_df,
+                self.title_len,
+                self.title_avgdl,
+                TITLE_WEIGHT,
+                scores,
+            )
         return sorted(scores.items(), key=lambda x: -x[1])
 
 
@@ -311,7 +380,7 @@ def _rrf(rankings: Sequence[Sequence[tuple[int, float]]]) -> list[tuple[int, flo
 def _excerpt(chunk: Chunk, query: str, width: int = 96) -> str:
     text = " ".join(chunk.text.split())
     low = text.lower()
-    positions = [low.find(t) for t in tokenize(query) if t]
+    positions = [low.find(t) for t in query_tokens(query) if t]
     pos = min((p for p in positions if p >= 0), default=-1)
     if pos < 0:
         return text[:width] + ("…" if len(text) > width else "")

@@ -53,8 +53,8 @@ def test_keyword_baseline_does_not_regress() -> None:
     assert summary["scope"] == "public"
     assert summary["cases"] == len(cases)
     assert summary["degraded"] is True
-    assert summary["hit_at_k"] >= 0.85
-    assert summary["mrr"] >= 0.75
+    assert summary["hit_at_k"] >= 0.95
+    assert summary["mrr"] >= 0.85
 
 
 def test_internal_keyword_baseline_does_not_regress() -> None:
@@ -66,5 +66,5 @@ def test_internal_keyword_baseline_does_not_regress() -> None:
     summary = report["summary"]
 
     assert summary["cases"] == len(cases)
-    assert summary["hit_at_k"] >= 0.85
-    assert summary["mrr"] >= 0.75
+    assert summary["hit_at_k"] >= 0.92
+    assert summary["mrr"] >= 0.80

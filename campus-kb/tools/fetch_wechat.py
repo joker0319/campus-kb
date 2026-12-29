@@ -294,18 +294,55 @@ MAX_PARA_CHARS = 150
 # 长图末尾常贴「推荐阅读 / 往期回顾 / 点击关注」卡片。OCR 会把卡片里**别的文章标题**
 # 一并识进来，造成跨文档污染：在 A 文里搜到 B 文的标题，检索到的事实归属就错了。
 # 遇到这类结束标记一律截断，其后的内容全部丢弃。
-TAIL_MARKERS = re.compile(
-    r"(推荐阅读|往期推荐|往期回顾|相关阅读|延伸阅读|更多精彩|"
-    r"点击关注|关注我们|扫描二维码|长按识别二维码|follow\s*us)",
-    re.I,
+TAIL_MARKERS = (
+    "推荐阅读",
+    "往期推荐",
+    "往期回顾",
+    "往期精选",
+    "相关阅读",
+    "延伸阅读",
+    "更多精彩",
+    "猜你喜欢",
+    "点击关注",
+    "关注我们",
+    "扫码关注",
+    "扫描二维码",
+    "长按识别",
+    "followus",
 )
+
+_TAIL_STRIP_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff]+")
+
+
+def _norm_tail(text: str) -> str:
+    return _TAIL_STRIP_RE.sub("", text.lower())
+
+
+def _one_char_off(a: str, b: str) -> bool:
+    """等长且至多差一个字：OCR 最常见的错字形态（推荐阅读 → 推荐阋读）。"""
+    return len(a) == len(b) and sum(x != y for x, y in zip(a, b)) <= 1
+
+
+def _is_tail_marker(para: str) -> bool:
+    """段落以结束标记开头即命中。
+
+    不能要求整段等于标记：OCR 常把横幅和后面的卡片标题并成一段
+    （「推荐阋读 CityUers很好奇…」），也有横幅被识成「推荐阅读一」这种多一字的。
+    所以只看开头，并容忍 OCR 错一个字。
+    """
+    s = _norm_tail(para)
+    if not s:
+        return False
+    for marker in TAIL_MARKERS:
+        if _one_char_off(s[: len(marker)], marker):
+            return True
+    return False
 
 
 def truncate_tail(paras: list[str]) -> list[str]:
     """从第一个文末卡片标记处截断，丢掉其后的推荐位与关注引导。"""
     for i, para in enumerate(paras):
-        s = para.strip().strip("【】[]（）()·•-—_~ 　")
-        if TAIL_MARKERS.fullmatch(s):
+        if _is_tail_marker(para):
             return paras[:i]
     return paras
 
@@ -357,10 +394,63 @@ def lines_to_paragraphs(lines: list[str]) -> list[str]:
     return paras
 
 
+# 文末「推荐阅读」卡片图是模板生成的横图（实测 900×383、1080×460，宽高比 ≈2.35），
+# 连续排 2~10 张，位于正文图之后、关注引导之前。有的推文里「推荐阅读」横幅被 OCR
+# 漏识或识成错字，只靠文字层截不住；而卡片封面上印的是**别的文章标题**，不剔掉就会
+# 变成跨文档污染。所以 OCR 之前先按模板比例把尾部整段卡片图去掉。
+CARD_ASPECT = (2.2, 2.5)
+CARD_MIN_WIDTH = 600
+CARD_MIN_RUN = 2
+
+
+def _image_size(path: Path) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return None
+
+
+def strip_recommend_cards(files: list[Path], size_of=_image_size) -> list[Path]:
+    """去掉文末推荐卡片图及其后的关注/二维码页脚图，返回保留的图片列表。
+
+    只在「末尾最后一段连续同比例横图（≥2 张）」处截，正文里的单张横图不受影响；
+    若整篇都是这种比例（极端情况）则不截，宁可留噪声也不能把正文删空。
+    """
+    flags: list[bool] = []
+    for path in files:
+        size = size_of(path)
+        if not size:
+            flags.append(False)
+            continue
+        w, h = size
+        flags.append(
+            w >= CARD_MIN_WIDTH and h > 0 and CARD_ASPECT[0] <= w / h <= CARD_ASPECT[1]
+        )
+    runs: list[list[int]] = []
+    for idx, flag in enumerate(flags):
+        if not flag:
+            continue
+        if runs and idx == runs[-1][-1] + 1:
+            runs[-1].append(idx)
+        else:
+            runs.append([idx])
+    card_runs = [run for run in runs if len(run) >= CARD_MIN_RUN]
+    if not card_runs:
+        return files
+    start = card_runs[-1][0]
+    if start == 0:
+        return files
+    return files[:start]
+
+
 def ocr_images(folder: Path, expected: int) -> list[str]:
     """调 Vision OCR 识别整篇图片，返回段落。
 
     走 --stitch 而不是逐张：切片长图的文字常被切在接缝处，逐张识别会缺字。
+    送进 OCR 前先剔掉文末推荐卡片图，避免别的文章标题混进正文。
     """
     if not OCR_BIN.exists():
         raise RuntimeError(
@@ -372,6 +462,11 @@ def ocr_images(folder: Path, expected: int) -> list[str]:
         raise RuntimeError("没有已下载的图片，无法 OCR")
     if len(files) < expected:
         print(f"    ! 只找到 {len(files)}/{expected} 张图，识别内容可能不完整", file=sys.stderr)
+
+    kept = strip_recommend_cards(files)
+    if len(kept) < len(files):
+        print(f"    已剔除文末推荐卡片图 {len(files) - len(kept)} 张", file=sys.stderr)
+        files = kept
 
     try:
         proc = subprocess.run(
