@@ -30,7 +30,7 @@
 | 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 861 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
+| 评测体系 | 5 套：rag 28 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验；后端 892 测试 + 前端 177 测试（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **规模更大；缺 risk_eval、回答质量评测、一键汇总** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright strict 已配置但 CI 未执行 | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
@@ -54,9 +54,10 @@
 - [x] **T0.2 迁移脚本与兼容读** — 随 T0.1 一并完成
   - 脚本 `tools/migrate_json_to_db.py`：支持 `--dry-run` / `--data-dir` / `--database-url`，按主键 merge 幂等，输出各表条数与跳过数；兼容旧版运行日志 `kind` 字段；`tests/test_migrate_json_to_db.py` 5 条
   - 实测导入（`data/`）：sessions 11、drafts 5（跳过 2 个会话草稿）、traces 162、runs 21、jobs 1、finals 3、feedback 8；重复执行条数不变
-- [ ] **T0.3 备份恢复**
-  - SQLite：`VACUUM INTO` / 定时快照；Postgres：`pg_dump` 封装
-  - 验收：脚本可一键备份并成功恢复到临时实例，测试中至少一条 round-trip 用例
+- [x] **T0.3 备份恢复** — 2026-12-29 完成
+  - `api/backup.py`：`backup_database`（SQLite 用 `VACUUM INTO` 一致性快照、原子落盘；PostgreSQL 封装 `pg_dump --format=custom`；默认保留最近 10 份普通快照，`pre-restore` 不参与清理）、`verify_backup`（`PRAGMA integrity_check` + 应用表齐全，PostgreSQL 校验 `PGDMP` 头与 `pg_restore --list`）、`restore_database`（先校验再恢复；当前库先自动留 `…-pre-restore.db`；SQLite 原子替换目标并清理 `-wal`/`-shm` 与缓存 Engine；`target_url` 可指向临时实例演练）、`list_backups`
+  - `tools/backup_db.py`：`backup` / `list` / `verify` / `restore [--to]` 子命令，支持 `--label`、`--keep`、`--no-pre-backup`、`CAMPUS_BACKUP_DIR`；定时快照交给 cron（示例见脚本头注释）
+  - 验收：`tests/test_backup.py` 12 条（round-trip 恢复、恢复到临时实例且原库不动、损坏/空库/异种备份拒绝、当前库损坏时跳过 pre-restore 仍能恢复、WAL 清理与缓存 Engine 刷新、保留策略、PostgreSQL 命令封装与工具缺失报错、CLI 全流程）；对真实 `data/campus.db` 备份后恢复到 `/tmp` 临时实例，9 张表行数逐表一致；后端全量 892 passed
 - [x] **T0.4 用户与角色模型** — 2026-12-29 完成
   - `api/users.py`：`record_login`（首次登录建用户，默认 `editor`；`CAMPUS_ADMIN_EMAILS` 命中授予 `admin`）、`get_role`、`list_users`、`set_role`（非法角色 / 降级最后一名 admin 拒绝）；`tools/set_role.py` 运维脚本（不存在则新建，用于初始化首个管理员）
   - `api/auth.py`：token 载荷加 `role`（`sub`/`role`/`exp`），`token_claims` / `token_role`，旧 token 无 role 仍可解析；`api/schemas.py` 的登录与 `/api/auth/me` 响应带 `role`

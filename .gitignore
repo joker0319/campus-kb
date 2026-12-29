@@ -58,3 +58,6 @@ campus-kb/data/jobs/
 campus-kb/data/*.db
 campus-kb/data/*.db-wal
 campus-kb/data/*.db-shm
+
+# 本地数据库备份快照（仅存本地）
+campus-kb/data/backups/

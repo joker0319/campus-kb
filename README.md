@@ -34,13 +34,13 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），880 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），892 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
 | Agent 助手 `#/assistant` | ✅ 可用 | 单输入框的 Agent 对话：DeepSeek Function Calling 自选 9 个工具（查规范 / 查档案 / 比版本 / 排时间线 / 校稿件 + 写稿 / 改稿 / 配图 / 导出），工具在后端确定性执行并回灌，前端展示回答 + 执行轨迹 + 依据 + 可复制成稿卡片。校验结论仍由规则引擎产出。已用真实密钥端到端验证。另可切到**多 Agent 协作**（`event_driven_multi_agent`，见 [docs/MULTI-AGENT.md](docs/MULTI-AGENT.md)）：理解 / 风险 / 上下文 / 成稿 / 质检 / 后处理 / 回复 7 个业务 Agent 在共享任务板上按能力声明接单，协调器（同时列入注册表）控制轮次、模型预算、安全一票否决与最终采纳；写稿先由上下文 Agent 检索素材上板、闲聊走低阈值 RAG 兜底、回复支持逐 token SSE；`GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream` |
 | Docker 部署 | ✅ 全栈 | 根目录 `docker-compose.yml` + `deploy/`：nginx 托管前端并反代 `/api`（含 SSE），FastAPI 独立容器；带 Basic Auth、限流与数据卷说明，见 4.3 节。4.4 节给出域名 + Let's Encrypt 自动续期的 HTTPS 方案。Vercel 仅能托管静态前端、线上无 `/api`，不作为正式部署方式 |
-| 数据库 / 投稿流程 | 🟡 部分就绪 | 关系库底座已就绪（`api/db.py` + `api/models.py` 九张表 + Alembic 迁移 + JSON 导入脚本）：默认 SQLite `data/campus.db`，`CAMPUS_DATABASE_URL` 可切 PostgreSQL；业务读写切换与权限归属按 [docs/PLATFORM-GAP.md](docs/PLATFORM-GAP.md) 推进；投稿流程未开始 |
+| 数据库 / 投稿流程 | 🟡 部分就绪 | 关系库底座已就绪（`api/db.py` + `api/models.py` 九张表 + Alembic 迁移 + JSON 导入脚本）：默认 SQLite `data/campus.db`，`CAMPUS_DATABASE_URL` 可切 PostgreSQL；用户与角色（`api/users.py`）、备份恢复（`tools/backup_db.py`）已就绪；业务读写切换与权限归属按 [docs/PLATFORM-GAP.md](docs/PLATFORM-GAP.md) 推进；投稿流程未开始 |
 | docx 解析 / 导出报告 | ✅ 可用 | 上传 `.docx` 提取段落与表格文本，按同一套规则校验并给出处；导出 Markdown 报告。不在原文件写真批注 |
 
 引擎实测（`campus-kb/samples/`，可复现）：
@@ -93,7 +93,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 880 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 892 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -109,6 +109,19 @@ uv run python tools/migrate_json_to_db.py               # 幂等导入 data/ 下
 表定义在 `api/models.py`（users / sessions / drafts / traces / runs / jobs / finals / feedback / audit），差距与 TODO 见 [docs/PLATFORM-GAP.md](docs/PLATFORM-GAP.md)。
 
 用户与角色（`users` 表 + token 带 `role`）：首次登录自动建用户（默认 `editor`），权限以数据库当前角色为准，改角色立即生效；`CAMPUS_ADMIN_EMAILS` 里的邮箱登录即 `admin`，也可 `uv run python tools/set_role.py <email> admin` 初始化管理员；管理接口 `GET /api/admin/users`、`POST /api/admin/users/{email}/role` 仅 admin 可调。
+
+备份与恢复（`tools/backup_db.py`，默认备份到 `<CAMPUS_DATA_DIR>/backups/`，可用 `CAMPUS_BACKUP_DIR` 覆盖；SQLite 用 `VACUUM INTO` 一致性快照，PostgreSQL 封装 `pg_dump` / `pg_restore`）：
+
+```bash
+cd campus-kb
+uv run python tools/backup_db.py backup --keep 14        # 生成快照并只保留最近 14 份普通快照
+uv run python tools/backup_db.py list                    # 列出快照（含恢复前自动备份）
+uv run python tools/backup_db.py verify <FILE>           # 完整性检查 + 各表行数
+uv run python tools/backup_db.py restore <FILE>          # 恢复当前库，恢复前自动留 pre-restore 快照
+uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练：恢复到临时实例，不动当前库
+```
+
+定时快照交给系统计划任务（cron 示例见 `tools/backup_db.py` 头部注释）。
 
 ### 4.1.1 RAG 检索基线
 
