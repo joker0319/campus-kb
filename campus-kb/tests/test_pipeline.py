@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import compose, deepseek, main as main_mod, pipeline
+from api.routes import content as content_routes
 from api.deepseek import Settings
 
 ARTICLE_JSON = (
@@ -157,7 +158,7 @@ def test_pipeline_endpoint_serializes_events(monkeypatch: pytest.MonkeyPatch) ->
         yield {"type": "step", "id": "retrieve", "label": "检索语料", "detail": "ok"}
         yield {"type": "done", "result": {"article": {"title": "x"}}}
 
-    monkeypatch.setattr(main_mod.pipeline, "run_pipeline_stream", fake_run)
+    monkeypatch.setattr(content_routes.pipeline, "run_pipeline_stream", fake_run)
 
     resp = TestClient(main_mod.app).post("/api/pipeline/stream", json={"topic": "新生报到"})
 
@@ -180,7 +181,7 @@ def test_pipeline_endpoint_sends_error_event(monkeypatch: pytest.MonkeyPatch) ->
         yield {"type": "meta", "steps": [], "style": {}}
         raise deepseek.DeepSeekUnavailable("上游超时")
 
-    monkeypatch.setattr(main_mod.pipeline, "run_pipeline_stream", failing)
+    monkeypatch.setattr(content_routes.pipeline, "run_pipeline_stream", failing)
 
     resp = TestClient(main_mod.app).post(
         "/api/pipeline/stream", json={"topic": "新生报到", "autoRevise": False}

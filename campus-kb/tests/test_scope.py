@@ -123,10 +123,10 @@ class TestHttpScope:
     def test_endpoint_default_hides_internal(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch, mixed_root: Path
     ) -> None:
-        import api.main as m
+        import api.search as m
 
-        original = m.corpus_search.corpus_dir
-        monkeypatch.setattr(m.corpus_search, "corpus_dir", lambda: mixed_root)
+        original = m.corpus_dir
+        monkeypatch.setattr(m, "corpus_dir", lambda: mixed_root)
         try:
             resp = client.get("/api/search", params={"q": "科研进展"})
             assert resp.status_code == 200
@@ -135,15 +135,15 @@ class TestHttpScope:
             assert body["scanned"] == 1
             assert all(not r["file"].endswith("_DOCUMENT") for r in body["results"])
         finally:
-            monkeypatch.setattr(m.corpus_search, "corpus_dir", original)
+            monkeypatch.setattr(m, "corpus_dir", original)
 
     def test_endpoint_all_is_explicit(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch, mixed_root: Path
     ) -> None:
-        import api.main as m
+        import api.search as m
 
-        original = m.corpus_search.corpus_dir
-        monkeypatch.setattr(m.corpus_search, "corpus_dir", lambda: mixed_root)
+        original = m.corpus_dir
+        monkeypatch.setattr(m, "corpus_dir", lambda: mixed_root)
         try:
             resp = client.get("/api/search", params={"q": "科研进展", "scope": SCOPE_ALL})
             assert resp.status_code == 200
@@ -151,7 +151,7 @@ class TestHttpScope:
             assert body["scanned"] == 2
             assert any(r["file"].endswith("_DOCUMENT") for r in body["results"])
         finally:
-            monkeypatch.setattr(m.corpus_search, "corpus_dir", original)
+            monkeypatch.setattr(m, "corpus_dir", original)
 
     def test_endpoint_rejects_unknown_scope(
         self, client: TestClient, mixed_root: Path

@@ -177,7 +177,7 @@ def test_jobs_isolated_owner_recorded_and_idempotency_scoped(client, accounts, m
         return {}
 
     monkeypatch.setattr(jobs_store, "run_job", noop_run_job)
-    monkeypatch.setattr("api.main.deepseek.get_settings", lambda: SimpleNamespace(configured=True))
+    monkeypatch.setattr("api.deepseek.get_settings", lambda: SimpleNamespace(configured=True))
     r = client.post(
         "/api/jobs",
         headers={**accounts["alice"], "Idempotency-Key": "alice-key-1"},
@@ -208,7 +208,7 @@ def test_sessions_isolated_and_claimed_by_first_writer(client, accounts, monkeyp
     async def fake_agent(message, rules, history=None, **kwargs):
         return {"answer": "回答", "steps": [], "model": "m", "usedTools": []}
 
-    monkeypatch.setattr("api.main.agent.run_agent", fake_agent)
+    monkeypatch.setattr("api.agent.run_agent", fake_agent)
 
     memory.append("sess-alice", "alice 的问题", "alice 的回答", owner="alice@example.com")
     assert memory.owner_of("sess-alice") == "alice@example.com"

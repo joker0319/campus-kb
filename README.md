@@ -35,7 +35,7 @@
 | 会话管理 `#/sessions` | ✅ 可用 | 列出本人与无主历史会话（管理员可见全部）：按标题/内容搜索、分页、查看完整轮次与摘要、改标题、二次确认删除；「继续对话」带 `#/assistant?session=<id>` 恢复历史回合。`GET /api/agent/sessions`、`GET/PATCH/DELETE /api/agent/sessions/{id}` |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1053 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1058 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -59,7 +59,7 @@
 .
 ├── campus-kb/                     # 规则引擎 + FastAPI 薄后端
 │   ├── checker.py                 # 引擎：加规则只改 JSON，不改代码
-│   ├── api/                       # FastAPI 薄封装 + rag.py（分块 / BM25 / 向量混合检索）
+│   ├── api/                       # FastAPI：main.py 装配 / deps.py 依赖 / routes/ 路由 / services/ 服务 + 检索等域模块
 │   ├── tests/                     # pytest：契约 + bad 17 / good 0 基线断言
 │   ├── rules/                     # 8 个规则文件
 │   ├── samples/                   # 正反样例
@@ -122,7 +122,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1053 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1058 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -195,6 +195,14 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **前端 E2E**：`campus-portal/web/e2e/app.spec.ts` 5 条（Playwright / 真实 Chromium，`/api/*` 用 `page.route` 模拟）：首页渲染与导航、未登录访问 `#/sessions` 跳登录并在登录后回跳、会话管理（列表/详情/改名/搜索/二次确认删除）、助手深链 `#/assistant?session=` 恢复历史、viewer 只读隐藏写入口；CI e2e job 失败时上传报告
 - **压测基线**：`campus-kb/tools/loadtest.py`（仅标准库）：并发 keep-alive GET `mixed`（`/api/health` + `/api/rules` + `/api/search?q=奖学金&mode=keyword` 两条），支持 `--duration` / `--concurrency` / `--warmup` / `--timeout`，输出 p50/p90/p95/p99、状态码分布、错误样本、`--json` / `--output`；`--max-error-rate` / `--max-p95-ms` / `--min-rps` 不达标退出码 1。本机实测（合成小语料 15 篇、embedding off、8 并发 5s）：约 1000 rps、P95 ≈ 24ms、错误率 0%；CI 门槛放宽为错误率 ≤1%、P95 ≤2000ms、≥20rps 以适应共享 runner
 - 验收：新增 `tests/test_loadtest.py` 11 条；后端全量 1053 passed、覆盖率 92.19%、pyright 0 errors；前端 190 单测 + 5 E2E 通过（typecheck / lint / build 通过）
+
+后端分层整理（T2.5，`api/main.py` → `api/deps.py` + `api/routes/*` + `api/services/*`）：
+
+- **应用装配** `api/main.py`（86 行）：只保留 `sys.path` 引导、lifespan、CORS / 请求上下文中间件与 `register_routes(app)`，不再定义任何路由。
+- **共享依赖** `api/deps.py`：`EngineDep`（规则引擎）、`AuthUser` / `UserDep` / `AuthUserDep` / `EditorDep` / `AdminDep`、`require_metrics`、`owner_scope`、`session_guard`、`enforce_rate_limit`。
+- **路由模块** `api/routes/*`（按业务域拆分，`register_routes` 统一挂载）：`health`（健康检查 / 指标）、`auth`（登录 / 用户角色）、`admin`（审批 / 审计 / 知识库运维 / 维护）、`review`（校稿 / 检索 / 问答 / 导出）、`agent`（单 / 多 Agent、会话）、`content`（成稿 / 流水线 / 改稿 / 技能 / 配图 / 往期）、`resources`（追踪 / 运行日志 / 反馈 / 最终版 / 草稿 / 风格画像 / 任务队列）。
+- **服务层** `api/services/*`（逻辑下沉，路由只做参数校验与异常映射）：`review`（规则清单、findings 转换、docx 校稿与导出）、`assistant`（会话上下文、模型配置检查、Agent / 多 Agent 流式事件与 SSE 错误帧）、`metrics`（告警输入与指标渲染）、`maintenance`（保留策略 / 清理 / 备份响应）、`kb_ops`（操作记录序列化）、`queue`（任务跨用户可见性校验）、`streaming`（SSE 帧与响应头）。
+- 验收：新增 `tests/test_layering.py` 5 条（`main.py` 无 `@app.` 路由且 <150 行、路由按域拆分且「方法+路径」无重复、fresh app 可挂载、依赖与服务导出）；后端全量 1058 passed、覆盖率 92.34%、pyright 0 errors。注：FastAPI 0.163 的 `include_router` 是懒加载包含路由，测试用 `effective_candidates()` 展开校验路径唯一性
 
 ### 4.1.1 RAG 检索基线
 

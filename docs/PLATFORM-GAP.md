@@ -30,11 +30,11 @@
 | 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批；快照保留策略由 T2.2 定期裁剪（默认留最近 20 份） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **已追平** |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1053 测试 + 前端 190 单测 + 5 条 Playwright E2E；CI 跑小语料检索评测、pyright、90% 覆盖率门槛、E2E 与压测基线（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1058 测试 + 前端 190 单测 + 5 条 Playwright E2E；CI 跑小语料检索评测、pyright、90% 覆盖率门槛、E2E 与压测基线（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
 | 可观测性 | 结构化 JSON 日志 + 请求 ID 中间件 + `/api/metrics`（Prometheus/JSON）+ 5 条告警阈值与状态切换日志（`api/telemetry.py`，T2.1）；trace/runlog 落库、`/api/runs/stats`、工具调用审计与审批落 `audit` 表、前端轨迹面板与审计管理页 | `AgentRunTrace` 表、审计表 + 管理员查询 | **已追平**（查询化、审计落库、指标与告警均具备） |
 | 数据保留 | `api/retention.py` + `tools/retention.py`：traces/runs 90 天、终态 jobs 30 天、audit 365 天、知识库快照留最近 20 份、轮转日志 30 天（均可配）；结构化日志文件按大小轮转（10MB×5），容器日志 json-file 轮转；`deploy/campus-maintenance.cron` 每日备份（保留 14 份）+ 清理；管理接口可查策略 / 手动清理 / 触发备份 | 快照备份与裁剪、定时任务 | **已追平** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile` / `web.Dockerfile`，非 root、OCI 标签、HEALTHCHECK、镜像内含 Alembic）+ `.github/workflows/images.yml`：PR 构建校验，main 推送 GHCR `:main/:latest/:sha`，`v*` 推语义化版本；compose 可用 `CAMPUS_API_IMAGE` / `CAMPUS_WEB_IMAGE` 指向发布镜像；nginx + TLS + certbot、前后端 CI + Playwright E2E 5 条 + `tools/loadtest.py` 压测基线（CI 门槛：错误率 ≤1%、P95 ≤2000ms、≥20rps；本机基线约 1000rps / P95 ≈24ms） | Docker Compose 起 MySQL/Redis/app、单测 CI | **镜像发布、E2E 与压测基线已补齐**；仍是单进程单实例，任务跑在 FastAPI 进程内 |
-| 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
+| 代码组织 | 后端约 1.5 万行 / 61 个模块：`api/main.py` 仅 86 行做应用装配，路由按域拆到 `api/routes/*`（7 个模块）、共享依赖在 `api/deps.py`、逻辑编排下沉到 `api/services/*`（8 个模块），`models.py` / `schemas.py` 独立；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | **已追平** |
 
 **不要照搬 mind-py 的部分**：Basic Auth（SHA256 口令）、8 个测试文件 33 个用例、原生 HTML 前端、无迁移脚本——这些是我们已经领先的或成形度更低的选择。
 
@@ -148,7 +148,12 @@
   - 压测基线：新增 `tools/loadtest.py`（标准库并发压测，keep-alive + 预热，`health`/`rules`/`search`/`mixed` 场景，汇总 p50/p90/p95/p99、rps、状态码、错误样本，`--output`/`--json`，阈值 `--max-error-rate`/`--max-p95-ms`/`--min-rps` 不达标退出 1）与 `tests/test_loadtest.py` 11 条
   - CI（`.github/workflows/ci.yml`）：新增 `e2e` job（安装 Chromium → `npm run e2e` → 失败上传 playwright-report）与 `loadtest` job（uv + 合成小语料启动 uvicorn → `loadtest.py --duration 8 --concurrency 8 --max-p95-ms 2000 --max-error-rate 0.01 --min-rps 20` → 上传报告）
   - 验收：后端全量 1053 passed、覆盖率 92.19%、pyright 0 errors；前端 190 单测 + 5 E2E 通过（typecheck / lint / build 通过）；本机压测（合成小语料 15 篇、embedding off、8 并发 5s）5011 请求、约 1001 rps、P95 24.17ms、错误率 0%。注：本机 Docker 守护进程未启动，镜像构建未在本地实测，由 images.yml 在 PR/main 上校验
-- [ ] **T2.5 后端分层整理**：`api/main.py` 拆路由模块，逻辑下沉 service（`api/routes/` 或 `routers.py` + `services/`）
+- [x] **T2.5 后端分层整理** — 2027-01-01 完成
+  - 装配层：`api/main.py` 从 1707 行缩到 86 行，只保留 `sys.path` 引导、lifespan（建表 / 启动任务自恢复）、CORS 与请求上下文中间件、`register_routes(app)`，不再定义路由
+  - 共享依赖：新增 `api/deps.py`（`get_engine` / `EngineDep`、`require_user` / `UserDep`、`AuthUser` / `current_user` / `AuthUserDep`、`require_role` / `AdminDep` / `EditorDep`、`require_metrics`、`owner_scope`、`session_guard`、`enforce_rate_limit`）
+  - 路由层：新增 `api/routes/*` 7 个域模块（`health` / `auth` / `admin` / `review` / `agent` / `content` / `resources`），`routes/__init__.py` 的 `register_routes(app)` 统一挂载，接口路径、鉴权依赖与响应模型保持不变
+  - 服务层：新增 `api/services/*` 7 个模块（`review` 规则清单 / findings / docx 校稿导出、`assistant` 会话上下文 / 模型配置检查 / Agent 与多 Agent 流式事件、`metrics` 告警输入与指标渲染、`maintenance` 保留策略 / 清理 / 备份响应、`kb_ops` 操作记录序列化、`queue` 任务可见性校验、`streaming` SSE 帧与响应头），路由只保留参数校验与 HTTP 异常映射
+  - 验收：新增 `tests/test_layering.py` 5 条（main 无路由定义且 <150 行、路由按域拆分且「方法+路径」无重复、fresh app 挂载、deps 归属范围与规则引擎、services 导出）；既有测试的 monkeypatch 目标随拆分迁移到 `api.routes.content` / `api.deps` / 真实域模块；后端全量 1058 passed、覆盖率 92.34%、pyright 0 errors；README 目录结构与 T2.5 说明同步
 
 ---
 

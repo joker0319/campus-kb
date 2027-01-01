@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import compose, deepseek, main as main_mod
+from api.routes import content as content_routes
 from api.deepseek import Settings
 
 SSE_LINES = [
@@ -147,7 +148,7 @@ def test_stream_endpoint_serializes_events(monkeypatch: pytest.MonkeyPatch) -> N
         yield {"type": "delta", "text": '{"title":"报到"'}
         yield {"type": "done", "result": {"article": {"title": "报到"}}}
 
-    monkeypatch.setattr(main_mod, "compose_article_stream", fake_stream)
+    monkeypatch.setattr(content_routes, "compose_article_stream", fake_stream)
 
     resp = TestClient(main_mod.app).post("/api/compose/stream", json={"topic": "新生报到"})
 
@@ -173,7 +174,7 @@ def test_stream_endpoint_sends_error_event(monkeypatch: pytest.MonkeyPatch) -> N
         yield {"type": "meta", "style": {"id": "news", "name": "新闻动态", "auto": True}}
         raise deepseek.DeepSeekUnavailable("上游超时")
 
-    monkeypatch.setattr(main_mod, "compose_article_stream", failing)
+    monkeypatch.setattr(content_routes, "compose_article_stream", failing)
 
     resp = TestClient(main_mod.app).post("/api/compose/stream", json={"topic": "新生报到"})
 

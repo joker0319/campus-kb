@@ -94,7 +94,7 @@ class TestMemoryEndpoint:
         monkeypatch.setattr(
             deepseek, "get_settings", lambda: deepseek.Settings(deepseek_api_key="sk-test")
         )
-        monkeypatch.setattr("api.main.agent.run_agent_stream", fake_stream)
+        monkeypatch.setattr("api.agent.run_agent_stream", fake_stream)
 
         response = client.post(
             "/api/agent/stream",
@@ -127,7 +127,7 @@ class TestMemoryEndpoint:
         monkeypatch.setattr(
             deepseek, "get_settings", lambda: deepseek.Settings(deepseek_api_key="sk-test")
         )
-        monkeypatch.setattr("api.main.agent.run_agent_stream", fake_stream)
+        monkeypatch.setattr("api.agent.run_agent_stream", fake_stream)
 
         client.post(
             "/api/agent/stream",
@@ -157,7 +157,7 @@ class TestMemoryEndpoint:
         monkeypatch.setattr(
             deepseek, "get_settings", lambda: deepseek.Settings(deepseek_api_key="sk-test")
         )
-        monkeypatch.setattr("api.main.agent.run_agent_stream", fake_stream)
+        monkeypatch.setattr("api.agent.run_agent_stream", fake_stream)
         client.post(
             "/api/agent/stream",
             json={"message": "继续", "sessionId": "briefsess"},

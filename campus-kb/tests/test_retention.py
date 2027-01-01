@@ -477,7 +477,7 @@ def test_admin_maintenance_endpoints(
     def _fail_backup(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise backup.BackupError("pg_dump 不可用")
 
-    monkeypatch.setattr("api.main.backup_store.backup_database", _fail_backup)
+    monkeypatch.setattr("api.backup.backup_database", _fail_backup)
     failed = client.post("/api/admin/maintenance/backup", json={}, headers=headers)
     assert failed.status_code == 500
     assert "pg_dump 不可用" in failed.json()["detail"]

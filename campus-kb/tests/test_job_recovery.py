@@ -184,8 +184,22 @@ def test_lifespan_recovers_unfinished_jobs_on_startup(monkeypatch: pytest.Monkey
     assert jobs_store.load_job(job["id"])["items"][0]["status"] == "pending"
 
 
+def _route_paths(routes) -> list[str]:  # type: ignore[no-untyped-def]
+    """展开 FastAPI include_router 的懒加载包含路由，拿到所有最终路径。"""
+    out: list[str] = []
+    for r in routes:
+        path = getattr(r, "path", None)
+        if path is not None:
+            out.append(path)
+            continue
+        candidates = getattr(r, "effective_candidates", None)
+        if callable(candidates):
+            out.extend(ctx.path for ctx in candidates() if hasattr(ctx, "path"))
+    return out
+
+
 def test_style_profile_routes_registered_once() -> None:
-    paths = Counter(getattr(r, "path", "") for r in app.routes)
+    paths = Counter(_route_paths(app.routes))
     assert paths["/api/style-profile"] == 1
     assert paths["/api/style-profile/{platform}/approve"] == 1
     assert paths["/api/style-profile/{platform}/reject"] == 1

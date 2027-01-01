@@ -696,7 +696,7 @@ class TestReviseSection:
             seen.append(section_index)
             raise ValueError("小节序号超出范围")
 
-        monkeypatch.setattr("api.main.revise_section", fake_revise_section)
+        monkeypatch.setattr("api.routes.content.revise_section", fake_revise_section)
         r = client.post(
             "/api/compose/revise",
             json={
@@ -831,7 +831,7 @@ class TestReviseSection:
             seen.append(section_index)
             raise ValueError("小节序号超出范围")
 
-        monkeypatch.setattr("api.main.revise_section", fake_revise_section)
+        monkeypatch.setattr("api.routes.content.revise_section", fake_revise_section)
         r = client.post(
             "/api/compose/revise",
             json={

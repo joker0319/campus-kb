@@ -217,15 +217,15 @@ class TestSearch:
 
     def test_endpoint(self, client: TestClient, corpus_root: Path) -> None:
         # 端点走默认语料目录，用 monkeypatch 指向临时目录
-        import api.main as m
-        orig = m.corpus_search.corpus_dir
-        m.corpus_search.corpus_dir = lambda: corpus_root  # type: ignore[assignment]
+        import api.search as m
+        orig = m.corpus_dir
+        m.corpus_dir = lambda: corpus_root  # type: ignore[assignment]
         try:
             r = client.get("/api/search", params={"q": "奠基", "mode": "strict"})
             assert r.status_code == 200
             assert r.json()["total"] == 3
         finally:
-            m.corpus_search.corpus_dir = orig  # type: ignore[assignment]
+            m.corpus_dir = orig  # type: ignore[assignment]
 
     def test_endpoint_requires_q(self, client: TestClient) -> None:
         assert client.get("/api/search").status_code == 422
@@ -516,7 +516,7 @@ class TestAgent:
         monkeypatch.setattr(deepseek, "get_settings", lambda: settings)
         monkeypatch.setattr(agent.httpx, "AsyncClient", lambda **_kw: fake)
         rules, _ = checker.load_rules()
-        monkeypatch.setattr("api.main.get_engine", lambda: (rules, []))
+        monkeypatch.setattr("api.deps.get_engine", lambda: (rules, []))
 
         r = client.post("/api/agent", json={"message": "校训是什么？"})
         assert r.status_code == 200
