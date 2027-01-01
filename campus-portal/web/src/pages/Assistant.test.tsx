@@ -594,3 +594,103 @@ describe('助手页 Agent 模式', () => {
     setSpy.mockRestore();
   });
 });
+
+describe('助手页会话深链（#/assistant?session=）', () => {
+  beforeEach(() => {
+    window.location.hash = '#/assistant?session=hist-1';
+    localStorage.clear();
+    localStorage.setItem(
+      'campus.auth.v1',
+      JSON.stringify({ email: 'test@campus.local', token: 'test-token', role: 'editor' }),
+    );
+  });
+
+  afterEach(() => {
+    window.location.hash = '';
+    vi.unstubAllGlobals();
+  });
+
+  it('从会话管理跳转后恢复服务端历史问答并可继续提问', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/agent/sessions/hist-1')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'hist-1',
+                title: '历史会话',
+                owner: 'test@campus.local',
+                turns: [
+                  { role: 'user', content: '上次问的：奠基仪式是什么时候？' },
+                  { role: 'assistant', content: '上次答的：2021 年 4 月 22 日。' },
+                ],
+                brief: '',
+                updatedAt: '2027-01-01T08:00:00Z',
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          );
+        }
+        if (url.includes('/api/drafts')) {
+          return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+        }
+        if (url.includes('/api/style-profile')) {
+          return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
+        }
+        if (url.includes('/api/auth/me')) {
+          return Promise.resolve(
+            new Response('{"email":"test@campus.local","role":"editor"}', { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('上次问的：奠基仪式是什么时候？')).toBeTruthy();
+      expect(screen.getByText('上次答的：2021 年 4 月 22 日。')).toBeTruthy();
+    });
+    await waitFor(() => expect(localStorage.getItem('campus-agent-session')).toBe('hist-1'));
+    // 深链加载的历史回合不展示「本轮未调用工具」这类实时轨迹文案
+    expect(screen.queryByText('本轮未调用工具。')).toBeNull();
+    expect(screen.queryByText('本轮未调用工具，直接作答。')).toBeNull();
+    expect(screen.getByLabelText('助手输入框')).toBeTruthy();
+  });
+
+  it('深链会话不存在时给出加载失败提示', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('/api/agent/sessions/hist-1')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ detail: '会话不存在' }), {
+              status: 404,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        if (url.includes('/api/drafts')) {
+          return Promise.resolve(new Response('{"total":0,"items":[]}', { status: 200 }));
+        }
+        if (url.includes('/api/style-profile')) {
+          return Promise.resolve(new Response('{"platforms":{}}', { status: 200 }));
+        }
+        if (url.includes('/api/auth/me')) {
+          return Promise.resolve(
+            new Response('{"email":"test@campus.local","role":"editor"}', { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/历史会话加载失败：会话不存在/)).toBeTruthy());
+  });
+});

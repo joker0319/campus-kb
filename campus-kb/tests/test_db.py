@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -188,4 +189,34 @@ def test_alembic_upgrade_from_0001_adds_new_columns_and_keeps_rows(tmp_path):
     with engine.connect() as conn:
         assert conn.exec_driver_sql("SELECT position FROM drafts WHERE id='d1'").scalar() == 0
         assert conn.exec_driver_sql("SELECT idempotency_key FROM jobs WHERE id='job-1'").scalar() is None
+    db.dispose_engines()
+
+def test_alembic_upgrade_from_0002_adds_session_title_and_keeps_rows(tmp_path):
+    url = _sqlite_url(tmp_path, "title.db")
+    cfg = Config()
+    cfg.set_main_option("script_location", str(KB_ROOT / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "0002_business_db")
+    engine = db.get_engine(url)
+    turns = json.dumps(
+        [{"role": "user", "content": "图书馆开放时间"}, {"role": "assistant", "content": "周末开放"}],
+        ensure_ascii=False,
+    )
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO sessions (id, owner, turns, brief, updated_at) "
+            "VALUES ('s-old', 'a@example.com', ?, '', '2027-01-01 00:00:00')",
+            (turns,),
+        )
+    command.upgrade(cfg, "head")
+    inspector = inspect(engine)
+    columns = {c["name"] for c in inspector.get_columns("sessions")}
+    assert {"title", "search_text"} <= columns
+    with engine.connect() as conn:
+        row = conn.exec_driver_sql(
+            "SELECT title, search_text, owner FROM sessions WHERE id='s-old'"
+        ).one()
+        assert row[0] == ""
+        assert "图书馆开放时间" in row[1] and "周末开放" in row[1]
+        assert row[2] == "a@example.com"
     db.dispose_engines()

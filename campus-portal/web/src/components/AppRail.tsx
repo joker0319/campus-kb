@@ -4,7 +4,7 @@ import { fetchStyleProfiles } from '../lib/api';
 import { StyleProfilePanel } from './StyleProfilePanel';
 import s from '../styles/appRail.module.css';
 
-export type RailTab = 'assistant' | 'compose' | 'desk' | 'skills' | 'audit';
+export type RailTab = 'assistant' | 'compose' | 'desk' | 'skills' | 'audit' | 'sessions';
 
 export interface RailDraft {
   id: string;
@@ -113,6 +113,7 @@ export function AppRail({
   const nav: readonly { id: RailTab; label: string; href: string }[] = [
     { id: 'compose', label: '写文章', href: '#/compose' },
     { id: 'assistant', label: '资料库查询', href: '#/assistant' },
+    { id: 'sessions', label: '会话管理', href: '#/sessions' },
     { id: 'desk', label: '校稿台', href: '#/desk' },
     { id: 'skills', label: '策划工具', href: '#/skills' },
     ...(isAdminUser ? [{ id: 'audit' as const, label: '审计管理', href: '#/audit' }] : []),
@@ -131,7 +132,9 @@ export function AppRail({
                 ? '策划工具'
                 : active === 'audit'
                   ? '审计管理'
-                  : '资料库查询'}
+                  : active === 'sessions'
+                    ? '会话管理'
+                    : '资料库查询'}
         </span>
       </div>
 

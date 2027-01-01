@@ -130,6 +130,10 @@ from .schemas import (  # noqa: E402
     FinalListResponse,
     FinalVersion,
     SaveFinalRequest,
+    SessionDetail,
+    SessionListResponse,
+    SessionRenameRequest,
+    SessionSummary,
     Finding,
     PipelineRequest,
     RunListResponse,
@@ -919,6 +923,63 @@ async def agent_stream(req: AgentRequest, engine: EngineDep, user: EditorDep) ->
 @app.delete("/api/agent/memory/{session_id}")
 async def clear_agent_memory(session_id: str, user: EditorDep) -> dict[str, bool]:
     """清空会话记忆，供前端「新对话」调用；非法 id 视为无记录，不报错；他人会话返回 403。"""
+    _session_guard(session_id, user)
+    memory.clear(session_id)
+    return {"ok": True}
+
+
+# ---------- 会话管理（T2.3）：列表 / 详情 / 标题 / 删除 ----------
+
+
+@app.get("/api/agent/sessions", response_model=SessionListResponse)
+def list_agent_sessions(
+    user: AuthUserDep,
+    query: str = Query(default="", max_length=200, description="按标题/内容模糊筛选"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> SessionListResponse:
+    """会话列表（按更新时间倒序）；普通用户只看本人与无主历史会话，admin 看全部。"""
+    result = memory.list_sessions(
+        owner=_owner_scope(user), query=query, limit=limit, offset=offset
+    )
+    items = [SessionSummary(**x) for x in result["items"]]
+    return SessionListResponse(total=int(result["total"]), items=items)
+
+
+@app.get("/api/agent/sessions/{session_id}", response_model=SessionDetail)
+def get_agent_session(session_id: str, user: AuthUserDep) -> SessionDetail:
+    """会话详情（完整问答轮次与摘要）；不存在 404，他人会话 403。"""
+    record = memory.get_session(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    _session_guard(session_id, user)
+    return SessionDetail(**record)
+
+
+@app.patch("/api/agent/sessions/{session_id}", response_model=SessionDetail)
+def rename_agent_session(
+    session_id: str, req: SessionRenameRequest, user: EditorDep
+) -> SessionDetail:
+    """修改会话标题（editor/admin）；viewer 只读 403，他人会话 403。"""
+    record = memory.get_session(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    _session_guard(session_id, user)
+    try:
+        updated = memory.rename_session(session_id, req.title)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return SessionDetail(**updated)
+
+
+@app.delete("/api/agent/sessions/{session_id}")
+async def delete_agent_session(session_id: str, user: EditorDep) -> dict[str, bool]:
+    """删除会话（含跨轮草稿）；不存在 404，他人会话 403，viewer 403。"""
+    record = memory.get_session(session_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
     _session_guard(session_id, user)
     memory.clear(session_id)
     return {"ok": True}

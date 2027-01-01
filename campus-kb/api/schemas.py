@@ -125,6 +125,42 @@ class AgentResponse(BaseModel):
     truncated: bool = False
 
 
+class SessionSummary(BaseModel):
+    """会话列表项：标题、归属、用户轮数、摘要预览与更新时间。"""
+
+    id: str
+    title: str
+    owner: str | None = None
+    turns: int
+    preview: str = ""
+    updatedAt: str = ""
+
+
+class SessionListResponse(BaseModel):
+    total: int
+    items: list[SessionSummary]
+
+
+class SessionTurn(BaseModel):
+    role: str
+    content: str
+
+
+class SessionDetail(BaseModel):
+    """会话详情：完整轮次（窗口内）与压缩摘要 brief。"""
+
+    id: str
+    title: str
+    owner: str | None = None
+    turns: list[SessionTurn]
+    brief: str = ""
+    updatedAt: str = ""
+
+
+class SessionRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+
 class ComposeRequest(BaseModel):
     topic: str = Field(min_length=2, max_length=400, description="文章选题或写作要求")
     platform: str = Field(

@@ -8,9 +8,20 @@ import Skills from './pages/Skills';
 import Login from './pages/Login';
 import StyleProfile from './pages/StyleProfile';
 import AdminAudit from './pages/AdminAudit';
+import Sessions from './pages/Sessions';
 import { loadSession, needsLogin, saveSession, type SessionUser } from './lib/auth';
 
-type Route = 'home' | 'desk' | 'assistant' | 'compose' | 'archive' | 'skills' | 'login' | 'style' | 'audit';
+type Route =
+  | 'home'
+  | 'desk'
+  | 'assistant'
+  | 'compose'
+  | 'archive'
+  | 'skills'
+  | 'login'
+  | 'style'
+  | 'audit'
+  | 'sessions';
 
 const parse = (): Route => {
   if (window.location.hash.startsWith('#/desk')) return 'desk';
@@ -21,6 +32,7 @@ const parse = (): Route => {
   if (window.location.hash.startsWith('#/login')) return 'login';
   if (window.location.hash.startsWith('#/style')) return 'style';
   if (window.location.hash.startsWith('#/audit')) return 'audit';
+  if (window.location.hash.startsWith('#/sessions')) return 'sessions';
   return 'home';
 };
 
@@ -71,5 +83,6 @@ export default function App() {
   if (route === 'skills') return <Skills />;
   if (route === 'style') return <StyleProfile />;
   if (route === 'audit') return <AdminAudit />;
+  if (route === 'sessions') return <Sessions />;
   return <Landing />;
 }

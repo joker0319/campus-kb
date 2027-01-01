@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   clearAgentMemory,
+  getSession,
   streamAgent,
   streamAgentMulti,
   type AgentResult,
@@ -72,6 +73,42 @@ const SESSION_KEY = 'campus-agent-session';
 const TURNS_KEY = 'campus-agent-turns';
 const newSessionId = () =>
   `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+/** 深链 #/assistant?session=<id>：从会话管理页「继续对话」跳转过来。 */
+function sessionFromHash(): string | null {
+  const query = window.location.hash.split('?')[1] ?? '';
+  const id = new URLSearchParams(query).get('session');
+  return id && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : null;
+}
+
+/** 服务端只存问答文本：按 user/assistant 配对还原成助手的回合视图。 */
+function turnsFromHistory(stored: readonly ChatTurn[]): Turn[] {
+  const out: Turn[] = [];
+  let nextId = 0;
+  let pendingQuery: string | null = null;
+  const flushUnanswered = () => {
+    if (pendingQuery === null) return;
+    nextId += 1;
+    out.push({ id: nextId, query: pendingQuery, error: '这一轮还没有保存回答' });
+    pendingQuery = null;
+  };
+  for (const turn of stored) {
+    if (turn.role === 'user') {
+      flushUnanswered();
+      pendingQuery = turn.content;
+    } else if (pendingQuery !== null) {
+      nextId += 1;
+      out.push({
+        id: nextId,
+        query: pendingQuery,
+        result: { answer: turn.content, steps: [], model: '', usedTools: [], truncated: false },
+      });
+      pendingQuery = null;
+    }
+  }
+  flushUnanswered();
+  return out;
+}
 
 /** 会话 ID 与已完成的回合存本地：刷新后 UI 能续上，服务端记忆随后端继续生效。 */
 function restoreSession(): string {
@@ -227,11 +264,40 @@ export default function Assistant() {
   const [draft, setDraft] = useState('');
   const [focused, setFocused] = useState(false);
   const [drafts, setDrafts] = useState<Draft[]>(loadDrafts);
-  const [sessionId, setSessionId] = useState<string>(restoreSession);
-  const [turns, setTurns] = useState<readonly Turn[]>(restoreTurns);
+  const [deepLinkId] = useState<string | null>(sessionFromHash);
+  const [loadError, setLoadError] = useState('');
+  const [sessionId, setSessionId] = useState<string>(() => deepLinkId ?? restoreSession());
+  const [turns, setTurns] = useState<readonly Turn[]>(() => (deepLinkId ? [] : restoreTurns()));
   const [mode, setMode] = useState<'agent' | 'multi'>('agent');
   // 回合递增 id：初始值取已恢复回合的最大 id，避免与历史 id 撞号
   const [seq, setSeq] = useState<number>(() => turns.reduce((max, t) => Math.max(max, t.id), 0));
+
+  // 从会话管理页跳转：拉取服务端历史并还原为回合视图
+  useEffect(() => {
+    if (!deepLinkId) return;
+    let alive = true;
+    void Promise.resolve().then(async () => {
+      try {
+        const detail = await getSession(deepLinkId);
+        if (!alive) return;
+        const restored = turnsFromHistory(detail.turns);
+        setSessionId(detail.id);
+        setTurns(restored);
+        setSeq(restored.reduce((max, t) => Math.max(max, t.id), 0));
+        setLoadError('');
+        try {
+          localStorage.setItem(SESSION_KEY, detail.id);
+        } catch {
+          // 存不下就只在本次页面内使用
+        }
+      } catch (err) {
+        if (alive) setLoadError(err instanceof Error ? err.message : '会话加载失败');
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [deepLinkId]);
 
   // 已完成的回合落本地，刷新后接着读；正在流式的回合不存，避免半句残留
   useEffect(() => {
@@ -469,6 +535,11 @@ export default function Assistant() {
               )}
 
               <div className={cs.threadList} aria-live="polite">
+                {loadError ? (
+                  <p className={cs.errorText} role="alert">
+                    历史会话加载失败：{loadError}
+                  </p>
+                ) : null}
                 {turns.map((t) => (
                   <div className={cs.turn} id={`turn-${t.id}`} key={t.id}>
                     <div className={cs.userBubble}>{t.query}</div>
@@ -525,7 +596,7 @@ export default function Assistant() {
                     ) : t.result ? (
                       <div className={cs.botMsg}>
                         <span className={s.ansTool}>Agent</span>
-                        <span className={s.ansAi}>{t.result.model}</span>
+                        {t.result.model ? <span className={s.ansAi}>{t.result.model}</span> : null}
                         {t.result.truncated ? (
                           <p className={s.ansTruncated}>本轮工具调用达到上限，结果可能不完整。</p>
                         ) : null}
@@ -533,12 +604,16 @@ export default function Assistant() {
                           {cleanAnswer(t.result.answer)}
                         </p>
 
-                        <StepsView steps={t.result.steps} />
+                        {t.result.model || t.result.steps.length > 0 ? (
+                          <StepsView steps={t.result.steps} />
+                        ) : null}
 
-                        <p className={s.ansAiNote}>
-                          由 DeepSeek
-                          组织回答；工具结果来自本地知识库与规则引擎，稿件合规性以规则引擎输出为准。
-                        </p>
+                        {t.result.model ? (
+                          <p className={s.ansAiNote}>
+                            由 DeepSeek
+                            组织回答；工具结果来自本地知识库与规则引擎，稿件合规性以规则引擎输出为准。
+                          </p>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>

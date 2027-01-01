@@ -50,6 +50,8 @@ class ChatSession(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     owner: Mapped[str | None] = mapped_column(String(254), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    search_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     turns: Mapped[list[dict[str, str]]] = mapped_column(JSON, nullable=False, default=list)
     brief: Mapped[str] = mapped_column(Text, nullable=False, default="")
     updated_at: Mapped[datetime] = mapped_column(

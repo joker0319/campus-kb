@@ -21,6 +21,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from . import db, models
@@ -28,6 +29,10 @@ from . import db, models
 MAX_TURNS = 12
 KEEP_RECENT_TURNS = 6
 MAX_BRIEF_CHARS = 600
+TITLE_MAX_CHARS = 80
+AUTO_TITLE_CHARS = 30
+DEFAULT_TITLE = "未命名会话"
+SEARCH_TEXT_MAX_CHARS = 8000
 _SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CITATION = re.compile(r"\[A\d+\]")
 
@@ -48,6 +53,148 @@ def _clean_turns(turns: Any) -> list[dict[str, str]]:
         and t.get("role") in ("user", "assistant")
         and isinstance(t.get("content"), str)
     ]
+
+
+def derive_title(text: str) -> str:
+    """从首句提问生成默认标题：去掉 markdown 记号/引用与换行，超长截断。"""
+    clean = _CITATION.sub("", text or "")
+    clean = re.sub(r"^[#>*\-\s]+", "", clean, flags=re.M)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if not clean:
+        return ""
+    if len(clean) > AUTO_TITLE_CHARS:
+        clean = clean[:AUTO_TITLE_CHARS].rstrip("，、；：,;: ") + "…"
+    return clean
+
+
+def _first_user_text(turns: list[dict[str, str]]) -> str:
+    for turn in turns:
+        if turn.get("role") == "user" and turn.get("content"):
+            return turn["content"]
+    return ""
+
+
+def _title_of(row: models.ChatSession) -> str:
+    title = (row.title or "").strip()
+    if title:
+        return title
+    return derive_title(_first_user_text(_clean_turns(row.turns))) or DEFAULT_TITLE
+
+
+def _preview_of(turns: list[dict[str, str]]) -> str:
+    """列表摘要：优先最后一条助手回答，没有则用最后一条内容。"""
+    for turn in reversed(turns):
+        if turn.get("role") == "assistant" and turn.get("content"):
+            text = re.sub(r"\s+", " ", _CITATION.sub("", turn["content"])).strip()
+            return text if len(text) <= 80 else text[:79].rstrip() + "…"
+    text = re.sub(r"\s+", " ", turns[-1]["content"]).strip() if turns else ""
+    return text if len(text) <= 80 else text[:79].rstrip() + "…"
+
+
+def _summary(row: models.ChatSession) -> dict[str, Any]:
+    turns = _clean_turns(row.turns)
+    return {
+        "id": row.id,
+        "title": _title_of(row),
+        "owner": row.owner,
+        "turns": sum(1 for t in turns if t.get("role") == "user"),
+        "preview": _preview_of(turns),
+        "updatedAt": db.iso_utc(row.updated_at),
+    }
+
+
+def _detail(row: models.ChatSession) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "title": _title_of(row),
+        "owner": row.owner,
+        "turns": _clean_turns(row.turns),
+        "brief": row.brief if isinstance(row.brief, str) else "",
+        "updatedAt": db.iso_utc(row.updated_at),
+    }
+
+
+def _build_search_text(turns: list[dict[str, str]], brief: str) -> str:
+    """会话检索文本：轮次正文 + 摘要 brief，截断到上限（查询时在 SQL 层 LIKE）。"""
+    parts = [t["content"] for t in turns if t.get("content")]
+    if brief:
+        parts.append(brief)
+    return "\n".join(parts)[:SEARCH_TEXT_MAX_CHARS]
+
+
+def _like_pattern(query: str) -> str:
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def list_sessions(
+    *, owner: str | None = None, query: str = "", limit: int = 50, offset: int = 0
+) -> dict[str, Any]:
+    """会话列表（按更新时间倒序）。
+
+    `owner` 为登录邮箱时只返回本人与无主历史会话；`None`（admin）看全部。
+    `query` 在 SQL 层按 id / title / brief / turns 文本模糊匹配（过滤下推，不拉全表）。
+    """
+    owner_norm = db.normalize_owner(owner) if owner is not None else None
+    conds: list[Any] = []
+    if owner is not None:
+        conds.append(
+            or_(models.ChatSession.owner == owner_norm, models.ChatSession.owner.is_(None))
+        )
+    text = (query or "").strip()
+    if text:
+        like = _like_pattern(text)
+        conds.append(
+            or_(
+                models.ChatSession.id.ilike(like, escape="\\"),
+                models.ChatSession.title.ilike(like, escape="\\"),
+                models.ChatSession.brief.ilike(like, escape="\\"),
+                models.ChatSession.search_text.ilike(like, escape="\\"),
+            )
+        )
+    take = max(1, min(int(limit), 200))
+    skip = max(0, int(offset))
+    with db.session_scope() as session:
+        count_stmt = select(func.count()).select_from(models.ChatSession)
+        if conds:
+            count_stmt = count_stmt.where(*conds)
+        total = int(session.scalar(count_stmt) or 0)
+        stmt = select(models.ChatSession)
+        if conds:
+            stmt = stmt.where(*conds)
+        stmt = (
+            stmt.order_by(models.ChatSession.updated_at.desc(), models.ChatSession.id)
+            .limit(take)
+            .offset(skip)
+        )
+        rows = session.scalars(stmt).all()
+        return {"total": total, "items": [_summary(row) for row in rows]}
+
+
+def get_session(session_id: str) -> dict[str, Any] | None:
+    """会话详情（含最近窗口内的完整问答与摘要 brief）；不存在/非法 id 返回 None。"""
+    if not _SESSION_ID.fullmatch(session_id or ""):
+        return None
+    with db.session_scope() as session:
+        row = session.get(models.ChatSession, session_id)
+        return _detail(row) if row is not None else None
+
+
+def rename_session(session_id: str, title: str) -> dict[str, Any] | None:
+    """修改会话标题（去掉首尾空白与多余空格，最多 TITLE_MAX_CHARS 字）；不存在返回 None。"""
+    sid = _validate_session_id(session_id)
+    clean = re.sub(r"\s+", " ", (title or "").strip())
+    if not clean:
+        raise ValueError("会话标题不能为空")
+    if len(clean) > TITLE_MAX_CHARS:
+        raise ValueError(f"会话标题最多 {TITLE_MAX_CHARS} 个字")
+    with db.session_scope() as session:
+        row = session.get(models.ChatSession, sid, with_for_update=True)
+        if row is None:
+            return None
+        row.title = clean
+        session.flush()
+        return _detail(row)
 
 
 def _load_raw(session_id: str) -> dict[str, Any]:
@@ -189,18 +336,25 @@ def append(session_id: str, question: str, answer: str, *, owner: str | None = N
                     brief = merge_brief(brief, turns[:2])
                     turns = turns[2:]
                 session_owner = existing_owner or owner_norm
+                auto_title = derive_title(_first_user_text(turns)) or DEFAULT_TITLE
+                search_text = _build_search_text(turns, brief)
                 if row is None:
                     row = models.ChatSession(
                         id=sid,
                         owner=session_owner,
+                        title=auto_title,
+                        search_text=search_text,
                         turns=turns,
                         brief=brief,
                         updated_at=now,
                     )
                     session.add(row)
                 else:
+                    if not (row.title or "").strip():
+                        row.title = auto_title
                     row.turns = turns
                     row.brief = brief
+                    row.search_text = search_text
                     row.owner = session_owner
                     row.updated_at = now
                 if session_owner:

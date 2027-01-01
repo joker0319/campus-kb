@@ -243,6 +243,79 @@ export async function clearAgentMemory(sessionId: string): Promise<void> {
   if (!r.ok) throw new Error(`清空会话记忆失败：${r.status}`);
 }
 
+// ---------- 会话管理（T2.3，配合 T0.5 归属） ----------
+
+export interface SessionSummaryItem {
+  readonly id: string;
+  readonly title: string;
+  readonly owner: string | null;
+  readonly turns: number;
+  readonly preview: string;
+  readonly updatedAt: string;
+}
+
+export interface SessionListResult {
+  readonly total: number;
+  readonly items: readonly SessionSummaryItem[];
+}
+
+export interface SessionDetail {
+  readonly id: string;
+  readonly title: string;
+  readonly owner: string | null;
+  readonly turns: readonly ChatTurn[];
+  readonly brief: string;
+  readonly updatedAt: string;
+}
+
+async function sessionFail(r: Response, fallback: string): Promise<never> {
+  const data = (await r.json().catch(() => null)) as { detail?: unknown } | null;
+  const detail = typeof data?.detail === 'string' ? data.detail : '';
+  throw new ApiHttpError(r.status, detail || `${fallback}（${r.status}）`);
+}
+
+/** 会话列表（GET /api/agent/sessions）：本人 + 无主历史；admin 看全部。 */
+export async function listSessions(
+  query = '',
+  limit = 50,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<SessionListResult> {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set('query', query.trim());
+  params.set('limit', String(limit));
+  params.set('offset', String(offset));
+  const r = await authFetch(`/api/agent/sessions?${params.toString()}`, { signal });
+  if (!r.ok) await sessionFail(r, '会话列表加载失败');
+  return (await r.json()) as SessionListResult;
+}
+
+/** 会话详情（GET /api/agent/sessions/{id}）：完整轮次与摘要 brief。 */
+export async function getSession(id: string, signal?: AbortSignal): Promise<SessionDetail> {
+  const r = await authFetch(`/api/agent/sessions/${encodeURIComponent(id)}`, { signal });
+  if (!r.ok) await sessionFail(r, '会话详情加载失败');
+  return (await r.json()) as SessionDetail;
+}
+
+/** 修改会话标题（PATCH /api/agent/sessions/{id}）。 */
+export async function renameSession(id: string, title: string): Promise<SessionDetail> {
+  const r = await authFetch(`/api/agent/sessions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  });
+  if (!r.ok) await sessionFail(r, '标题保存失败');
+  return (await r.json()) as SessionDetail;
+}
+
+/** 删除会话（DELETE /api/agent/sessions/{id}，含跨轮草稿）。 */
+export async function deleteSession(id: string): Promise<void> {
+  const r = await authFetch(`/api/agent/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!r.ok) await sessionFail(r, '删除会话失败');
+}
+
 /** 助手流式问答：工具轨迹与回答边到边显示，结束时返回完整结果（同 postAgent）。 */
 export async function streamAgent(
   message: string,

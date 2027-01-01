@@ -10,7 +10,14 @@ export interface SessionUser {
 const STORAGE_KEY = 'campus.auth.v1';
 
 /** 需要登录才能访问的路由（首页、往期推文、校稿台保持公开）。 */
-export const AUTH_ROUTES = ['compose', 'assistant', 'style', 'skills', 'audit'] as const;
+export const AUTH_ROUTES = [
+  'compose',
+  'assistant',
+  'style',
+  'skills',
+  'audit',
+  'sessions',
+] as const;
 
 export function loadSession(): SessionUser | null {
   try {
