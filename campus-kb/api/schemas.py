@@ -514,6 +514,117 @@ class AuditListResponse(BaseModel):
     items: list[AuditEventOut]
 
 
+# ---------- 知识库在线运维（T1.4）----------
+
+
+class KbDocSummary(BaseModel):
+    name: str
+    scope: str = "public"
+    title: str = ""
+    bytes: int = 0
+    chars: int = 0
+    lines: int = 0
+    updatedAt: str = ""
+
+
+class KbDocListResponse(BaseModel):
+    total: int
+    items: list[KbDocSummary]
+
+
+class KbDocDetail(KbDocSummary):
+    content: str = ""
+
+
+class KbDocSaveRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=600_000, description="文档正文（UTF-8 文本）")
+
+
+class KbDocSaveResponse(BaseModel):
+    name: str
+    action: str
+    scope: str = "public"
+    bytes: int = 0
+    chars: int = 0
+    lines: int = 0
+    chunks: int = 0
+    operationId: str = ""
+    durationMs: float = 0.0
+
+
+class KbRebuildRequest(BaseModel):
+    warmVectors: bool = Field(default=True, description="是否顺带重建本地向量索引")
+
+
+class KbRebuildResponse(BaseModel):
+    docs: int = 0
+    publicDocs: int = 0
+    chunks: int = 0
+    dense: bool = False
+    scopes: dict = Field(default_factory=dict)
+    removedIndexFiles: int = 0
+    indexDir: str = ""
+    operationId: str = ""
+    durationMs: float = 0.0
+
+
+class KbSnapshotOut(BaseModel):
+    id: str
+    createdAt: str = ""
+    createdBy: str = ""
+    label: str = ""
+    files: int = 0
+    bytes: int = 0
+    error: str = ""
+
+
+class KbSnapshotListResponse(BaseModel):
+    total: int
+    items: list[KbSnapshotOut]
+
+
+class KbSnapshotCreateRequest(BaseModel):
+    label: str = Field(default="", max_length=200, description="快照备注（可选）")
+
+
+class KbSnapshotCreateResponse(BaseModel):
+    snapshotId: str
+    label: str = ""
+    files: int = 0
+    bytes: int = 0
+    createdAt: str = ""
+    operationId: str = ""
+    durationMs: float = 0.0
+
+
+class KbRollbackResponse(BaseModel):
+    snapshotId: str
+    restored: int = 0
+    removed: int = 0
+    backupSnapshotId: str = ""
+    docs: int = 0
+    operationId: str = ""
+    durationMs: float = 0.0
+
+
+class KbOperationOut(BaseModel):
+    id: str
+    action: str = ""
+    target: str = ""
+    actor: str = ""
+    status: str = ""
+    createdAt: str = ""
+    finishedAt: str = ""
+    durationMs: float = 0.0
+    result: dict = Field(default_factory=dict)
+    error: str = ""
+
+
+class KbOperationListResponse(BaseModel):
+    total: int
+    items: list[KbOperationOut]
+
+
 class ExportDocxRequest(BaseModel):
     """校稿台「导出 docx」：把当前稿件文本写成 Word 文件。"""
 

@@ -56,6 +56,7 @@ JOB_ID_RE = re.compile(r"^job-[A-Za-z0-9_-]{4,60}$")
 IDEM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 MAX_TOPICS = 10
 TERMINAL_ITEM = frozenset({"done", "failed", "dead"})
+KIND_KB = "kb"  # 知识库在线运维操作记录（T1.4），同步执行、复用 jobs 表持久化耗时与结果
 
 
 def _now() -> str:
@@ -203,6 +204,98 @@ def summarize(job: dict[str, Any]) -> dict[str, Any]:
         "counts": counts,
         "createdAt": job.get("createdAt") or "",
     }
+
+
+# ---------- 知识库运维操作记录（T1.4）----------
+
+
+def start_kb_operation(action: str, target: str, *, actor: str = "") -> dict[str, Any]:
+    """登记一条知识库运维操作（jobs 表 kind=kb），返回含操作 id 的记录。"""
+    now = _now()
+    op_id = new_job_id()
+    label = f"{action} {target}".strip()
+    record: dict[str, Any] = {
+        "id": op_id,
+        "kind": KIND_KB,
+        "action": action[:60],
+        "target": target[:200],
+        "actor": actor,
+        "platform": KIND_KB,
+        "style": "auto",
+        "status": "running",
+        "createdAt": now,
+        "startedAt": now,
+        "items": [
+            {
+                "topic": label[:400],
+                "status": "running",
+                "attempts": 1,
+                "runId": None,
+                "draftId": None,
+                "title": label[:200],
+                "error": None,
+            }
+        ],
+    }
+    owner = db.normalize_owner(actor)
+    if owner:
+        record["owner"] = owner
+    _write(record)
+    return record
+
+
+def finish_kb_operation(
+    op_id: str,
+    *,
+    status: str,
+    duration_ms: float,
+    result: dict[str, Any] | None = None,
+    error: str = "",
+) -> dict[str, Any]:
+    """收尾一条知识库运维操作：写入耗时、状态与结果（失败也保留现场）。"""
+    record = load_job(op_id)
+    if record is None:
+        raise ValueError("操作记录不存在")
+    now = _now()
+    elapsed = round(max(0.0, float(duration_ms)), 2)
+    record["status"] = status
+    record["finishedAt"] = now
+    record["durationMs"] = elapsed
+    if result is not None:
+        record["result"] = result
+    if error:
+        record["error"] = error
+    items = record.get("items") or []
+    if items:
+        item = items[0]
+        item["status"] = status
+        item["error"] = error or None
+        item["finishedAt"] = now
+        item["durationMs"] = elapsed
+    _write(record)
+    return record
+
+
+def list_kb_operations(limit: int = 50, action: str = "") -> list[dict[str, Any]]:
+    """最近知识库运维操作（完整记录：action / target / durationMs / result / error）。"""
+    if limit <= 0:
+        return []
+    with db.session_scope() as session:
+        rows = session.scalars(
+            select(models.Job)
+            .where(models.Job.kind == KIND_KB)
+            .order_by(models.Job.created_at.desc())
+            .limit(max(limit, 200))
+        ).all()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            payload = _row_payload(row)
+            if action and payload.get("action") != action:
+                continue
+            out.append(payload)
+            if len(out) >= limit:
+                break
+        return out
 
 
 # ---------- 幂等 ----------
@@ -506,6 +599,8 @@ async def run_job(
     job = load_job(job_id)
     if job is None:
         raise ValueError("任务不存在")
+    if (job.get("kind") or "article") == KIND_KB:
+        raise ValueError("知识库运维记录不支持后台重跑")
     if job.get("status") == "done" and all(
         it.get("status") in TERMINAL_ITEM for it in job.get("items") or []
     ):
@@ -636,6 +731,8 @@ def requeue_failed(job_id: str, *, owner: str | None = None) -> dict[str, Any]:
     job = load_job(job_id, owner=owner)
     if job is None:
         raise ValueError("任务不存在")
+    if (job.get("kind") or "article") == KIND_KB:
+        raise ValueError("知识库运维记录不支持重试")
     count = 0
     for it in job.get("items") or []:
         if it.get("status") in ("failed", "dead"):
@@ -662,6 +759,8 @@ def resume_job(job_id: str, *, owner: str | None = None) -> dict[str, Any]:
     job = load_job(job_id, owner=owner)
     if job is None:
         raise ValueError("任务不存在")
+    if (job.get("kind") or "article") == KIND_KB:
+        raise ValueError("知识库运维记录不支持恢复重跑")
     count = 0
     for it in job.get("items") or []:
         status = it.get("status") or "pending"
@@ -678,13 +777,19 @@ def resume_job(job_id: str, *, owner: str | None = None) -> dict[str, Any]:
 
 
 def unfinished_jobs() -> list[dict[str, Any]]:
-    """重启后需要恢复的任务：状态非 done，或仍有未终结条目；按创建时间正序。"""
+    """重启后需要恢复的任务：状态非 done，或仍有未终结条目；按创建时间正序。
+
+    知识库运维记录（kind=kb）是同步执行的，状态 failed 也算终态，不会被重启续跑。
+    """
     out: list[dict[str, Any]] = []
     for job in _load_all():
         open_items = [
             it for it in (job.get("items") or []) if (it.get("status") or "pending") not in TERMINAL_ITEM
         ]
-        if (job.get("status") or "pending") != "done" or open_items:
+        kind = job.get("kind") or "article"
+        status = job.get("status") or "pending"
+        done_statuses = ("done", "failed") if kind == KIND_KB else ("done",)
+        if status not in done_statuses or open_items:
             out.append(job)
     out.sort(key=lambda x: x.get("createdAt") or "")
     return out
@@ -721,6 +826,16 @@ async def recover_unfinished_jobs(
     results: list[dict[str, Any]] = []
     for job in unfinished_jobs():
         job_id = str(job.get("id") or "")
+        if (job.get("kind") or "article") == KIND_KB:
+            # 同步运维操作无法续跑：重启后统一标为失败，避免卡在 running
+            try:
+                rec = finish_kb_operation(
+                    job_id, status="failed", duration_ms=0.0, error="服务重启，运维操作被中断"
+                )
+                results.append({"id": job_id, "status": rec.get("status"), "error": rec.get("error")})
+            except Exception as exc:  # noqa: BLE001
+                results.append({"id": job_id, "status": "error", "error": str(exc)})
+            continue
         try:
             try:
                 info = resume_job(job_id)

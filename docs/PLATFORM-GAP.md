@@ -27,10 +27,10 @@
 | 多租户隔离 | 草稿按登录邮箱隔离；traces / runs / jobs / finals / feedback 全局可读；会话 `session_id` 不绑用户 | 会话、报告、case、预警按 `user_id` 归属；管理员接口单独鉴权 | **明显落后** |
 | 会话记忆 | 文件存储；12 轮窗口 + 抽取式 brief 摘要；无 TTL、无会话列表/详情/删除接口 | MySQL 消息全量 + Redis 最近 40 条 TTL + 压缩摘要；有用户会话列表与详情 | 压缩思路追平；存储与会话管理落后 |
 | 知识库检索 | 本地 ONNX bge-small-zh + BM25 + RRF + 实体词硬约束 / 时效加权 / 按文件限额重排；234 篇推文 + 26 档案；四档基线 100%（`README.md` §4） | Chroma + OpenAI embedding + BM25 + 本地 reranker；支持降级 | **检索效果与离线能力更强** |
-| 知识库运维 | 语料靠 `tools/fetch_wechat.py`、`tools/corpus_index.py` 手工抓取/重建索引；无在线增删、重建、快照/回滚接口 | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | 落后 |
+| 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批（`docs/MCP-SERVER.md`） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **基本追平**（快照保留/裁剪待 T2.2） |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 993 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1007 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
 | 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
@@ -104,9 +104,12 @@
   - 前端：审计管理页「人工审批」tab 提供审批单状态过滤、意见填写与通过/驳回操作（Web 审批入口）
   - 验收：新增 `tests/test_approvals.py` 10 条（pending→approved→consumed 状态机、驳回与非法流转、过期、中间件未审批不调用下游、审批后一次性执行与绑定校验、被驳回拦截、管理接口权限与 404/409/422、审计参数脱敏、真实 stdio 子进程破坏级 skill 端到端）；前端 `AdminAudit.test.tsx` 审批 tab 用例；后端全量 952 passed、前端 181 passed
   - 说明：审批记录已进 `audit` 表；Web 端审批入口在审计管理页「人工审批」tab（T1.2 同步补齐）
-- [ ] **T1.4 知识库在线运维接口**
-  - 文档增删改、重建索引、快照/回滚接口；操作耗时/结果入任务队列
-  - 验收：单测覆盖增删改后检索可见性与快照回滚
+- [x] **T1.4 知识库在线运维接口** — 2026-12-29 完成
+  - 新增 `api/kb.py`：文档 = `corpus/text/*.txt`（`*_DOCUMENT` 为内部档案，默认公开范围不可见）；`list_docs` / `read_doc` / `save_doc` / `delete_doc` / `rebuild_index` / `create_snapshot` / `list_snapshots` / `rollback_snapshot`，每次写操作清检索缓存（`search.clear_caches` + `rag.clear_index_caches`）保证立即生效；文件名白名单校验、1 MB 上限、临时文件 + `os.replace` 原子写
+  - 快照：`data/kb-snapshots/kb-<UTC时间>-<随机>.zip`（`manifest.json` 记录文件列表/字节数/sha256 + `text/` 正文）；回滚先完整校验 zip 与逐文件 sha256，自动打 `pre-rollback:<id>` 安全快照后 staging 整目录替换，并删除快照中不存在的新增文档
+  - 操作记录复用 `jobs` 表：`kind="kb"`（`start_kb_operation` / `finish_kb_operation` / `list_kb_operations`），记录 action、target、actor、耗时、状态、结果/错误；`kb` 类记录不支持重试/恢复/后台重跑，启动恢复将残留 running 记录标为 failed
+  - 接口：管理端（`AdminDep`）`GET/PUT/DELETE /api/admin/kb/docs[/{name}]`、`POST /api/admin/kb/rebuild`、`GET/POST /api/admin/kb/snapshots`、`POST /api/admin/kb/snapshots/{id}/rollback`、`GET /api/admin/kb/operations`；MCP 新增 8 个工具（`list_kb_docs` / `read_kb_doc` / `list_kb_snapshots` 为 read，`save_kb_doc` / `rebuild_kb_index` / `create_kb_snapshot` 为 write，`delete_kb_doc` / `rollback_kb_snapshot` 为 destructive 并带 confirm + approval_id 走 T1.3 审批链路）
+  - 验收：新增 `tests/test_kb.py` 14 条（增删改后检索可见性、缺失文档失败记录、内部档案隔离、名校验、索引重建清旧向量、操作记录不可重试、中断恢复标 failed、快照回滚恢复文档与检索、坏 id/缺快照/篡改 zip 拒绝、损坏快照列表展示、管理接口权限、HTTP 全流程、MCP 审批链路与工具执行）；`test_mcp_server.py` / `test_tool_risk.py` 同步工具清单与风险断言；后端全量 1007 passed、覆盖率 91.98%、pyright 0 errors
 - [x] **T1.5 评测补齐** — 2026-12-29 完成
   - `evals/risk_cases.json` + `evals/risk_eval.py`：52 条（应拦 32 / 正常 20；敏感主题 13、主权表述 7、提示注入 14，含 2 条混合类别），输出拦截 precision / recall / F1、各类别召回率、类别完全匹配率与漏拦 / 误杀 / 类别不符明细
   - `evals/answer_cases.json` + `evals/answer_eval.py`：12 条素材摘自真实推文的回答用例，确定性检查 `fabricated_citation`（引用不存在 / 参考来源文件行号不符）、`unsupported_claim`（硬事实不在引用素材或用词无重合）、`uncited_claim`（硬事实无引用）；输出引用有效率、有据率、硬事实引用率与问题检出 precision / recall；本地有语料时校验素材片段仍存在于原文件

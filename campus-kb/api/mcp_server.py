@@ -40,6 +40,7 @@ from . import (
     deepseek,
     figures,
     jobs as jobs_store,
+    kb as kb_store,
     mcp_guard,
     skill_registry,
     skills,
@@ -397,6 +398,93 @@ async def retry_job(job_id: str, confirm: bool = False) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
+# ---------------------------------------------------------------- 知识库在线运维（T1.4）
+
+
+@_risk_tool(tool_risk.READ)
+def list_kb_docs(scope: str = "public") -> str:
+    """列出知识库文档（文档名、归属档、字数、更新时间）；scope: public（默认）/ internal / all。"""
+    try:
+        rows = kb_store.list_docs(scope)
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps({"total": len(rows), "items": rows}, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.READ)
+def read_kb_doc(name: str) -> str:
+    """读取知识库文档全文与元信息（name 为文档名，可带或不带 .txt）。"""
+    try:
+        row = kb_store.read_doc(name)
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps(row, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.WRITE)
+def save_kb_doc(name: str, content: str, confirm: bool = False) -> str:
+    """新建或更新知识库文档（name 为文档名，content 为 UTF-8 正文）；改动立即可被检索。
+    写操作：调用时需显式传 confirm=true。
+    """
+    try:
+        row = kb_store.save_doc(name, content, actor="mcp")
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps(row, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.DESTRUCTIVE)
+def delete_kb_doc(name: str, confirm: bool = False, approval_id: str = "") -> str:
+    """删除知识库文档（不可逆）。destructive 级：需 confirm=true 并经管理员人工审批。
+    """
+    try:
+        row = kb_store.delete_doc(name, actor="mcp")
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps(row, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.WRITE)
+def rebuild_kb_index(warm_vectors: bool = True, confirm: bool = False) -> str:
+    """清空并全量重建知识库检索索引（分块 / BM25 / 可选向量）。写操作：需 confirm=true。"""
+    try:
+        row = kb_store.rebuild_index(actor="mcp", warm_vectors=warm_vectors)
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps(row, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.READ)
+def list_kb_snapshots() -> str:
+    """列出知识库快照（id、时间、备注、文件数、字节数）。"""
+    rows = kb_store.list_snapshots()
+    return json.dumps({"total": len(rows), "items": rows}, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.WRITE)
+def create_kb_snapshot(label: str = "", confirm: bool = False) -> str:
+    """创建知识库快照（语料正文打包 zip，带 sha256 清单）。写操作：需 confirm=true。"""
+    try:
+        row = kb_store.create_snapshot(label, actor="mcp")
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps(row, ensure_ascii=False, indent=2)
+
+
+@_risk_tool(tool_risk.DESTRUCTIVE)
+def rollback_kb_snapshot(
+    snapshot_id: str, confirm: bool = False, approval_id: str = ""
+) -> str:
+    """回滚知识库到指定快照（会覆盖当前语料并删除快照外的新文档）。destructive 级：
+    需 confirm=true 并经管理员人工审批。
+    """
+    try:
+        row = kb_store.rollback_snapshot(snapshot_id, actor="mcp")
+    except kb_store.KbError as exc:
+        return _error_text(exc)
+    return json.dumps(row, ensure_ascii=False, indent=2)
+
+
 # ---------------------------------------------------------------- skill（由 SKILL.md 注册表动态注册）
 
 _BASE_TOOLS = frozenset({
@@ -413,6 +501,14 @@ _BASE_TOOLS = frozenset({
     "submit_skill_job",
     "get_job",
     "retry_job",
+    "list_kb_docs",
+    "read_kb_doc",
+    "save_kb_doc",
+    "delete_kb_doc",
+    "rebuild_kb_index",
+    "list_kb_snapshots",
+    "create_kb_snapshot",
+    "rollback_kb_snapshot",
 })
 _skill_tool_names: set[str] = set()
 

@@ -324,6 +324,27 @@ def _index_dir(root: str) -> Path:
     return Path(override) if override else Path(root).parent / ".index"
 
 
+def index_dir(root: str) -> Path:
+    """向量索引目录（与检索共用同一解析规则）。"""
+    return _index_dir(root)
+
+
+def warm_index(
+    docs: tuple, *, root: str, stamp: int, with_vectors: bool = True
+) -> dict[str, Any]:
+    """全量预热内存索引（分块 + BM25）；with_vectors 时重建并落盘向量索引。
+
+    在线重建索引前调用方需先清空缓存并删除旧向量文件（见 api/kb.py rebuild_index）。
+    """
+    chunks = _chunks_for(docs, stamp)
+    if chunks:
+        _bm25_for(chunks)
+    dense = False
+    if chunks and with_vectors:
+        _vecs, dense = _vectors_for(chunks, stamp, root)
+    return {"chunks": len(chunks), "dense": dense}
+
+
 @lru_cache(maxsize=4)
 def _chunks_for(docs: tuple, stamp: int) -> tuple[Chunk, ...]:
     return build_chunks(docs)
@@ -605,11 +626,16 @@ def status(docs: tuple, stamp: int, root: str) -> dict:
     }
 
 
-def clear_caches() -> None:
-    """测试用：清空索引与模型状态，重新走一遍加载/降级路径。"""
-    global _model, _model_failed
+def clear_index_caches() -> None:
+    """清空分块 / BM25 / 向量缓存，保留已加载模型（在线改文档后调用，开销小）。"""
     _chunks_for.cache_clear()
     _bm25_for.cache_clear()
     _vectors_for.cache_clear()
+
+
+def clear_caches() -> None:
+    """测试用：清空索引与模型状态，重新走一遍加载/降级路径。"""
+    global _model, _model_failed
+    clear_index_caches()
     _model = None
     _model_failed = False

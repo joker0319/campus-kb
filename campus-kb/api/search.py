@@ -73,6 +73,11 @@ def _corpus_stamp(root: Path, scope: str = SCOPE_PUBLIC) -> int:
     return stamp * 2 + _SCOPE_STAMP_OFFSET[scope]
 
 
+def corpus_stamp(root: str | Path | None = None, scope: str = SCOPE_PUBLIC) -> int:
+    """当前语料目录版本戳（按可见范围隔离），与检索缓存共用同一口径。"""
+    return _corpus_stamp(Path(root) if root else corpus_dir(), scope)
+
+
 def load_corpus(root: str, scope: str = SCOPE_PUBLIC) -> tuple[Doc, ...]:
     """root 参与缓存 key：测试时可注入临时目录。
 
@@ -92,6 +97,11 @@ def _load_corpus(root: str, stamp: int, scope: str) -> tuple[Doc, ...]:
         if text.strip():
             docs.append(Doc(name=p.stem, text=text))
     return tuple(docs)
+
+
+def clear_caches() -> None:
+    """清空语料加载缓存：在线增删改文档后调用，保证下一次检索读到最新文件。"""
+    _load_corpus.cache_clear()
 
 
 def search(

@@ -57,6 +57,15 @@ BASE_TOOL_RISKS: dict[str, str] = {
     "submit_article_job": WRITE,
     "submit_skill_job": WRITE,
     "retry_job": WRITE,
+    # 知识库在线运维（T1.4）：删除文档与回滚快照不可逆，走 destructive 人工审批
+    "list_kb_docs": READ,
+    "read_kb_doc": READ,
+    "list_kb_snapshots": READ,
+    "save_kb_doc": WRITE,
+    "rebuild_kb_index": WRITE,
+    "create_kb_snapshot": WRITE,
+    "delete_kb_doc": DESTRUCTIVE,
+    "rollback_kb_snapshot": DESTRUCTIVE,
 }
 
 _FALLBACK_TOOL_NAMES = {

@@ -42,9 +42,9 @@ CAMPUS_MCP_API_KEYS="claude:sk-key-a,cursor:sk-key-b" \
 
 | 级别 | 含义 | 当前工具 |
 |---|---|---|
-| `read` | 只读查询/校验，无副作用 | `search_rules`、`search_archive`、`compare_rule_versions`、`archive_timeline`、`topic_ideas`、`review_draft`、`recommend_figures`、`list_skills`、`get_job` |
-| `write` | 生成草稿、写文件、提交/重试任务 | `draft_article`、`submit_article_job`、`submit_skill_job`、`retry_job`、`content_plan`、`news_release`、`principal_speech`（技能默认 write，可在 `SKILL.md` frontmatter 用 `risk:` 声明；未登记工具按 `destructive` 兜底） |
-| `destructive` | 删除/覆盖等不可逆操作（需管理员人工审批，见下节） | 无（预留：后续知识库删除等操作按此级别登记） |
+| `read` | 只读查询/校验，无副作用 | `search_rules`、`search_archive`、`compare_rule_versions`、`archive_timeline`、`topic_ideas`、`review_draft`、`recommend_figures`、`list_skills`、`get_job`、`list_kb_docs`、`read_kb_doc`、`list_kb_snapshots` |
+| `write` | 生成草稿、写文件、提交/重试任务、维护知识库 | `draft_article`、`submit_article_job`、`submit_skill_job`、`retry_job`、`content_plan`、`news_release`、`principal_speech`、`save_kb_doc`、`rebuild_kb_index`、`create_kb_snapshot`（技能默认 write，可在 `SKILL.md` frontmatter 用 `risk:` 声明；未登记工具按 `destructive` 兜底） |
+| `destructive` | 删除/覆盖等不可逆操作（需管理员人工审批，见下节） | `delete_kb_doc`、`rollback_kb_snapshot` |
 
 角色可调集合（与 Web 端同一套角色名，MCP 主体到角色的映射见下）：
 
@@ -204,11 +204,20 @@ claude mcp add campus-kb -- /Users/jojo/WorkBuddy/2026-11-11-21-03-47/campus-kb/
 | `submit_skill_job(skill, params, idempotency_key)` | 提交异步 skill 任务（内容策划/新闻稿/致辞），立即返回 jobId | 否（后台执行时） |
 | `get_job(job_id)` | 查询任务进度与结果（JSON），完成后含草稿路径/正文或成稿摘要 | 否 |
 | `retry_job(job_id)` | 失败/死信条目重排重跑；中断任务（停在 running）恢复续跑 | 否 |
+| `list_kb_docs(scope)` | 列出知识库文档（`public` 默认 / `internal` / `all`） | 否 |
+| `read_kb_doc(name)` | 读取文档正文与元信息（行数、字节、scope） | 否 |
+| `save_kb_doc(name, content)` | 新建或覆盖文档（write，需 `confirm=true`），写后清缓存立即生效 | 否 |
+| `delete_kb_doc(name)` | 删除文档（destructive，需 `confirm=true` + 人工审批） | 否 |
+| `rebuild_kb_index(warm_vectors)` | 清空旧向量并全量重建索引，返回文档/分块统计 | 否 |
+| `list_kb_snapshots()` | 列出知识库快照（id、时间、备注、文件数、大小） | 否 |
+| `create_kb_snapshot(label)` | 生成知识库快照 zip（write，需 `confirm=true`） | 否 |
+| `rollback_kb_snapshot(snapshot_id)` | 回滚到指定快照（destructive，需 `confirm=true` + 人工审批） | 否 |
 
 说明：
 - 生成类工具（`draft_article` / 三个 skill）返回内容含标题、模式、发前检查、草稿文件路径与 Markdown 正文；草稿同时落盘到 `campus-kb/data/skill-drafts/`（本地，不入库）。
 - `draft_article`、`recommend_figures`、`principal_speech` 等不跨调用保留状态；改稿请重新调用 `draft_article` 或在对话里让模型基于返回的 Markdown 调整。
 - 三个 skill 与 CLI（`tools/skill_cli.py`）、FastAPI（`/api/skills/run`）共用 `api/skills.py` 实现，不会出现两套行为。
+- 知识库运维工具与 `api/kb.py` 共用实现：增删改 / 重建索引 / 快照回滚都会清检索缓存，并把操作耗时、状态、结果写入 `jobs` 表（`kind=kb`）；这类记录只供查询，不支持 `retry_job` 重试。管理端对应接口为 `/api/admin/kb/*`（仅 admin）。
 - 三个 skill 工具由 `api/skill_registry.py` 扫描 `SKILL.md` 后动态注册：新增一个 skill 目录并重启即多一个 MCP 工具；把 `enabled` 改为 `false` 对应工具会被摘掉（`sync_skill_tools()`）。工具的系统提示词来自 `SKILL.md` 的 `## 执行指令`，改该段即可生效，不用改代码。
 
 ## 异步任务（复用 `api/jobs.py`）
@@ -242,8 +251,9 @@ cd campus-kb
 CAMPUS_EMBEDDING=off .venv/bin/python -m pytest -q tests/test_mcp_server.py tests/test_mcp_guard.py tests/test_tool_risk.py tests/test_approvals.py tests/test_audit.py tests/test_jobs.py
 ```
 
-覆盖：工具清单（16 个：13 个内置工具含 4 个异步任务 + 3 个动态 skill）、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）；
+覆盖：工具清单（24 个：21 个内置工具含 4 个异步任务 + 8 个知识库运维 + 3 个动态 skill）、规范检索、稿件校验、mock 下的成稿/配图/三个 skill、`list_skills`、注册表同步（禁用摘除 / 新增注册 / 动态调用）、缺密钥报错、真实 stdio 子进程握手（initialize → list_tools → call_tool）；
 鉴权与限流（多 key 解析、Header/Bearer、未配置拒绝、滑动窗口超限、主体隔离、发现请求不占额度）；
 异步任务（skill 入队校验/参数清洗/幂等重放/后台执行/轮询取结果/死信重排/中断恢复、成稿任务失败进死信再重试成功）；
 风险分级与授权（清单元数据、未知工具兜底、角色矩阵、主体映射、confirm 校验、tools/list 过滤）；
-人工审批（destructive 审批状态机与一次性消费、管理接口）、调用审计（成功/报错/拒绝全路径落库、脱敏不落密钥、管理接口权限与过滤分页）。
+人工审批（destructive 审批状态机与一次性消费、管理接口）、调用审计（成功/报错/拒绝全路径落库、脱敏不落密钥、管理接口权限与过滤分页）；
+知识库在线运维（`tests/test_kb.py`：文档增删改后检索可见性、内部档案隔离、索引重建、操作记录与中断恢复、快照/回滚与损坏校验、管理接口全流程、MCP 写/删除工具经确认与审批后执行）。

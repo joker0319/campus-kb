@@ -18,7 +18,16 @@ from api import mcp_guard, mcp_server, skill_registry, tool_risk
 
 KB_ROOT = Path(__file__).resolve().parent.parent
 
-WRITE_TOOLS = {"draft_article", "submit_article_job", "submit_skill_job", "retry_job"}
+WRITE_TOOLS = {
+    "draft_article",
+    "submit_article_job",
+    "submit_skill_job",
+    "retry_job",
+    "save_kb_doc",
+    "rebuild_kb_index",
+    "create_kb_snapshot",
+}
+DESTRUCTIVE_TOOLS = {"delete_kb_doc", "rollback_kb_snapshot"}
 READ_TOOLS = {
     "search_rules",
     "search_archive",
@@ -29,6 +38,9 @@ READ_TOOLS = {
     "recommend_figures",
     "list_skills",
     "get_job",
+    "list_kb_docs",
+    "read_kb_doc",
+    "list_kb_snapshots",
 }
 
 
@@ -90,7 +102,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_tool_catalog_and_metadata_match_risk_levels() -> None:
     tools = asyncio.run(mcp_server.mcp.list_tools())
     names = {t.name for t in tools}
-    assert set(tool_risk.BASE_TOOL_RISKS) == READ_TOOLS | WRITE_TOOLS
+    assert set(tool_risk.BASE_TOOL_RISKS) == READ_TOOLS | WRITE_TOOLS | DESTRUCTIVE_TOOLS
     assert {i["name"] for i in tool_risk.catalog()} == names
     for tool in tools:
         risk = tool_risk.risk_of(tool.name)
@@ -104,10 +116,15 @@ def test_tool_catalog_and_metadata_match_risk_levels() -> None:
         else:
             assert "confirm" in props, tool.name
             assert tool.annotations.read_only_hint is False
+        if risk == tool_risk.DESTRUCTIVE:
+            assert "approval_id" in props, tool.name
+            assert tool.annotations.destructive_hint is True
     for name in READ_TOOLS:
         assert tool_risk.risk_of(name) == tool_risk.READ
     for name in WRITE_TOOLS:
         assert tool_risk.risk_of(name) == tool_risk.WRITE
+    for name in DESTRUCTIVE_TOOLS:
+        assert tool_risk.risk_of(name) == tool_risk.DESTRUCTIVE
     for skill_tool in ("content_plan", "news_release", "principal_speech"):
         assert tool_risk.risk_of(skill_tool) == tool_risk.WRITE
 
@@ -297,13 +314,16 @@ def test_middleware_tools_list_filtered_by_role(monkeypatch: pytest.MonkeyPatch)
     viewer_names = listed({"X-API-Key": "key-r"})
     assert viewer_names and viewer_names <= READ_TOOLS
     assert not (viewer_names & WRITE_TOOLS)
+    assert not (viewer_names & DESTRUCTIVE_TOOLS)
 
     editor_names = listed({"X-API-Key": "key-w"})
     assert WRITE_TOOLS <= editor_names and READ_TOOLS <= editor_names
     assert "delete_everything" not in editor_names
+    assert not (editor_names & DESTRUCTIVE_TOOLS)
 
     admin_names = listed({"X-API-Key": "key-a"})
     assert "delete_everything" in admin_names and WRITE_TOOLS <= admin_names
+    assert DESTRUCTIVE_TOOLS <= admin_names
 
     # stdio 视为 admin
     stdio_names = listed(None, primary=_stdio_ctx(method="tools/list", params={}))

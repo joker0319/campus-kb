@@ -46,6 +46,7 @@ from .compose import (
 from . import docx_io  # noqa: E402
 from . import drafts as drafts_store  # noqa: E402
 from . import jobs as jobs_store  # noqa: E402
+from . import kb as kb_store  # noqa: E402
 from . import mail  # noqa: E402
 from . import ratelimit  # noqa: E402
 from . import feedback  # noqa: E402
@@ -96,6 +97,20 @@ from .schemas import (  # noqa: E402
     JobRetryResponse,
     JobResumeResponse,
     JobSummary,
+    KbDocDetail,
+    KbDocListResponse,
+    KbDocSaveRequest,
+    KbDocSaveResponse,
+    KbDocSummary,
+    KbOperationListResponse,
+    KbOperationOut,
+    KbRebuildRequest,
+    KbRebuildResponse,
+    KbRollbackResponse,
+    KbSnapshotCreateRequest,
+    KbSnapshotCreateResponse,
+    KbSnapshotListResponse,
+    KbSnapshotOut,
     SkillRunRequest,
     DraftsSaveRequest,
     ExportDocxRequest,
@@ -411,6 +426,126 @@ def admin_list_audit(
         offset=offset,
     )
     return AuditListResponse(total=total, items=[AuditEventOut(**row) for row in rows])
+
+
+# ---------- 知识库在线运维（仅 admin，T1.4）----------
+
+
+@app.get("/api/admin/kb/docs", response_model=KbDocListResponse)
+def admin_list_kb_docs(
+    _admin: AdminDep,
+    scope: str = Query(default="public", pattern="^(public|internal|all)$"),
+) -> KbDocListResponse:
+    """列出语料文档（默认公开档；scope=all 含内部档案）。"""
+    try:
+        rows = kb_store.list_docs(scope)
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KbDocListResponse(total=len(rows), items=[KbDocSummary(**row) for row in rows])
+
+
+@app.get("/api/admin/kb/docs/{name}", response_model=KbDocDetail)
+def admin_read_kb_doc(name: str, _admin: AdminDep) -> KbDocDetail:
+    """读取单个语料文档全文。"""
+    try:
+        row = kb_store.read_doc(name)
+    except kb_store.KbNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KbDocDetail(**row)
+
+
+@app.put("/api/admin/kb/docs/{name}", response_model=KbDocSaveResponse)
+def admin_save_kb_doc(name: str, req: KbDocSaveRequest, _admin: AdminDep) -> KbDocSaveResponse:
+    """新建或更新语料文档：原子写盘并清检索缓存，改动下一次检索即可见。"""
+    try:
+        res = kb_store.save_doc(name, req.content, actor=_admin.email)
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KbDocSaveResponse(**res)
+
+
+@app.delete("/api/admin/kb/docs/{name}")
+def admin_delete_kb_doc(name: str, _admin: AdminDep) -> dict:
+    """删除语料文档（仅 admin；MCP 侧对应 destructive 工具有人工审批）。"""
+    try:
+        return kb_store.delete_doc(name, actor=_admin.email)
+    except kb_store.KbNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/admin/kb/rebuild", response_model=KbRebuildResponse)
+def admin_rebuild_kb(_admin: AdminDep, req: KbRebuildRequest | None = None) -> KbRebuildResponse:
+    """清空并全量重建检索索引（分块 / BM25 / 可选向量），返回各 scope 统计与耗时。"""
+    try:
+        res = kb_store.rebuild_index(
+            actor=_admin.email, warm_vectors=req.warmVectors if req else True
+        )
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KbRebuildResponse(**res)
+
+
+@app.get("/api/admin/kb/snapshots", response_model=KbSnapshotListResponse)
+def admin_list_kb_snapshots(_admin: AdminDep) -> KbSnapshotListResponse:
+    """列出知识库快照（最新在前）。"""
+    rows = kb_store.list_snapshots()
+    return KbSnapshotListResponse(total=len(rows), items=[KbSnapshotOut(**row) for row in rows])
+
+
+@app.post("/api/admin/kb/snapshots", response_model=KbSnapshotCreateResponse)
+def admin_create_kb_snapshot(
+    _admin: AdminDep, req: KbSnapshotCreateRequest | None = None
+) -> KbSnapshotCreateResponse:
+    """创建知识库快照（语料正文打包为 zip，带 sha256 清单）。"""
+    try:
+        res = kb_store.create_snapshot(req.label if req else "", actor=_admin.email)
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KbSnapshotCreateResponse(**res)
+
+
+@app.post("/api/admin/kb/snapshots/{snapshot_id}/rollback", response_model=KbRollbackResponse)
+def admin_rollback_kb_snapshot(snapshot_id: str, _admin: AdminDep) -> KbRollbackResponse:
+    """回滚到指定快照：先自动备份当前状态，再整体替换语料正文。"""
+    try:
+        res = kb_store.rollback_snapshot(snapshot_id, actor=_admin.email)
+    except kb_store.KbNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except kb_store.KbError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return KbRollbackResponse(**res)
+
+
+@app.get("/api/admin/kb/operations", response_model=KbOperationListResponse)
+def admin_list_kb_operations(
+    _admin: AdminDep,
+    action: str | None = Query(default=None, max_length=60),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> KbOperationListResponse:
+    """知识库运维操作记录（含操作耗时、状态与结果，最新在前）。"""
+    rows = kb_store.list_operations(limit=limit, action=action or "")
+    items: list[KbOperationOut] = []
+    for row in rows:
+        raw_result = row.get("result")
+        items.append(
+            KbOperationOut(
+                id=str(row.get("id") or ""),
+                action=str(row.get("action") or ""),
+                target=str(row.get("target") or ""),
+                actor=str(row.get("actor") or ""),
+                status=str(row.get("status") or ""),
+                createdAt=str(row.get("createdAt") or ""),
+                finishedAt=str(row.get("finishedAt") or ""),
+                durationMs=float(row.get("durationMs") or 0.0),
+                result=raw_result if isinstance(raw_result, dict) else {},
+                error=str(row.get("error") or ""),
+            )
+        )
+    return KbOperationListResponse(total=len(items), items=items)
 
 
 @app.get("/api/rules")
