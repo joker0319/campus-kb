@@ -45,6 +45,9 @@ jobs:
       - name: 类型检查（pyright）
         run: uv run pyright
 
+      - name: 类型检查（pyright strict 增量门槛）
+        run: uv run pyright --project pyright.strict.json
+
       - name: 固定小语料检索评测（防回归）
         env:
           CAMPUS_EMBEDDING: "off"

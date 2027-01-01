@@ -58,6 +58,7 @@ def signed_in_client(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
             "test_sessions.py",
             "test_quota.py",
             "test_loadtest.py",
+            "test_alert_webhook.py",
         )
     ):
         yield

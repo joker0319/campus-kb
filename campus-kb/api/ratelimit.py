@@ -24,6 +24,7 @@ import os
 import threading
 import time
 from collections import deque
+from collections.abc import Mapping
 from typing import Any
 
 _DEFAULT_RULES: dict[str, tuple[str, str]] = {
@@ -162,7 +163,7 @@ def client_ip(request: Any) -> str:
     """取限流用的客户端标识：内网反代转发时取 X-Real-IP，否则取对端地址。"""
     peer = request.client.host if getattr(request, "client", None) else "unknown"
     if _is_internal(peer):
-        headers = getattr(request, "headers", None) or {}
+        headers: Mapping[str, str] = getattr(request, "headers", None) or {}
         forwarded = str(headers.get("x-real-ip") or "").strip()
         if forwarded:
             return forwarded

@@ -16,7 +16,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request
 
@@ -27,12 +27,12 @@ import checker  # noqa: E402
 from . import auth, memory, ratelimit, users as users_store  # noqa: E402
 
 
-def get_engine() -> tuple[list[dict], list[str]]:
+def get_engine() -> tuple[list[dict[str, Any]], list[str]]:
     """规则集启动后不变；FastAPI 依赖默认按调用缓存（lru_cache 语义）。"""
     return checker.load_rules()
 
 
-EngineDep = Annotated[tuple[list[dict], list[str]], Depends(get_engine)]
+EngineDep = Annotated[tuple[list[dict[str, Any]], list[str]], Depends(get_engine)]
 
 
 def _bearer(request: Request) -> str | None:

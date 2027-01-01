@@ -1,0 +1,14 @@
+{
+  "include": [
+    "api/main.py",
+    "api/deps.py",
+    "api/worker.py",
+    "api/retention.py",
+    "api/ratelimit.py",
+    "api/services/streaming.py"
+  ],
+  "pythonVersion": "3.12",
+  "venvPath": ".",
+  "venv": ".venv",
+  "typeCheckingMode": "strict"
+}

@@ -18,7 +18,8 @@
 - 告警：`evaluate_alerts(extra)` 按滚动窗口与阈值评估 5 条规则（HTTP 5xx 比例、
   HTTP P95 延迟、模型调用失败率、任务死信数、数据盘使用率），阈值均可用环境变量
   覆盖；`log_alert_transitions()` 在状态切换时写结构化日志（fired / resolved），
-  避免每次抓取都重复刷日志。
+  避免每次抓取都重复刷日志；配置 `CAMPUS_ALERT_WEBHOOK` 后还会向该地址 POST
+  JSON 通知，发送失败只记日志、不影响请求（T3.4）。
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.request
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -41,6 +43,7 @@ from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 REQUEST_ID_HEADER = "X-Request-ID"
 REQUEST_ID_HEADER_LOWER = b"x-request-id"
@@ -777,8 +780,60 @@ _alert_states: dict[str, bool] = {}
 _alert_state_lock = threading.Lock()
 
 
+def alert_webhook_url() -> str:
+    """告警通知 webhook 地址；未配置或不是 http(s) 时返回空串（关闭通知）。"""
+    raw = os.environ.get("CAMPUS_ALERT_WEBHOOK", "").strip()
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return raw
+
+
+def _webhook_timeout() -> float:
+    value = _env_float("CAMPUS_ALERT_WEBHOOK_TIMEOUT", 3.0)
+    return value if value > 0 else 3.0
+
+
+def _post_alert_webhook(payload: Mapping[str, Any]) -> bool:
+    """把一条告警状态切换 POST 到 `CAMPUS_ALERT_WEBHOOK`；失败只记日志不抛出。"""
+    url = alert_webhook_url()
+    if not url:
+        return False
+    name = str(payload.get("name") or "")
+    event = str(payload.get("event") or "")
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "campus-kb-alerts/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_webhook_timeout()) as response:
+            status = int(getattr(response, "status", 0) or 0)
+        if not 200 <= status < 300:
+            raise RuntimeError(f"webhook 返回 HTTP {status}")
+    except Exception as exc:  # noqa: BLE001 - 通知失败不能影响指标/告警主流程
+        log_event(
+            logger,
+            logging.WARNING,
+            "alert.webhook.failed",
+            name=name,
+            alertEvent=event,
+            error=str(exc),
+        )
+        return False
+    log_event(logger, logging.INFO, "alert.webhook.sent", name=name, alertEvent=event)
+    return True
+
+
 def log_alert_transitions(alerts: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """记录告警状态切换（首次激活 / 恢复）并写结构化日志；返回发生切换的告警列表。"""
+    """记录告警状态切换（首次激活 / 恢复），写结构化日志并推送 webhook；返回发生切换的告警列表。"""
     changed: list[dict[str, Any]] = []
     with _alert_state_lock:
         for raw in alerts:
@@ -807,6 +862,22 @@ def log_alert_transitions(alerts: Sequence[Mapping[str, Any]]) -> list[dict[str,
                 threshold=alert.get("threshold"),
                 message=str(alert.get("message") or ""),
             )
+    # 通知放在锁外：webhook 慢或失败都不会占用状态锁，也不影响已记录的切换
+    for alert in changed:
+        active = bool(alert.get("active"))
+        _post_alert_webhook(
+            {
+                "event": "alert.fired" if active else "alert.resolved",
+                "name": str(alert.get("name") or ""),
+                "metric": str(alert.get("metric") or ""),
+                "severity": str(alert.get("severity") or "warning"),
+                "active": active,
+                "value": alert.get("value"),
+                "threshold": alert.get("threshold"),
+                "message": str(alert.get("message") or ""),
+                "ts": datetime.now(timezone.utc).isoformat(),
+            }
+        )
     return changed
 
 

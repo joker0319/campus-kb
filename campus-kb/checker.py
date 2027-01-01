@@ -18,6 +18,7 @@ import sys
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 RULES_DIR = ROOT / "rules"
@@ -352,7 +353,7 @@ HANDLERS = {
 }
 
 
-def load_rules():
+def load_rules() -> tuple[list[dict[str, Any]], list[str]]:
     rules, skipped = [], []
     for p in sorted(RULES_DIR.glob("*.json")):
         data = json.loads(p.read_text(encoding="utf-8"))

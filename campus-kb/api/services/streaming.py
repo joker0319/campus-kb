@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi.responses import StreamingResponse
 
@@ -15,7 +16,7 @@ SSE_HEADERS = {
 }
 
 
-def sse_line(payload: dict) -> str:
+def sse_line(payload: dict[str, Any]) -> str:
     """单条 SSE data 帧（JSON，保留中文）。"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 

@@ -35,7 +35,7 @@
 | 会话管理 `#/sessions` | ✅ 可用 | 列出本人与无主历史会话（管理员可见全部）：按标题/内容搜索、分页、查看完整轮次与摘要、改标题、二次确认删除；「继续对话」带 `#/assistant?session=<id>` 恢复历史回合。`GET /api/agent/sessions`、`GET/PATCH/DELETE /api/agent/sessions/{id}` |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1081 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1087 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -83,19 +83,20 @@
 
 | Job | 内容 |
 |---|---|
-| backend | `uv sync --frozen` → `uv run pytest -q --cov --cov-fail-under=90`（覆盖率当前约 92%，先设 90% 软门槛；`CAMPUS_EMBEDDING=off`、`DEEPSEEK_API_KEY=""`，单测不调真实模型）→ `uv run pyright`（standard 模式，0 错误）→ 固定小语料检索评测（`evals/mini_corpus` 15 篇合成语料 + `evals/rag_mini_cases.json` 12 条，`--fail-under 0.95`）→ `evals.runner --fail-under 0.7`；真实语料目录不在时依赖它的测试自动 skip |
+| backend | `uv sync --frozen` → `uv run pytest -q --cov --cov-fail-under=90`（覆盖率当前约 92%，先设 90% 软门槛；`CAMPUS_EMBEDDING=off`、`DEEPSEEK_API_KEY=""`，单测不调真实模型）→ `uv run pyright`（standard 模式，0 错误）→ `uv run pyright --project pyright.strict.json`（6 个核心模块 strict 增量门槛）→ 固定小语料检索评测（`evals/mini_corpus` 15 篇合成语料 + `evals/rag_mini_cases.json` 12 条，`--fail-under 0.95`）→ `evals.runner --fail-under 0.7`；真实语料目录不在时依赖它的测试自动 skip |
 | frontend | `npm ci` → `npm run typecheck` → `npm run lint` → `npm run build` → `npm run test` |
 | e2e | `npm ci` → `npx playwright install --with-deps chromium` → `npm run e2e`（先 build 再 `vite preview`，`e2e/app.spec.ts` 5 条：首页导航、未登录重定向登录回跳、会话管理全流程、助手深链、viewer 只读；`/api/*` 全部 route 模拟）；失败时上传 `playwright-report` |
 | loadtest | `uv sync --frozen` → 启动 uvicorn（`evals/mini_corpus` 合成语料，`CAMPUS_EMBEDDING=off`）→ `tools/loadtest.py --scenario mixed --duration 8 --concurrency 8 --warmup 1 --max-p95-ms 2000 --max-error-rate 0.01 --min-rps 20`；上传 `loadtest-report.json` |
 
 前端 job 也跑 `npm run lint`（ESLint + typescript-eslint 类型感知规则）。存量 15 个 lint error 已在 12-15 清掉，CI 不再豁免。
 
-类型检查原本按 pyright `strict` 配置，存量 3837 条告警（`Unknown` 传播为主）会淹没新回归，因此先切到 `standard` 软门槛并把 19 条存量错误修完（含顺手修掉启动恢复把 `checker.load_rules()` 元组直接传给 `recover_unfinished_jobs` 的真实缺陷）；后续新模块补齐注解后再逐步收紧到 `strict`。CI 同款本地命令：
+类型检查原本按 pyright `strict` 配置，存量 3837 条告警（`Unknown` 传播为主）会淹没新回归，因此先切到 `standard` 软门槛并把 19 条存量错误修完（含顺手修掉启动恢复把 `checker.load_rules()` 元组直接传给 `recover_unfinished_jobs` 的真实缺陷）。T3.5 起用 `pyright.strict.json` 做增量收紧：先锁住 `api/main.py`、`api/deps.py`、`api/worker.py`、`api/retention.py`、`api/ratelimit.py`、`api/services/streaming.py` 6 个核心模块 strict 0 错误并接入 CI，其余模块按同一配置逐批加入（全库直接 strict 仍有约 2900 条 `Unknown` 传播告警）。CI 同款本地命令：
 
 ```bash
 cd campus-kb
 uv run pytest -q --cov --cov-report=term-missing --cov-fail-under=90
 uv run pyright
+uv run pyright --project pyright.strict.json
 CAMPUS_EMBEDDING=off uv run python -m evals.rag_eval --mode keyword \
   --cases evals/rag_mini_cases.json --corpus-dir evals/mini_corpus --fail-under 0.95
 ```
@@ -122,7 +123,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1081 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1087 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -180,7 +181,7 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **结构化日志**：`configure_logging()` 在启动时给根 logger 挂 JSON（默认，`CAMPUS_LOG_FORMAT=json`）或 text handler；每条日志含 `ts / level / logger / message / requestId`，业务事件用 `log_event(logger, level, event, **fields)` 平铺事件名与自定义字段；`token / password / secret / api_key / authorization / cookie` 等敏感键自动打码，长字符串截断到 500 字符。
 - **请求 ID**：纯 ASGI 中间件（不影响 SSE 流式响应）读取或生成 `X-Request-ID`（合法字符 `[A-Za-z0-9._-]{1,64}`，否则重新生成），写入 contextvar 随日志带到下游，并在响应头回写同一个值；未匹配路由的指标统一归到 `<unmatched>`，避免高基数。
 - **指标端点** `GET /api/metrics`：配置 `CAMPUS_METRICS_TOKEN` 后只认 `X-Metrics-Token` 或 `Authorization: Bearer <token>`，未配置时要求 admin 登录；默认返回 Prometheus 文本（`?format=json` 或 `Accept: application/json` 返回 JSON，含 `metrics / alerts / thresholds / windowStats`）。自动采集 `http_requests_total{method,route,status}`、`http_request_duration_ms` 直方图、`model_calls_total{model,status}`、`model_duration_ms`，以及 `campus_uptime_seconds` 与各告警活跃状态。
-- **告警阈值**（`evaluate_alerts` 按滚动窗口评估，状态切换写 `alert.fired / alert.resolved` 结构化日志，不重复刷屏）：HTTP 5xx 比例（`CAMPUS_ALERT_ERROR_RATE`，默认 0.05）、HTTP P95 延迟（`CAMPUS_ALERT_P95_MS`，默认 3000ms）、模型调用失败率（`CAMPUS_ALERT_MODEL_ERROR_RATE`，默认 0.10）、任务死信数（`CAMPUS_ALERT_DEAD_LETTERS`，默认 5）、数据盘使用率（`CAMPUS_ALERT_DISK_PERCENT`，默认 90%）；窗口长度 `CAMPUS_METRICS_WINDOW_SECONDS`（默认 300s），HTTP/模型规则最少样本 `CAMPUS_ALERT_MIN_REQUESTS`（默认 20）。
+- **告警阈值**（`evaluate_alerts` 按滚动窗口评估，状态切换写 `alert.fired / alert.resolved` 结构化日志，不重复刷屏）：HTTP 5xx 比例（`CAMPUS_ALERT_ERROR_RATE`，默认 0.05）、HTTP P95 延迟（`CAMPUS_ALERT_P95_MS`，默认 3000ms）、模型调用失败率（`CAMPUS_ALERT_MODEL_ERROR_RATE`，默认 0.10）、任务死信数（`CAMPUS_ALERT_DEAD_LETTERS`，默认 5）、数据盘使用率（`CAMPUS_ALERT_DISK_PERCENT`，默认 90%）；窗口长度 `CAMPUS_METRICS_WINDOW_SECONDS`（默认 300s），HTTP/模型规则最少样本 `CAMPUS_ALERT_MIN_REQUESTS`（默认 20）。配置 `CAMPUS_ALERT_WEBHOOK` 后，每次状态切换（含恢复）会向该地址 POST JSON 通知，发送失败只记 `alert.webhook.failed` 日志、不阻断指标响应。
 
 数据保留与清理（T2.2，`api/retention.py` + `tools/retention.py`）：
 
@@ -223,6 +224,19 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **独立 worker**（`api/worker.py`）：`uv run python -m api.worker`（`--once` 恢复并跑完当前队列后退出，`--poll-interval` 默认 1 秒）；启动时只接管 `running` 中断任务（`recover_unfinished_jobs(..., include_pending=False)`，pending 留给条件认领，避免多 worker 重复执行），随后轮询认领执行，支持 SIGINT/SIGTERM 优雅退出并写 `worker.startup / worker.job.done / worker.stopped` 结构化日志。
 - **容器编排**：`docker-compose.yml` 抽 `x-api-env` / `x-api-volumes` 锚点，新增 `worker` 服务（同镜像、`command: ["python", "-m", "api.worker"]`、禁用 HTTP 健康检查、与 api 共享数据卷）；api 容器默认 `CAMPUS_INPROCESS_JOBS=0`（单机无 worker 可设回 `1`）；新增 `campus-data` 命名卷挂 `/app/data`，让 api 与 worker 共享 `campus.db` 等数据，镜像内创建并授权 `/app/data`。
 - 验收：新增 `tests/test_worker.py` 13 条（开关解析、原子认领互斥与重置后可认领、待执行过滤与排序、`process_next_job` / `claim_and_run`、启动恢复 + 队列排空、轮询接起后创建任务、空转退出、CLI `--once` 与参数校验、`CAMPUS_INPROCESS_JOBS=0` 时 jobs/resume/retry 只入队并由 worker 完成、MCP `_start_job` 遵守开关）+ `tests/test_job_recovery.py` 补 `CAMPUS_INPROCESS_JOBS=0` 跳过启动恢复 1 条；后端全量 1081 passed、覆盖率 92.39%、pyright 0 errors；`.env.example`、README、矩阵同步
+
+告警主动通知（T3.4）：
+
+- **触发与载荷**：`api/telemetry.py` 的 `log_alert_transitions()` 在告警状态真正切换时（首次激活或恢复，去重逻辑不变）向 `CAMPUS_ALERT_WEBHOOK` POST JSON：`{event: alert.fired|alert.resolved, name, metric, severity, active, value, threshold, message, ts}`；同一轮多条切换逐条发送，状态锁外发送避免慢通知占用锁。
+- **配置与容错**：`CAMPUS_ALERT_WEBHOOK` 仅接受 http/https 地址（留空、非法或非 http(s) 视为关闭）；超时 `CAMPUS_ALERT_WEBHOOK_TIMEOUT`（默认 3 秒，非法/≤0 回落默认）；网络错误或非 2xx 只写 `alert.webhook.failed` 告警日志，不抛出、不影响指标端点与已记录的告警状态；成功写 `alert.webhook.sent` 日志。
+- 验收：新增 `tests/test_alert_webhook.py` 6 条（本地 HTTP 服务捕获 POST：仅切换时发、`fired` / `resolved` 载荷与请求头、多告警逐条发送、500 失败不阻断且不重发、不可达不阻断、未配置/非法 scheme 不发请求、URL 与超时配置解析）；后端全量 1087 passed、覆盖率 92.43%、pyright 0 errors
+
+类型收紧与文档校准（T3.5）：
+
+- **strict 增量门槛**：新增 `campus-kb/pyright.strict.json`（`typeCheckingMode: strict`），首批覆盖 `api/main.py`、`api/deps.py`、`api/worker.py`、`api/retention.py`、`api/ratelimit.py`、`api/services/streaming.py` 6 个核心模块；`ci.yml` backend job 增加 `uv run pyright --project pyright.strict.json`，后续模块按同一配置逐批加入。
+- **类型修正**：`checker.load_rules()` 补 `tuple[list[dict[str, Any]], list[str]]` 返回注解（消除下游 Unknown 传播）；`deps.get_engine` / `EngineDep`、`services.streaming.sse_line`、`ratelimit.client_ip`、`retention._summary_count`、`main._lifespan`（`AsyncGenerator[None, None]`）补齐或收紧注解。
+- **文档校准**：`docs/PLATFORM-GAP.md` 修正「数据持久化」行（已迁 SQLAlchemy 关系库 + Alembic 0003，SQLite 默认 / PostgreSQL 可选）与总述，更新「身份权限」「工具治理」「代码组织」行，勾选 T3.5；README 同步 strict 命令与说明。全库 strict 仍有约 2900 条 `Unknown` 传播告警，按模块增量收紧。
+- 验收：`uv run pyright` 与 `uv run pyright --project pyright.strict.json` 均 0 errors；后端全量 1087 passed、覆盖率 92.43%
 
 ### 4.1.1 RAG 检索基线
 

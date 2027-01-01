@@ -334,7 +334,9 @@ def _summary_count(result: dict[str, Any]) -> int:
     if "deleted" in result:
         return int(result.get("deleted") or 0)
     removed = result.get("removed")
-    return len(removed) if isinstance(removed, list) else 0
+    if isinstance(removed, list):
+        return len(cast(list[Any], removed))
+    return 0
 
 
 def run_cleanup(

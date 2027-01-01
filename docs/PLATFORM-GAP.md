@@ -1,20 +1,20 @@
 # 平台化差距梳理（campus-kb vs mind-py）与分阶段 TODO
 
-> 对照日期：2026-12-29。对照对象：`campus-kb`（FastAPI 后端 `campus-kb/api` + React 前端 `campus-portal/web`）与 `~/Desktop/mind-py`。
+> 对照日期：2026-12-29；更新：2027-01-01（P0–P3 全部完成，T3.5 文档校准）。对照对象：`campus-kb`（FastAPI 后端 `campus-kb/api` + React 前端 `campus-portal/web`）与 `~/Desktop/mind-py`。
 > 目的：把「功能演示能跑」推进到「多人可稳用」，只列**可验证的工程差距**，不重复已经做到的。
 
 ---
 
 ## 一、总体结论
 
-经过黑板、追踪、评测、风险闸门、风格画像、任务队列、事件驱动多 Agent 几轮迭代，**功能层面的平台化已基本追平 mind-py，局部领先**（本地检索效果、前后端测试规模、部署外壳、离线能力）。真正还差的集中在四块底座：
+经过黑板、追踪、评测、风险闸门、风格画像、任务队列、事件驱动多 Agent 几轮迭代，以及 P0–P3 平台化改造，**功能与平台底座均已追平 mind-py，局部领先**（本地检索效果、前后端测试规模、评测闭环、部署外壳、离线能力）。原四块底座差距均已补齐：
 
-1. **数据底座**：JSON/JSONL 文件存储，无关系库、无迁移、无事务与并发控制；
-2. **权限与归属**：只有邮箱验证码登录 + 草稿归属，traces/runs/jobs/finals/feedback 全局可读、无角色、session 不绑用户；
-3. **工具治理**：仅 MCP API Key + 限流，缺「按风险授权 + 调用审计 + 人工审批」；
-4. **评测闭环**：`risk_eval`、助手回答质量评测、一键 harness 汇总（T1.5）以及 CI 固定语料检索 / pyright / 覆盖率门槛（T1.6）已补齐。
+1. **数据底座**：SQLAlchemy 2 关系库（SQLite 默认 / PostgreSQL 可选）+ Alembic 迁移至 `0003` + 备份/校验/恢复 + JSON→DB 迁移 + 保留期清理与会话 TTL；
+2. **权限与归属**：邮箱验证码 + HMAC token、viewer / editor / admin 三角色，全部资源按 `owner` 隔离，接口 IP 限流 + 按用户配额；
+3. **工具治理**：MCP 工具三档风险分级 + `confirm` + 审计落库 + 人工审批闭环，任务队列由独立 worker 条件 UPDATE 原子认领执行；
+4. **评测与可观测**：7 套离线评测 + CI 固定小语料 / 覆盖率 / pyright / strict 增量门槛 / E2E / 压测；结构化日志、请求 ID、`/api/metrics`、5 条告警阈值与 webhook 主动通知。
 
-另有两处**现成缺陷**（T0.7 已修）：`/api/style-profile` 路由重复注册、`jobs.resume_job()` 缺 HTTP 与启动自恢复。
+原两处**现成缺陷**已修（T0.7）：`/api/style-profile` 路由重复注册、`jobs.resume_job()` 缺 HTTP 与启动自恢复。剩余差距主要是**单实例限制**（限流计数、审批锁、告警状态仍在进程内，无 Redis / 分布式队列）与检索未接 reranker；T3.5 已将核心模块纳入 pyright strict 增量门槛，其余模块分批收紧。
 
 ---
 
@@ -22,19 +22,19 @@
 
 | 维度 | campus-kb 现状（证据） | mind-py | 差距判定 |
 |---|---|---|---|
-| 数据持久化 | `data/` 下 sessions、drafts、traces、runs、jobs、finals、feedback 均为 JSON/JSONL 原子写；无 SQLAlchemy/Redis（`pyproject.toml` 无相关依赖） | MySQL + SQLAlchemy + Redis 短期记忆 | **明显落后** |
-| 身份权限 | nginx Basic Auth + 应用层邮箱验证码 HMAC token（`api/auth.py`）；无角色 | `UserAccount` + `ROLE_USER/ROLE_ADMIN`，admin 路由单独隔离 | **授权模型落后** |
+| 数据持久化 | SQLAlchemy 2 关系库（默认 SQLite，`CAMPUS_DATABASE_URL` 可切 PostgreSQL，`api/db.py`）：users / sessions / session_drafts / drafts / traces / runs / jobs / finals / feedback / audit 全部落表；Alembic 迁移至 `0003`（含会话标题与检索文本回填）；JSON→DB 迁移、`backup_db.py` 备份/校验/恢复（`api/backup.py`）；无 Redis：限流与指标为进程内，任务队列用关系库条件 UPDATE 原子认领 | MySQL + SQLAlchemy + Redis 短期记忆 | **关系库与迁移已追平**（无 Redis） |
+| 身份权限 | 应用层邮箱验证码登录（开发模式可回显）+ HMAC token（`api/auth.py`）；viewer / editor / admin 三角色（`require_role` / `EditorDep` / `AdminDep`），写接口与管理接口独立鉴权，`/api/metrics` 支持 admin 或 `CAMPUS_METRICS_TOKEN`；nginx 反代 + TLS（含 Let's Encrypt 续期） | `UserAccount` + `ROLE_USER/ROLE_ADMIN`，admin 路由单独隔离 | **已追平**（角色粒度更细） |
 | 多租户隔离 | 关系库记录统一带 `owner`（T0.5）：drafts / traces / runs / jobs / finals / feedback / sessions 按登录邮箱过滤（本人 + 无主历史，admin 看全部），交叉访问 403/404；会话管理页 `#/sessions` 本人可见（admin 全部）；管理接口独立 `AdminDep` 鉴权；按登录用户配额限流（T3.2：`compose` / `agent` / `jobs` 三桶滑动窗口，429 + Retry-After，可配可关） | 会话、报告、case、预警按 `user_id` 归属；管理员接口单独鉴权 | **已追平**（配额限流为单实例进程内计数） |
 | 会话记忆 | 关系库 `sessions` 表；12 轮窗口 + 抽取式 brief 摘要；会话标题（首句自动生成，可改名）、列表/搜索分页/详情/删除接口与管理页 `#/sessions`（配合 T0.5 归属与只读校验，助手深链可恢复历史）；会话 TTL 默认 180 天（T3.1，按 `updated_at` 清理并连带删跨轮草稿，`CAMPUS_RETENTION_SESSION_DAYS`，0 关闭） | MySQL 消息全量 + Redis 最近 40 条 TTL + 压缩摘要；有用户会话列表与详情 | **基本追平**（TTL 走每日清理；无 Redis） |
 | 知识库检索 | 本地 ONNX bge-small-zh + BM25 + RRF + 实体词硬约束 / 时效加权 / 按文件限额重排；234 篇推文 + 26 档案；四档基线 100%（`README.md` §4） | Chroma + OpenAI embedding + BM25 + 本地 reranker；支持降级 | **检索效果与离线能力更强** |
 | 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批；快照保留策略由 T2.2 定期裁剪（默认留最近 20 份） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **已追平** |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
-| 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1081 测试 + 前端 190 单测 + 5 条 Playwright E2E；CI 跑小语料检索评测、pyright、90% 覆盖率门槛、E2E 与压测基线（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
-| 可观测性 | 结构化 JSON 日志 + 请求 ID 中间件 + `/api/metrics`（Prometheus/JSON）+ 5 条告警阈值与状态切换日志（`api/telemetry.py`，T2.1）；trace/runlog 落库、`/api/runs/stats`、工具调用审计与审批落 `audit` 表、前端轨迹面板与审计管理页 | `AgentRunTrace` 表、审计表 + 管理员查询 | **已追平**（查询化、审计落库、指标与告警均具备） |
+| 工具治理 | MCP 工具三档风险（read / write / destructive，`api/tool_risk.py`）：写操作需批准、destructive 强制 `confirm=true` 并走人工审批（pending → approved → consumed，`api/approvals.py`），调用与审批落 `audit` 表；批量成稿队列支持幂等、退避重试、死信、统计（`api/jobs.py`、独立 worker T3.3）；接口 IP 限流 + 按用户配额（T3.2） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **已追平**（限流为单实例进程内计数） |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1087 测试 + 前端 190 单测 + 5 条 Playwright E2E；CI 跑小语料检索评测、pyright、90% 覆盖率门槛、E2E 与压测基线（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
+| 可观测性 | 结构化 JSON 日志 + 请求 ID 中间件 + `/api/metrics`（Prometheus/JSON）+ 5 条告警阈值与状态切换日志（`api/telemetry.py`，T2.1、T3.4）：状态切换可 POST `CAMPUS_ALERT_WEBHOOK` 主动通知（失败只记日志不阻断）；trace/runlog 落库、`/api/runs/stats`、工具调用审计与审批落 `audit` 表、前端轨迹面板与审计管理页 | `AgentRunTrace` 表、审计表 + 管理员查询 | **已追平**（查询化、审计落库、指标与告警均具备） |
 | 数据保留 | `api/retention.py` + `tools/retention.py`：traces/runs 90 天、终态 jobs 30 天、audit 365 天、会话 180 天（连带删跨轮草稿，T3.1）、知识库快照留最近 20 份、轮转日志 30 天（均可配）；结构化日志文件按大小轮转（10MB×5），容器日志 json-file 轮转；`deploy/campus-maintenance.cron` 每日备份（保留 14 份）+ 清理；管理接口可查策略 / 手动清理 / 触发备份 | 快照备份与裁剪、定时任务 | **已追平** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile` / `web.Dockerfile`，非 root、OCI 标签、HEALTHCHECK、镜像内含 Alembic）+ `.github/workflows/images.yml`：PR 构建校验，main 推送 GHCR `:main/:latest/:sha`，`v*` 推语义化版本；compose 可用 `CAMPUS_API_IMAGE` / `CAMPUS_WEB_IMAGE` 指向发布镜像；4 容器：web（nginx+TLS+certbot）/ api（只入队）/ worker（`python -m api.worker`，条件 UPDATE 原子认领 pending 任务）/ certbot；api 与 worker 共享 `campus-data` 卷；`CAMPUS_INPROCESS_JOBS=0` 时 API 进程不做任务自恢复与后台执行；前后端 CI + Playwright E2E 5 条 + `tools/loadtest.py` 压测基线（CI 门槛：错误率 ≤1%、P95 ≤2000ms、≥20rps；本机基线约 1000rps / P95 ≈24ms） | Docker Compose 起 MySQL/Redis/app、单测 CI | **任务执行已独立 worker**；限流/审批锁/告警状态仍为进程内单实例 |
-| 代码组织 | 后端约 1.5 万行 / 62 个模块：`api/main.py` 仅 86 行做应用装配，路由按域拆到 `api/routes/*`（7 个模块）、共享依赖在 `api/deps.py`、逻辑编排下沉到 `api/services/*`（8 个模块）、任务执行独立 `api/worker.py`，`models.py` / `schemas.py` 独立；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | **已追平** |
+| 代码组织 | 后端约 1.5 万行 / 62 个模块：`api/main.py` 仅 86 行做应用装配，路由按域拆到 `api/routes/*`（7 个模块）、共享依赖在 `api/deps.py`、逻辑编排下沉到 `api/services/*`（8 个模块）、任务执行独立 `api/worker.py`，`models.py` / `schemas.py` 独立；pyright 已接入 CI（standard 模式 0 错误；`pyright.strict.json` 对 6 个核心模块启用 strict 增量门槛，其余按批收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | **已追平** |
 
 **不要照搬 mind-py 的部分**：Basic Auth（SHA256 口令）、8 个测试文件 33 个用例、原生 HTML 前端、无迁移脚本——这些是我们已经领先的或成形度更低的选择。
 
@@ -174,8 +174,15 @@
   - `api/main.py`：`CAMPUS_INPROCESS_JOBS=0` 时 lifespan 跳过启动自恢复并记 `app.jobs.external`；`api/services/queue.py` 新增 `schedule_job_run()`，关闭时只入队，`routes/resources.py`（create / retry / resume）与 `mcp_server.py`（`_start_job` / `_run_job_bg`）统一遵守开关
   - `docker-compose.yml`：抽 `x-api-env` / `x-api-volumes` 锚点，新增 `worker` 服务（同镜像、`command: ["python", "-m", "api.worker"]`、禁 HTTP 健康检查、依赖 api 健康、与 api 共享卷）；api 默认 `CAMPUS_INPROCESS_JOBS=0`；新增 `campus-data` 命名卷挂 `/app/data` 共享数据库，`deploy/api.Dockerfile` 创建并授权 `/app/data`
   - 验收：新增 `tests/test_worker.py` 13 条 + `tests/test_job_recovery.py` 补 lifespan 关闭开关跳过恢复 1 条；后端全量 1081 passed、覆盖率 92.39%、pyright 0 errors；`.env.example`、README、矩阵同步
-- [ ] **T3.4 告警主动通知**：`log_alert_transitions` 状态切换 POST `CAMPUS_ALERT_WEBHOOK`（失败不阻断）+ `tests/test_alert_webhook.py`
-- [ ] **T3.5 类型收紧与文档校准**：pyright 逐步收紧、修正矩阵「数据持久化」行（已迁关系库）
+- [x] **T3.4 告警主动通知** — 2027-01-01 完成
+  - `api/telemetry.py`：`alert_webhook_url()`（读 `CAMPUS_ALERT_WEBHOOK`，仅接受 http/https，留空或非法视为关闭）、`_webhook_timeout()`（`CAMPUS_ALERT_WEBHOOK_TIMEOUT`，默认 3s，非法/≤0 回落）、`_post_alert_webhook()`（标准库 `urllib.request` POST JSON，2xx 记 `alert.webhook.sent`，异常/非 2xx 记 `alert.webhook.failed` 不抛出）
+  - `log_alert_transitions()`：状态切换日志照旧，锁外对每条切换告警发送 `{event, name, metric, severity, active, value, threshold, message, ts}`；重复评估不重发，发送失败仍保留已切换状态（避免失败重试风暴）
+  - 验收：新增 `tests/test_alert_webhook.py` 6 条（本地 HTTP 服务捕获：仅切换时发、fired/resolved 载荷与 Content-Type、多告警逐条发、500 失败不阻断、不可达不阻断、未配置/非法 scheme 不发请求、URL 与超时解析）；后端全量 1087 passed、覆盖率 92.43%、pyright 0 errors；`.env.example`、README、可观测性行同步
+- [x] **T3.5 类型收紧与文档校准** — 2027-01-01 完成
+  - `pyright.strict.json`：strict 增量门槛，首批覆盖 `api/main.py` / `api/deps.py` / `api/worker.py` / `api/retention.py` / `api/ratelimit.py` / `api/services/streaming.py` 6 个核心模块；`.github/workflows/ci.yml` backend job 增加 `uv run pyright --project pyright.strict.json`
+  - 类型修正：`checker.load_rules()` 补 `tuple[list[dict[str, Any]], list[str]]` 返回注解；`deps.get_engine` / `EngineDep`、`services.streaming.sse_line`、`ratelimit.client_ip`、`retention._summary_count`、`main._lifespan`（`AsyncGenerator[None, None]`）补齐/收紧注解
+  - 文档校准：修正矩阵「数据持久化」行（SQLAlchemy 关系库 + Alembic 0003，SQLite/PostgreSQL）、总述、「身份权限」「工具治理」「代码组织」行；README 同步 strict 命令与 T3.5 说明
+  - 验收：`uv run pyright`（standard）0 errors、`uv run pyright --project pyright.strict.json` 0 errors；后端全量 1087 passed、覆盖率 92.43%；全库直接 strict 仍有约 2900 条 `Unknown` 传播告警，后续模块按批纳入门槛
 
 ---
 
