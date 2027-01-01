@@ -53,6 +53,8 @@ def signed_in_client(request, monkeypatch: pytest.MonkeyPatch, tmp_path):
             "test_approvals.py",
             "test_audit.py",
             "test_kb.py",
+            "test_telemetry.py",
+            "test_telemetry.py",
         )
     ):
         yield

@@ -8,7 +8,9 @@
 """
 
 import asyncio
+import hmac
 import json
+import logging
 import os
 import sys
 from collections import Counter
@@ -16,7 +18,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -59,6 +61,7 @@ from . import search as corpus_search  # noqa: E402
 from . import skill_registry  # noqa: E402
 from . import skills as skill_services  # noqa: E402
 from . import style_profile  # noqa: E402
+from . import telemetry  # noqa: E402
 from . import trace as trace_store  # noqa: E402
 from . import users as users_store  # noqa: E402
 
@@ -146,9 +149,13 @@ from .schemas import (  # noqa: E402
 # 本地没配 CAMPUS_AUTH_SECRET 时，把随机密钥落进 .env：否则每次重启旧登录 token 全失效，
 # 用户正用着就弹「请先登录后再使用」。生产环境由部署注入环境变量，不会触发。
 auth.ensure_secret_persisted()
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    telemetry.configure_logging()
+    telemetry.log_event(logger, logging.INFO, "app.startup", dataDir=str(db_store.data_dir()))
     # 空库启动自动建表；已有库不动。需要版本化迁移时在 campus-kb/ 下跑 `alembic upgrade head`
     db_store.init_db()
     # 启动自恢复：上次进程中断的任务（running/pending）在后台续跑，不阻塞服务启动
@@ -163,6 +170,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
             recover_task.cancel()
             with suppress(asyncio.CancelledError):
                 await recover_task
+        telemetry.log_event(logger, logging.INFO, "app.shutdown")
 
 
 app = FastAPI(
@@ -187,6 +195,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+# 请求 ID / 访问日志 / HTTP 指标（纯 ASGI 中间件；后注册者最先执行，覆盖 CORS 预检）
+app.add_middleware(telemetry.RequestContextMiddleware)
 
 
 def get_engine() -> tuple[list[dict], list[str]]:
@@ -248,6 +259,22 @@ def require_role(*allowed: str) -> Callable[[Request], AuthUser]:
 
 AdminDep = Annotated[AuthUser, Depends(require_role("admin"))]
 EditorDep = Annotated[AuthUser, Depends(require_role("admin", "editor"))]
+
+
+def require_metrics(request: Request) -> None:
+    """指标端点鉴权：配置 CAMPUS_METRICS_TOKEN 时只认令牌；未配置时要求 admin 登录。"""
+    token = os.environ.get("CAMPUS_METRICS_TOKEN", "").strip()
+    if token:
+        provided = request.headers.get("x-metrics-token", "").strip()
+        auth_header = request.headers.get("authorization", "")
+        if not provided and auth_header[:7].lower() == "bearer ":
+            provided = auth_header[7:].strip()
+        if provided and hmac.compare_digest(provided.encode("utf-8"), token.encode("utf-8")):
+            return
+        raise HTTPException(status_code=401, detail="指标访问令牌无效")
+    user = current_user(request)
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="当前角色无权访问该接口")
 
 
 def _owner_scope(user: AuthUser) -> str | None:
@@ -546,6 +573,51 @@ def admin_list_kb_operations(
             )
         )
     return KbOperationListResponse(total=len(items), items=items)
+
+
+def _alert_inputs() -> dict[str, float]:
+    """告警评估需要的 DB / 磁盘输入：死信数、数据盘使用率。"""
+    inputs: dict[str, float] = {
+        "diskUsedPercent": telemetry.disk_usage_percent(db_store.data_dir()),
+    }
+    try:
+        stats = jobs_store.stats()
+        inputs["jobDeadLetters"] = float(stats.get("deadLetters") or 0)
+    except Exception:  # 指标接口不能因统计查询失败而不可用
+        logger.warning("读取任务统计失败，死信告警按 0 处理", exc_info=True)
+    return inputs
+
+
+@app.get("/api/metrics")
+def api_metrics(
+    request: Request,
+    _verified: Annotated[None, Depends(require_metrics)],
+    format: Literal["prometheus", "json"] | None = Query(default=None),
+) -> Response:
+    """指标与告警端点：默认 Prometheus 文本，`?format=json` 或 Accept: application/json 返回 JSON。"""
+    alerts = telemetry.evaluate_alerts(_alert_inputs())
+    telemetry.log_alert_transitions(alerts)
+    chosen = format or (
+        "json" if "application/json" in request.headers.get("accept", "").lower() else "prometheus"
+    )
+    headers = {"Cache-Control": "no-store"}
+    if chosen == "json":
+        payload = {
+            "metrics": telemetry.snapshot(),
+            "alerts": alerts,
+            "thresholds": telemetry.thresholds(),
+            "windowStats": telemetry.window_stats(),
+        }
+        return Response(
+            content=json.dumps(payload, ensure_ascii=False),
+            media_type="application/json",
+            headers=headers,
+        )
+    return Response(
+        content=telemetry.prometheus_text(alerts=alerts),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+        headers=headers,
+    )
 
 
 @app.get("/api/rules")

@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE），1007 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1022 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -103,7 +103,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1007 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1022 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -150,6 +150,13 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - MCP 工具：`list_kb_docs` / `read_kb_doc` / `list_kb_snapshots`（read），`save_kb_doc` / `rebuild_kb_index` / `create_kb_snapshot`（write），`delete_kb_doc` / `rollback_kb_snapshot`（destructive，走人工审批，见 `docs/MCP-SERVER.md`）
 - 快照：`<CAMPUS_DATA_DIR>/kb-snapshots/kb-<UTC时间>-<随机>.zip`，内含 `manifest.json`（文件哈希）与 `text/` 正文；回滚先完整校验 zip 与逐文件 sha256，再自动生成 `pre-rollback:<id>` 安全快照后整目录替换，并删除快照之后新增的文档
 - 验收：`tests/test_kb.py` 覆盖增删改后的检索可见性、内部档案隔离、索引重建、操作记录与恢复、快照回滚与损坏校验、管理员接口权限、MCP 删除/回滚工具的确认与审批链路
+
+结构化日志与指标（T2.1，`api/telemetry.py`）：
+
+- **结构化日志**：`configure_logging()` 在启动时给根 logger 挂 JSON（默认，`CAMPUS_LOG_FORMAT=json`）或 text handler；每条日志含 `ts / level / logger / message / requestId`，业务事件用 `log_event(logger, level, event, **fields)` 平铺事件名与自定义字段；`token / password / secret / api_key / authorization / cookie` 等敏感键自动打码，长字符串截断到 500 字符。
+- **请求 ID**：纯 ASGI 中间件（不影响 SSE 流式响应）读取或生成 `X-Request-ID`（合法字符 `[A-Za-z0-9._-]{1,64}`，否则重新生成），写入 contextvar 随日志带到下游，并在响应头回写同一个值；未匹配路由的指标统一归到 `<unmatched>`，避免高基数。
+- **指标端点** `GET /api/metrics`：配置 `CAMPUS_METRICS_TOKEN` 后只认 `X-Metrics-Token` 或 `Authorization: Bearer <token>`，未配置时要求 admin 登录；默认返回 Prometheus 文本（`?format=json` 或 `Accept: application/json` 返回 JSON，含 `metrics / alerts / thresholds / windowStats`）。自动采集 `http_requests_total{method,route,status}`、`http_request_duration_ms` 直方图、`model_calls_total{model,status}`、`model_duration_ms`，以及 `campus_uptime_seconds` 与各告警活跃状态。
+- **告警阈值**（`evaluate_alerts` 按滚动窗口评估，状态切换写 `alert.fired / alert.resolved` 结构化日志，不重复刷屏）：HTTP 5xx 比例（`CAMPUS_ALERT_ERROR_RATE`，默认 0.05）、HTTP P95 延迟（`CAMPUS_ALERT_P95_MS`，默认 3000ms）、模型调用失败率（`CAMPUS_ALERT_MODEL_ERROR_RATE`，默认 0.10）、任务死信数（`CAMPUS_ALERT_DEAD_LETTERS`，默认 5）、数据盘使用率（`CAMPUS_ALERT_DISK_PERCENT`，默认 90%）；窗口长度 `CAMPUS_METRICS_WINDOW_SECONDS`（默认 300s），HTTP/模型规则最少样本 `CAMPUS_ALERT_MIN_REQUESTS`（默认 20）。
 
 ### 4.1.1 RAG 检索基线
 

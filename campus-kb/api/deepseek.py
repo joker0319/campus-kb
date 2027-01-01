@@ -19,6 +19,7 @@ import json
 import math
 import os
 import re
+import time
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -29,7 +30,7 @@ import httpx
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from . import mock_llm, observability, search as corpus_search
+from . import mock_llm, observability, search as corpus_search, telemetry
 
 KB = Path(__file__).resolve().parent.parent
 
@@ -439,11 +440,13 @@ async def chat(
     provider=mock 时直接返回离线占位内容，不建连接、不读密钥。
     """
     if cfg.provider == "mock":
+        started = time.perf_counter()
         result = mock_llm.reply(messages, json_mode=json_mode, tools=tools)
         content = str(result.get("content") or "")
         usage = estimate_usage(messages, content)
         result = {**result, "model": "mock", "usage": usage}
         observability.report_usage({"model": "mock", "provider": "mock", **usage, "estimated": True})
+        telemetry.record_model_call("mock", True, (time.perf_counter() - started) * 1000.0)
         return result
 
     overrides = observability.current_model_override()
@@ -465,6 +468,7 @@ async def chat(
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
 
+    started = time.perf_counter()
     try:
         if client is not None:
             response = await client.post(url, headers=_headers(api_key), json=payload)
@@ -504,6 +508,7 @@ async def chat(
                 "estimated": estimated,
             }
         )
+        telemetry.record_model_call(model, True, (time.perf_counter() - started) * 1000.0)
         return {
             "content": content,
             "tool_calls": message.get("tool_calls") or [],
@@ -511,6 +516,7 @@ async def chat(
             "usage": usage,
         }
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        telemetry.record_model_call(model, False, (time.perf_counter() - started) * 1000.0)
         raise DeepSeekUnavailable(f"{error_label}：{exc}") from exc
 
 
@@ -532,11 +538,13 @@ async def stream_chat(
     provider=mock 时把离线占位内容切成小片依次产出。
     """
     if cfg.provider == "mock":
+        started = time.perf_counter()
         text = mock_llm.reply(messages, json_mode=json_mode, tools=tools).get("content") or ""
         for piece in mock_llm.stream_pieces(text):
             yield {"content": piece}
         usage = estimate_usage(messages, text)
         observability.report_usage({"model": "mock", "provider": "mock", **usage, "estimated": True})
+        telemetry.record_model_call("mock", True, (time.perf_counter() - started) * 1000.0)
         return
 
     overrides = observability.current_model_override()
@@ -582,6 +590,7 @@ async def stream_chat(
                         collected.append(delta["content"])
                     yield delta
 
+    started = time.perf_counter()
     try:
         if client is not None:
             async for delta in _iter(client):
@@ -594,7 +603,9 @@ async def stream_chat(
         observability.report_usage(
             {"model": model, "provider": cfg.provider, **usage, "estimated": True}
         )
+        telemetry.record_model_call(model, True, (time.perf_counter() - started) * 1000.0)
     except httpx.HTTPError as exc:
+        telemetry.record_model_call(model, False, (time.perf_counter() - started) * 1000.0)
         raise DeepSeekUnavailable(f"{error_label}：{exc}") from exc
 
 

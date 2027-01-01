@@ -30,8 +30,8 @@
 | 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批（`docs/MCP-SERVER.md`） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **基本追平**（快照保留/裁剪待 T2.2） |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1007 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
-| 可观测性 | trace 文件、runlog JSONL、`/api/runs/stats`、前端轨迹面板、日志脱敏（`api/trace.py`、`api/runlog.py`） | `AgentRunTrace` 表、审计表 + 管理员查询 | 页面/指标更强；**查询化、审计落库、按用户隔离落后** |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1022 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
+| 可观测性 | 结构化 JSON 日志 + 请求 ID 中间件 + `/api/metrics`（Prometheus/JSON）+ 5 条告警阈值与状态切换日志（`api/telemetry.py`，T2.1）；trace/runlog 落库、`/api/runs/stats`、工具调用审计与审批落 `audit` 表、前端轨迹面板与审计管理页 | `AgentRunTrace` 表、审计表 + 管理员查询 | **已追平**（查询化、审计落库、指标与告警均具备） |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
 
@@ -123,7 +123,13 @@
 
 ### P2 — 运维与体验打磨
 
-- [ ] **T2.1 结构化日志、请求 ID、指标端点、告警阈值**
+- [x] **T2.1 结构化日志、请求 ID、指标端点、告警阈值** — 2027-01-01 完成
+  - 新增 `api/telemetry.py`：`configure_logging()`（`CAMPUS_LOG_FORMAT` json 默认 / text、`CAMPUS_LOG_LEVEL`）、`JsonFormatter`（ts/level/logger/message/requestId/event/自定义字段，敏感键打码、长字符串截断）、`log_event()`；`RequestIdFilter` 把 contextvar 请求 ID 注入每条日志
+  - `RequestContextMiddleware`（纯 ASGI，不破坏 SSE）：读取/生成 `X-Request-ID`（`[A-Za-z0-9._-]{1,64}` 校验，非法重新生成），响应头回写；写 `http.request` 结构化访问日志（method/path/route/status/durationMs，4xx warn / 5xx error）；自动记 `http_requests_total{method,route,status}` 与 `http_request_duration_ms` 直方图，路由取模板（未匹配归 `<unmatched>`），`/api/metrics` 自身不计入
+  - 指标注册表 `MetricsRegistry`（线程安全计数器/仪表/直方图 + 滚动窗口），`api/deepseek.py` 在 chat / stream_chat 的成功、失败与 mock 路径记录 `model_calls_total{model,status}` 与 `model_duration_ms`
+  - `GET /api/metrics`：配置 `CAMPUS_METRICS_TOKEN` 后只认 `X-Metrics-Token` / Bearer 令牌，否则要求 admin 登录（401/403）；默认 Prometheus 文本（含直方图桶、`campus_uptime_seconds`、`campus_alert_active/value/threshold`），`?format=json` 或 `Accept: application/json` 返回 `{metrics, alerts, thresholds, windowStats}`
+  - 告警阈值：HTTP 5xx 比例、HTTP P95 延迟、模型调用失败率、任务死信数、数据盘使用率 5 条规则，窗口与阈值可用环境变量覆盖（`CAMPUS_ALERT_*`、`CAMPUS_METRICS_WINDOW_SECONDS`）；`log_alert_transitions()` 仅在激活/恢复切换时写 `alert.fired / alert.resolved` 结构化日志
+  - 验收：新增 `tests/test_telemetry.py` 15 条（请求 ID 生成/回显/非法替换与并发隔离、JSON 日志字段与脱敏、纯日志 requestId、日志配置幂等与格式切换、访问日志与 HTTP 指标、路由模板与异常 500、`/api/metrics` 排除、指标端点 401/403/管理员/令牌鉴权与两种输出、5xx 比例/P95/模型失败率/死信/磁盘告警及状态切换日志、Prometheus 标签转义与告警 gauge、deepseek mock 调用计数）；后端全量 1022 passed、覆盖率 92.05%、pyright 0 errors；README、`.env.example`、矩阵同步
 - [ ] **T2.2 数据保留与清理策略**（traces/runs 保留期、日志轮转、备份 cron）
 - [ ] **T2.3 会话管理前端**：会话列表 / 详情 / 删除 / 标题（配合 T0.5）
 - [ ] **T2.4 镜像构建发布流水线与前端 E2E / 压测基线**
