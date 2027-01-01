@@ -14,7 +14,7 @@ from ..schemas import (
 
 
 def maintenance_policy() -> dict[str, Any]:
-    """当前数据保留策略（traces/runs、jobs、audit、快照、日志与轮转配置）。"""
+    """当前数据保留策略（traces/runs、jobs、audit、sessions、快照、日志与轮转配置）。"""
     return retention.policy()
 
 

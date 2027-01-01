@@ -25,14 +25,14 @@
 | 数据持久化 | `data/` 下 sessions、drafts、traces、runs、jobs、finals、feedback 均为 JSON/JSONL 原子写；无 SQLAlchemy/Redis（`pyproject.toml` 无相关依赖） | MySQL + SQLAlchemy + Redis 短期记忆 | **明显落后** |
 | 身份权限 | nginx Basic Auth + 应用层邮箱验证码 HMAC token（`api/auth.py`）；无角色 | `UserAccount` + `ROLE_USER/ROLE_ADMIN`，admin 路由单独隔离 | **授权模型落后** |
 | 多租户隔离 | 关系库记录统一带 `owner`（T0.5）：drafts / traces / runs / jobs / finals / feedback / sessions 按登录邮箱过滤（本人 + 无主历史，admin 看全部），交叉访问 403/404；会话管理页 `#/sessions` 本人可见（admin 全部）；管理接口独立 `AdminDep` 鉴权 | 会话、报告、case、预警按 `user_id` 归属；管理员接口单独鉴权 | **已追平**（无按用户配额限流） |
-| 会话记忆 | 关系库 `sessions` 表；12 轮窗口 + 抽取式 brief 摘要；会话标题（首句自动生成，可改名）、列表/搜索分页/详情/删除接口与管理页 `#/sessions`（配合 T0.5 归属与只读校验，助手深链可恢复历史）；无 TTL | MySQL 消息全量 + Redis 最近 40 条 TTL + 压缩摘要；有用户会话列表与详情 | **基本追平**（无 TTL / Redis） |
+| 会话记忆 | 关系库 `sessions` 表；12 轮窗口 + 抽取式 brief 摘要；会话标题（首句自动生成，可改名）、列表/搜索分页/详情/删除接口与管理页 `#/sessions`（配合 T0.5 归属与只读校验，助手深链可恢复历史）；会话 TTL 默认 180 天（T3.1，按 `updated_at` 清理并连带删跨轮草稿，`CAMPUS_RETENTION_SESSION_DAYS`，0 关闭） | MySQL 消息全量 + Redis 最近 40 条 TTL + 压缩摘要；有用户会话列表与详情 | **基本追平**（TTL 走每日清理；无 Redis） |
 | 知识库检索 | 本地 ONNX bge-small-zh + BM25 + RRF + 实体词硬约束 / 时效加权 / 按文件限额重排；234 篇推文 + 26 档案；四档基线 100%（`README.md` §4） | Chroma + OpenAI embedding + BM25 + 本地 reranker；支持降级 | **检索效果与离线能力更强** |
 | 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批；快照保留策略由 T2.2 定期裁剪（默认留最近 20 份） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **已追平** |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1058 测试 + 前端 190 单测 + 5 条 Playwright E2E；CI 跑小语料检索评测、pyright、90% 覆盖率门槛、E2E 与压测基线（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1059 测试 + 前端 190 单测 + 5 条 Playwright E2E；CI 跑小语料检索评测、pyright、90% 覆盖率门槛、E2E 与压测基线（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
 | 可观测性 | 结构化 JSON 日志 + 请求 ID 中间件 + `/api/metrics`（Prometheus/JSON）+ 5 条告警阈值与状态切换日志（`api/telemetry.py`，T2.1）；trace/runlog 落库、`/api/runs/stats`、工具调用审计与审批落 `audit` 表、前端轨迹面板与审计管理页 | `AgentRunTrace` 表、审计表 + 管理员查询 | **已追平**（查询化、审计落库、指标与告警均具备） |
-| 数据保留 | `api/retention.py` + `tools/retention.py`：traces/runs 90 天、终态 jobs 30 天、audit 365 天、知识库快照留最近 20 份、轮转日志 30 天（均可配）；结构化日志文件按大小轮转（10MB×5），容器日志 json-file 轮转；`deploy/campus-maintenance.cron` 每日备份（保留 14 份）+ 清理；管理接口可查策略 / 手动清理 / 触发备份 | 快照备份与裁剪、定时任务 | **已追平** |
+| 数据保留 | `api/retention.py` + `tools/retention.py`：traces/runs 90 天、终态 jobs 30 天、audit 365 天、会话 180 天（连带删跨轮草稿，T3.1）、知识库快照留最近 20 份、轮转日志 30 天（均可配）；结构化日志文件按大小轮转（10MB×5），容器日志 json-file 轮转；`deploy/campus-maintenance.cron` 每日备份（保留 14 份）+ 清理；管理接口可查策略 / 手动清理 / 触发备份 | 快照备份与裁剪、定时任务 | **已追平** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile` / `web.Dockerfile`，非 root、OCI 标签、HEALTHCHECK、镜像内含 Alembic）+ `.github/workflows/images.yml`：PR 构建校验，main 推送 GHCR `:main/:latest/:sha`，`v*` 推语义化版本；compose 可用 `CAMPUS_API_IMAGE` / `CAMPUS_WEB_IMAGE` 指向发布镜像；nginx + TLS + certbot、前后端 CI + Playwright E2E 5 条 + `tools/loadtest.py` 压测基线（CI 门槛：错误率 ≤1%、P95 ≤2000ms、≥20rps；本机基线约 1000rps / P95 ≈24ms） | Docker Compose 起 MySQL/Redis/app、单测 CI | **镜像发布、E2E 与压测基线已补齐**；仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.5 万行 / 61 个模块：`api/main.py` 仅 86 行做应用装配，路由按域拆到 `api/routes/*`（7 个模块）、共享依赖在 `api/deps.py`、逻辑编排下沉到 `api/services/*`（8 个模块），`models.py` / `schemas.py` 独立；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | **已追平** |
 
@@ -155,6 +155,19 @@
   - 服务层：新增 `api/services/*` 7 个模块（`review` 规则清单 / findings / docx 校稿导出、`assistant` 会话上下文 / 模型配置检查 / Agent 与多 Agent 流式事件、`metrics` 告警输入与指标渲染、`maintenance` 保留策略 / 清理 / 备份响应、`kb_ops` 操作记录序列化、`queue` 任务可见性校验、`streaming` SSE 帧与响应头），路由只保留参数校验与 HTTP 异常映射
   - 验收：新增 `tests/test_layering.py` 5 条（main 无路由定义且 <150 行、路由按域拆分且「方法+路径」无重复、fresh app 挂载、deps 归属范围与规则引擎、services 导出）；既有测试的 monkeypatch 目标随拆分迁移到 `api.routes.content` / `api.deps` / 真实域模块；后端全量 1058 passed、覆盖率 92.34%、pyright 0 errors；README 目录结构与 T2.5 说明同步
 
+### P3 — 多实例与资源治理（单实例上限与运营缺口）
+
+目标：把「单团队单实例可用」推到「可多实例 / 有用户配额 / 告警可触达」。
+
+- [x] **T3.1 会话 TTL 与清理** — 2027-01-01 完成
+  - `api/retention.py`：新增 `prune_sessions()`（按 `ChatSession.updated_at` 清理超期会话，先删其 `session_drafts` 跨轮草稿再删会话）、`DEFAULT_SESSION_DAYS = 180`，`policy()` 增加 `sessionDays`（`CAMPUS_RETENTION_SESSION_DAYS`，0 关闭），`TARGETS` 增加 `sessions`，`run_cleanup()` 分支接入
+  - `tools/retention.py`：新增 `--session-days`，`policy` 输出补会话保留天数，`--only` 说明更新；管理接口 `POST /api/admin/maintenance/run` 自动支持 `targets: ["sessions"]`，`GET /api/admin/maintenance/policy` 返回 `sessionDays`
+  - 验收：`tests/test_retention.py` 新增 `test_prune_sessions_removes_drafts`（dry-run 计数、草稿连带删除、新会话保留、0 关闭、天数/环境变量覆盖），并补策略默认/覆盖/非法回落、全目标清理、CLI 与管理接口断言；后端全量 1059 passed、覆盖率 92.33%、pyright 0 errors；`.env.example`、README、矩阵与「数据保留」行同步
+- [ ] **T3.2 按用户配额限流**：`ratelimit.py` 按 `user:<email>` 配额桶 + `deps.py` 依赖 + 重 token/任务接口接入 + `tests/test_quota.py` + 前端 429 提示
+- [ ] **T3.3 任务执行独立 worker 进程**：`api/worker.py`、`jobs.py` 认领锁、`main.py` `CAMPUS_INPROCESS_JOBS` 开关、compose `worker` service、`tests/test_worker.py`
+- [ ] **T3.4 告警主动通知**：`log_alert_transitions` 状态切换 POST `CAMPUS_ALERT_WEBHOOK`（失败不阻断）+ `tests/test_alert_webhook.py`
+- [ ] **T3.5 类型收紧与文档校准**：pyright 逐步收紧、修正矩阵「数据持久化」行（已迁关系库）
+
 ---
 
 ## 四、阶段完成标准（Exit Criteria）
@@ -164,6 +177,7 @@
 | P0 | 空库启动自动建表；现有数据迁移完成且条数对照一致；两个用户交叉访问全部资源被拒；鉴权/角色/限流测试齐全；重复路由与自恢复缺陷修复 |
 | P1 | 工具调用全部有审计记录、写操作可审批；知识库可在线增删重建并回滚；risk_eval / answer_eval / 汇总报告可一键运行并入基线 |
 | P2 | 指标与日志可查、备份定时、会话管理可前端操作、CI 含类型与评测检查 |
+| P3 | 会话有 TTL、用户有配额、任务可脱离 API 进程执行、告警可主动通知、pyright 收紧且矩阵无过时描述 |
 
 ## 五、建议执行顺序
 
@@ -172,3 +186,4 @@
 3. **T1.1 → T1.2 → T1.3**（工具治理三件套）
 4. **T1.5 → T1.6**（评测补齐与 CI）
 5. **T1.4 → T2.x**（知识库运维与运维打磨）
+6. **T3.1 → T3.2 → T3.3 → T3.4 → T3.5**（会话 TTL、用户配额、独立 worker、告警通知、类型与文档校准）

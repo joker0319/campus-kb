@@ -31,6 +31,7 @@ ENV_OVERRIDES = (
     ("trace_days", "CAMPUS_RETENTION_TRACE_DAYS"),
     ("job_days", "CAMPUS_RETENTION_JOBS_DAYS"),
     ("audit_days", "CAMPUS_RETENTION_AUDIT_DAYS"),
+    ("session_days", "CAMPUS_RETENTION_SESSION_DAYS"),
     ("snapshots", "CAMPUS_RETENTION_SNAPSHOTS"),
     ("log_days", "CAMPUS_RETENTION_LOG_DAYS"),
 )
@@ -48,6 +49,7 @@ def _print_policy(policy: dict[str, object]) -> None:
     print(f"  traces / runs 保留天数: {policy.get('traceDays')}")
     print(f"  jobs 终态记录保留天数: {policy.get('jobDays')}")
     print(f"  audit 审计记录保留天数: {policy.get('auditDays')}")
+    print(f"  会话（含跨轮草稿）保留天数: {policy.get('sessionDays')}")
     print(f"  知识库快照保留份数: {policy.get('snapshotKeep')}")
     print(f"  轮转日志保留天数: {policy.get('logDays')}")
     print(f"  日志文件: {policy.get('logFile') or '（未启用文件日志）'}")
@@ -108,13 +110,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="数据保留与清理（traces/runs/jobs/audit/快照/日志）")
+    parser = argparse.ArgumentParser(
+        description="数据保留与清理（traces/runs/jobs/audit/sessions/快照/日志）"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     def add_overrides(p: argparse.ArgumentParser) -> None:
         p.add_argument("--trace-days", type=int, default=None, help="traces/runs 保留天数（0 不清理）")
         p.add_argument("--job-days", type=int, default=None, help="终态 jobs 保留天数（0 不清理）")
         p.add_argument("--audit-days", type=int, default=None, help="audit 保留天数（0 不清理）")
+        p.add_argument("--session-days", type=int, default=None, help="会话保留天数（0 不清理）")
         p.add_argument("--snapshots", type=int, default=None, help="知识库快照保留份数（至少 1）")
         p.add_argument("--log-days", type=int, default=None, help="轮转日志保留天数（0 不清理）")
         p.add_argument("--json", action="store_true", help="输出 JSON")
@@ -126,7 +131,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="执行清理")
     add_overrides(p_run)
     p_run.add_argument("--dry-run", action="store_true", help="只统计不删除")
-    p_run.add_argument("--only", default="", help="只清理指定目标，逗号分隔：traces,runs,jobs,audit,snapshots,logs")
+    p_run.add_argument(
+        "--only",
+        default="",
+        help="只清理指定目标，逗号分隔：traces,runs,jobs,audit,sessions,snapshots,logs",
+    )
     p_run.add_argument("--actor", default="cli", help="操作者标识（写入结构化日志）")
     p_run.set_defaults(func=_cmd_run)
     return parser

@@ -1,6 +1,6 @@
 """数据保留与清理（T2.2）测试。
 
-覆盖：保留策略环境变量、traces/runs/jobs/audit 按保留期清理与 dry-run、
+覆盖：保留策略环境变量、traces/runs/jobs/audit/sessions 按保留期清理与 dry-run、
 知识库快照裁剪、轮转日志清理、文件日志按大小轮转、清理编排与单目标容错、
 管理员维护接口（策略 / 清理 / 备份 / 鉴权）与命令行入口。
 """
@@ -45,6 +45,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
         "CAMPUS_RETENTION_TRACE_DAYS",
         "CAMPUS_RETENTION_JOBS_DAYS",
         "CAMPUS_RETENTION_AUDIT_DAYS",
+        "CAMPUS_RETENTION_SESSION_DAYS",
         "CAMPUS_RETENTION_SNAPSHOTS",
         "CAMPUS_RETENTION_LOG_DAYS",
         "CAMPUS_LOG_FILE",
@@ -82,6 +83,16 @@ def _job_ids() -> set[str]:
 def _audit_ids() -> set[str]:
     with db.session_scope() as session:
         return {row.id for row in session.query(models.AuditRecord).all()}
+
+
+def _session_ids() -> set[str]:
+    with db.session_scope() as session:
+        return {row.id for row in session.query(models.ChatSession).all()}
+
+
+def _session_draft_ids() -> set[str]:
+    with db.session_scope() as session:
+        return {row.session_id for row in session.query(models.SessionDraft).all()}
 
 
 def _login(client: TestClient, email: str) -> str:
@@ -131,6 +142,28 @@ def _seed_old_rows() -> None:
                 models.Job(id="job-done-new", status="done", updated_at=recent, payload={}),
                 models.AuditRecord(id="aud-old", at=old, action="tool.call"),
                 models.AuditRecord(id="aud-new", at=recent, action="tool.call"),
+                models.ChatSession(
+                    id="sess-old",
+                    owner="a@campus.local",
+                    title="旧会话",
+                    turns=[{"role": "user", "content": "旧问题"}],
+                    brief="摘要",
+                    updated_at=old,
+                ),
+                models.ChatSession(
+                    id="sess-new",
+                    owner="a@campus.local",
+                    title="新会话",
+                    turns=[{"role": "user", "content": "新问题"}],
+                    brief="摘要",
+                    updated_at=recent,
+                ),
+                models.SessionDraft(
+                    session_id="sess-old", owner="a@campus.local", result={"topic": "旧"}
+                ),
+                models.SessionDraft(
+                    session_id="sess-new", owner="a@campus.local", result={"topic": "新"}
+                ),
             ]
         )
 
@@ -144,6 +177,7 @@ def test_policy_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> N
     assert policy["runDays"] == 90
     assert policy["jobDays"] == 30
     assert policy["auditDays"] == 365
+    assert policy["sessionDays"] == 180
     assert policy["snapshotKeep"] == 20
     assert policy["logDays"] == 30
     assert policy["logFile"] == ""
@@ -153,6 +187,7 @@ def test_policy_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("CAMPUS_RETENTION_TRACE_DAYS", "7")
     monkeypatch.setenv("CAMPUS_RETENTION_JOBS_DAYS", "15")
     monkeypatch.setenv("CAMPUS_RETENTION_AUDIT_DAYS", "180")
+    monkeypatch.setenv("CAMPUS_RETENTION_SESSION_DAYS", "30")
     monkeypatch.setenv("CAMPUS_RETENTION_SNAPSHOTS", "30")
     monkeypatch.setenv("CAMPUS_RETENTION_LOG_DAYS", "10")
     monkeypatch.setenv("CAMPUS_LOG_FILE", "/tmp/campus-test.log")
@@ -161,12 +196,14 @@ def test_policy_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> N
     custom = retention.policy()
     assert custom["traceDays"] == 7 and custom["runDays"] == 7
     assert custom["jobDays"] == 15 and custom["auditDays"] == 180
+    assert custom["sessionDays"] == 30
     assert custom["snapshotKeep"] == 30 and custom["logDays"] == 10
     assert custom["logFile"] == "/tmp/campus-test.log"
     assert custom["logMaxBytes"] == 2048 and custom["logBackups"] == 3
 
     # 非法值 / 低于下限回落默认；0 对天数有效（表示不清理）
     monkeypatch.setenv("CAMPUS_RETENTION_AUDIT_DAYS", "abc")
+    monkeypatch.setenv("CAMPUS_RETENTION_SESSION_DAYS", "bad")
     monkeypatch.setenv("CAMPUS_RETENTION_SNAPSHOTS", "0")
     monkeypatch.setenv("CAMPUS_RETENTION_JOBS_DAYS", "-3")
     monkeypatch.setenv("CAMPUS_RETENTION_TRACE_DAYS", "0")
@@ -174,6 +211,7 @@ def test_policy_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("CAMPUS_LOG_BACKUPS", "bad")
     fallback = retention.policy()
     assert fallback["auditDays"] == 365
+    assert fallback["sessionDays"] == 180
     assert fallback["snapshotKeep"] == 20
     assert fallback["jobDays"] == 30
     assert fallback["traceDays"] == 0
@@ -232,6 +270,28 @@ def test_prune_audit() -> None:
     assert _audit_ids() == {"aud-new"}
     assert retention.prune_audit(days=0, now=NOW)["skipped"] is True
     assert retention.prune_audit(days=365, now=NOW)["deleted"] == 0
+
+
+def test_prune_sessions_removes_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_old_rows()
+    dry = retention.prune_sessions(now=NOW, dry_run=True)
+    assert dry["days"] == 180 and dry["skipped"] is False
+    assert dry["deleted"] == 1 and dry["draftsDeleted"] == 1
+    assert _session_ids() == {"sess-old", "sess-new"}
+    assert _session_draft_ids() == {"sess-old", "sess-new"}
+
+    result = retention.prune_sessions(now=NOW)
+    assert result["deleted"] == 1 and result["draftsDeleted"] == 1
+    assert _session_ids() == {"sess-new"}
+    assert _session_draft_ids() == {"sess-new"}
+
+    # 0 天 = 不清理；自定义天数 / 环境变量覆盖生效
+    assert retention.prune_sessions(0, now=NOW)["skipped"] is True
+    assert retention.prune_sessions(days=365, now=NOW)["deleted"] == 0
+    monkeypatch.setenv("CAMPUS_RETENTION_SESSION_DAYS", "1")
+    assert retention.policy()["sessionDays"] == 1
+    assert retention.prune_sessions(now=NOW)["deleted"] == 1
+    assert _session_ids() == set()
 
 
 # ---------------------------------------------------------------- 快照与日志
@@ -383,6 +443,8 @@ def test_run_cleanup_all_targets_and_logs_event(
     assert dry["results"]["runs"]["deleted"] == 2
     assert dry["results"]["jobs"]["deleted"] == 3
     assert dry["results"]["audit"]["deleted"] == 1
+    assert dry["results"]["sessions"]["deleted"] == 1
+    assert dry["results"]["sessions"]["draftsDeleted"] == 1
     assert len(dry["results"]["snapshots"]["removed"]) == 4
     assert dry["results"]["logs"]["removed"] == ["campus.log.1"]
     assert _trace_ids() == {"tr-old", "tr-new", "tr-zero"}
@@ -391,6 +453,9 @@ def test_run_cleanup_all_targets_and_logs_event(
 
     report = retention.run_cleanup(now=NOW, actor="tester")
     assert report["results"]["traces"]["deleted"] == 1
+    assert report["results"]["sessions"]["deleted"] == 1
+    assert _session_ids() == {"sess-new"}
+    assert _session_draft_ids() == {"sess-new"}
     assert report["results"]["snapshots"]["kept"] == 20
     assert len(list(snap_dir.glob("kb-*.zip"))) == 20
     assert not rotated.exists()
@@ -437,6 +502,7 @@ def test_admin_maintenance_endpoints(
     policy = client.get("/api/admin/maintenance/policy", headers=headers)
     assert policy.status_code == 200
     assert policy.json()["traceDays"] == 90
+    assert policy.json()["sessionDays"] == 180
 
     _seed_old_rows()
 
@@ -508,6 +574,9 @@ def test_cli_policy_and_run(
 
     assert cli.main(["policy", "--trace-days", "7"]) == 0
     assert "traces / runs 保留天数: 7" in capsys.readouterr().out
+
+    assert cli.main(["policy", "--session-days", "60"]) == 0
+    assert "会话（含跨轮草稿）保留天数: 60" in capsys.readouterr().out
 
     assert cli.main(["run", "--dry-run", "--only", "traces,runs"]) == 0
     out = capsys.readouterr().out

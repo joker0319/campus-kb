@@ -1,12 +1,14 @@
-"""数据保留与清理策略（T2.2）。
+"""数据保留与清理策略（T2.2 / T3.1）。
 
 三件事：
 
-1. **关系库保留期**：按时间清理过期的运行追踪与日志、审计记录、终态任务与知识库快照：
+1. **关系库保留期**：按时间清理过期的运行追踪与日志、审计记录、终态任务、会话与知识库快照：
    - `traces` / `runs`：`CAMPUS_RETENTION_TRACE_DAYS`，默认 90 天；
    - `jobs`：只清理终态（done / failed / dead）且超过 `CAMPUS_RETENTION_JOBS_DAYS`（默认 30 天）的记录，
      pending / running 永不清理；`kind=kb` 的运维记录同样适用；
    - `audit`：`CAMPUS_RETENTION_AUDIT_DAYS`，默认 365 天；
+   - `sessions`（T3.1 会话 TTL）：清理超过 `CAMPUS_RETENTION_SESSION_DAYS`（默认 180 天）未更新的会话，
+     连同其 `session_drafts` 跨轮草稿一并删除；
    - 知识库快照：只保留最近 `CAMPUS_RETENTION_SNAPSHOTS`（默认 20）份，至少保留 1 份。
    任一保留天数设为 0 表示该目标不自动清理。
 2. **日志轮转**：`api/telemetry.py` 在设置 `CAMPUS_LOG_FILE` 时挂 `RotatingFileHandler`
@@ -39,10 +41,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_TRACE_DAYS = 90
 DEFAULT_JOB_DAYS = 30
 DEFAULT_AUDIT_DAYS = 365
+DEFAULT_SESSION_DAYS = 180
 DEFAULT_SNAPSHOT_KEEP = 20
 DEFAULT_LOG_DAYS = 30
 
-TARGETS = ("traces", "runs", "jobs", "audit", "snapshots", "logs")
+TARGETS = ("traces", "runs", "jobs", "audit", "sessions", "snapshots", "logs")
 _TERMINAL_JOB_STATUSES = ("done", "failed", "dead")
 
 
@@ -68,6 +71,7 @@ def policy() -> dict[str, Any]:
         "runDays": trace_days,
         "jobDays": _env_int("CAMPUS_RETENTION_JOBS_DAYS", DEFAULT_JOB_DAYS),
         "auditDays": _env_int("CAMPUS_RETENTION_AUDIT_DAYS", DEFAULT_AUDIT_DAYS),
+        "sessionDays": _env_int("CAMPUS_RETENTION_SESSION_DAYS", DEFAULT_SESSION_DAYS),
         "snapshotKeep": _env_int("CAMPUS_RETENTION_SNAPSHOTS", DEFAULT_SNAPSHOT_KEEP, minimum=1),
         "logDays": _env_int("CAMPUS_RETENTION_LOG_DAYS", DEFAULT_LOG_DAYS),
         "logFile": os.environ.get("CAMPUS_LOG_FILE", "").strip(),
@@ -180,6 +184,47 @@ def prune_audit(
         "days": effective,
         "cutoff": _iso(cutoff),
         "deleted": deleted,
+        "skipped": False,
+    }
+
+
+def prune_sessions(
+    days: int | None = None, *, now: datetime | None = None, dry_run: bool = False
+) -> dict[str, Any]:
+    """清理超过保留期未更新的会话，并连带删除其跨轮草稿（按 `ChatSession.updated_at` 判断）。"""
+    effective = policy()["sessionDays"] if days is None else days
+    at = _now_utc(now)
+    if effective <= 0:
+        return {"days": effective, "deleted": 0, "skipped": True}
+    cutoff = _cutoff(effective, at)
+    stale_ids = select(models.ChatSession.id).where(models.ChatSession.updated_at < cutoff)
+    draft_condition = models.SessionDraft.session_id.in_(stale_ids)
+    session_condition = models.ChatSession.updated_at < cutoff
+    with db.session_scope() as session:
+        if dry_run:
+            deleted = int(
+                session.scalar(
+                    select(func.count()).select_from(models.ChatSession).where(session_condition)
+                )
+                or 0
+            )
+            drafts_deleted = int(
+                session.scalar(
+                    select(func.count()).select_from(models.SessionDraft).where(draft_condition)
+                )
+                or 0
+            )
+        else:
+            # 先删关联草稿再删会话，避免留下孤立草稿
+            draft_result = session.execute(delete(models.SessionDraft).where(draft_condition))
+            drafts_deleted = int(cast(CursorResult[Any], draft_result).rowcount or 0)
+            result = session.execute(delete(models.ChatSession).where(session_condition))
+            deleted = int(cast(CursorResult[Any], result).rowcount or 0)
+    return {
+        "days": effective,
+        "cutoff": _iso(cutoff),
+        "deleted": deleted,
+        "draftsDeleted": drafts_deleted,
         "skipped": False,
     }
 
@@ -314,6 +359,8 @@ def run_cleanup(
                 results[name] = prune_jobs(now=at, dry_run=dry_run)
             elif name == "audit":
                 results[name] = prune_audit(now=at, dry_run=dry_run)
+            elif name == "sessions":
+                results[name] = prune_sessions(now=at, dry_run=dry_run)
             elif name == "snapshots":
                 results[name] = prune_snapshots(dry_run=dry_run)
             else:
