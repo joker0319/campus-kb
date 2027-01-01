@@ -1,0 +1,21 @@
+# 校园内容助手 · 每日运维（T2.2）
+# 安装：crontab <deploy/campus-maintenance.cron>
+# 默认项目目录 /srv/campus-kb；如部署在别处，安装前替换下面的路径。
+# 日志写到 /var/log/campus-maintenance.log（需保证当前用户可写，或换成自己的路径）。
+#
+# 说明：
+# - 03:00 数据库备份：SQLite 用 VACUUM INTO / PostgreSQL 用 pg_dump，保留最近 14 份普通快照
+#   （pre-restore 快照不参与清理）；备份目录默认 <CAMPUS_DATA_DIR>/backups。
+# - 03:30 数据保留清理：traces/runs（90 天）、终态 jobs（30 天）、audit（365 天）、
+#   知识库快照（保留最近 20 份）、轮转日志（30 天），阈值见 api/retention.py 与 .env.example。
+# - 应用容器日志由 docker-compose 的 json-file 驱动轮转（max-size 10m / max-file 5）；
+#   裸机部署时在 .env 里设置 CAMPUS_LOG_FILE 启用按大小轮转的文件日志。
+# - 如使用 .env 里的 CAMPUS_DATA_DIR / CAMPUS_BACKUP_DIR，请先 `set -a; . /srv/campus-kb/.env; set +a`
+#   或把变量写进 cron 文件顶部（cron 不加载 shell profile）。
+
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+
+0 3 * * * cd /srv/campus-kb/campus-kb && uv run python tools/backup_db.py backup --label nightly --keep 14 >> /var/log/campus-maintenance.log 2>&1
+
+30 3 * * * cd /srv/campus-kb/campus-kb && uv run python tools/retention.py run --actor cron >> /var/log/campus-maintenance.log 2>&1

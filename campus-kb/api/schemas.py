@@ -4,6 +4,8 @@
 省掉前端一层字段名转换。
 """
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 # 引擎原始严重级别（checker.py）：error / warn / info。
@@ -623,6 +625,36 @@ class KbOperationOut(BaseModel):
 class KbOperationListResponse(BaseModel):
     total: int
     items: list[KbOperationOut]
+
+
+class MaintenanceRunRequest(BaseModel):
+    """手动触发数据保留清理：dryRun 只统计不删除；targets 留空表示全部目标。"""
+
+    dryRun: bool = False
+    targets: list[str] | None = None
+
+
+class MaintenanceRunResponse(BaseModel):
+    startedAt: str = ""
+    durationMs: float = 0.0
+    dryRun: bool = False
+    actor: str = ""
+    policy: dict[str, Any] = Field(default_factory=dict)
+    results: dict[str, Any] = Field(default_factory=dict)
+
+
+class MaintenanceBackupRequest(BaseModel):
+    label: str = Field(default="", max_length=80)
+    keep: int = Field(default=10, ge=0, le=1000)
+
+
+class MaintenanceBackupResponse(BaseModel):
+    path: str = ""
+    backend: str = ""
+    bytes: int = 0
+    createdAt: str = ""
+    tables: dict[str, int] = Field(default_factory=dict)
+    pruned: list[str] = Field(default_factory=list)
 
 
 class ExportDocxRequest(BaseModel):

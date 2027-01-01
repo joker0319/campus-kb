@@ -34,7 +34,7 @@
 | 文章生成 `#/compose` | ✅ 可用 | 先选**发布平台**（公众号 / 小红书，共用同一检索库），再选文体（公众号：自动判断 / 新闻动态 / 喜讯捷报 / 致辞讲稿；小红书：自动判断 / 校园笔记 / 成果速报，各带结构骨架与语气要求）→ 输入选题 → 检索知识库 → DeepSeek 成结构化草稿（标题/导语/分节正文/配图建议）→ 后端校验每段出处 + 发前规范检查；成稿后可**继续下指令改稿**（沿用原素材编号、保留多版本可回看），草稿存本地刷新不丢；无依据段落明确标注，不臆测。成稿同时给一份**内联样式 HTML**，点「复制排版」粘进公众号编辑器就是排好的版式；小红书则给纯文本（标题 + 短段正文 + 话题标签），点「复制正文」即可发布。**成稿过程是流式的**：SSE 边写边显示，标题、导语、段落依次出现，不用干等十几秒。新增**一键成稿**（主按钮）：输入一句话自动串完检索→成稿→发前检查→自动修订→排版导出，右侧实时显示四步轨迹，`POST /api/pipeline/stream`；点「生成文章」则仍只走流式成稿，方便手动接力改稿。`POST /api/compose` + `POST /api/compose/stream` + `POST /api/compose/revise` + `POST /api/pipeline/stream`，真实密钥端到端验证通过 |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1022 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1034 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -103,7 +103,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1022 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1034 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -142,7 +142,7 @@ uv run python tools/backup_db.py restore <FILE>          # 恢复当前库，恢
 uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练：恢复到临时实例，不动当前库
 ```
 
-定时快照交给系统计划任务（cron 示例见 `tools/backup_db.py` 头部注释）。
+定时任务与清理策略（T2.2）：`deploy/campus-maintenance.cron` 提供每日 03:00 备份（保留 14 份）与 03:30 数据清理示例（`crontab deploy/campus-maintenance.cron`，按需替换项目路径与日志路径）；容器日志由 docker-compose 的 json-file 驱动轮转（10MB × 5）。
 
 知识库在线运维（T1.4，`api/kb.py`）：管理员可通过管理接口或 MCP 工具维护 `corpus/text/*.txt` 语料（文件名即文档名，`*_DOCUMENT` 视为内部档案，默认列表与公开检索不暴露），每次增删改 / 重建索引 / 快照回滚都会清空检索缓存并写入 `jobs` 表 `kind=kb` 操作记录（含耗时、状态、结果；重启中断的任务标为 failed，不支持重试）：
 
@@ -157,6 +157,13 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **请求 ID**：纯 ASGI 中间件（不影响 SSE 流式响应）读取或生成 `X-Request-ID`（合法字符 `[A-Za-z0-9._-]{1,64}`，否则重新生成），写入 contextvar 随日志带到下游，并在响应头回写同一个值；未匹配路由的指标统一归到 `<unmatched>`，避免高基数。
 - **指标端点** `GET /api/metrics`：配置 `CAMPUS_METRICS_TOKEN` 后只认 `X-Metrics-Token` 或 `Authorization: Bearer <token>`，未配置时要求 admin 登录；默认返回 Prometheus 文本（`?format=json` 或 `Accept: application/json` 返回 JSON，含 `metrics / alerts / thresholds / windowStats`）。自动采集 `http_requests_total{method,route,status}`、`http_request_duration_ms` 直方图、`model_calls_total{model,status}`、`model_duration_ms`，以及 `campus_uptime_seconds` 与各告警活跃状态。
 - **告警阈值**（`evaluate_alerts` 按滚动窗口评估，状态切换写 `alert.fired / alert.resolved` 结构化日志，不重复刷屏）：HTTP 5xx 比例（`CAMPUS_ALERT_ERROR_RATE`，默认 0.05）、HTTP P95 延迟（`CAMPUS_ALERT_P95_MS`，默认 3000ms）、模型调用失败率（`CAMPUS_ALERT_MODEL_ERROR_RATE`，默认 0.10）、任务死信数（`CAMPUS_ALERT_DEAD_LETTERS`，默认 5）、数据盘使用率（`CAMPUS_ALERT_DISK_PERCENT`，默认 90%）；窗口长度 `CAMPUS_METRICS_WINDOW_SECONDS`（默认 300s），HTTP/模型规则最少样本 `CAMPUS_ALERT_MIN_REQUESTS`（默认 20）。
+
+数据保留与清理（T2.2，`api/retention.py` + `tools/retention.py`）：
+
+- **保留期**（环境变量可调，天数设 0 表示不自动清理）：`traces` / `runs` 默认 90 天（`CAMPUS_RETENTION_TRACE_DAYS`）；`jobs` 只清理终态（done / failed / dead）且超期记录，默认 30 天（`CAMPUS_RETENTION_JOBS_DAYS`），pending / running 永不清理；`audit` 默认 365 天（`CAMPUS_RETENTION_AUDIT_DAYS`）；知识库快照只保留最近 20 份（`CAMPUS_RETENTION_SNAPSHOTS`，至少保留 1 份）。
+- **日志轮转**：设置 `CAMPUS_LOG_FILE` 后结构化日志同时写按大小轮转的文件（`CAMPUS_LOG_MAX_BYTES` 默认 10MB、`CAMPUS_LOG_BACKUPS` 默认 5 份）；`prune_logs` 再按 `CAMPUS_RETENTION_LOG_DAYS`（默认 30 天）删除超期的 `*.log.N`，正在写的日志文件不删。容器部署下由 docker-compose 的 `json-file` 驱动（10m × 5）轮转。
+- **执行入口**：`uv run python tools/retention.py policy|run [--dry-run] [--only traces,runs,jobs,audit,snapshots,logs]`；管理端 `GET /api/admin/maintenance/policy`、`POST /api/admin/maintenance/run`（支持 `dryRun` / `targets`）、`POST /api/admin/maintenance/backup`（等价于 `backup_db.py backup`，可带 `label` / `keep`）；每次清理写 `retention.complete` 结构化日志并返回每目标结果与耗时，单目标失败不阻断其它目标。
+- **备份 cron**：`deploy/campus-maintenance.cron`（每日备份 + 每日清理）。
 
 ### 4.1.1 RAG 检索基线
 

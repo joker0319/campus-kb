@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,6 +32,7 @@ from . import agent  # noqa: E402
 from . import approvals  # noqa: E402
 from . import archive  # noqa: E402
 from . import audit  # noqa: E402
+from . import backup as backup_store  # noqa: E402
 from . import auth  # noqa: E402
 from . import db as db_store  # noqa: E402
 from . import deepseek  # noqa: E402
@@ -56,6 +57,7 @@ from . import figures  # noqa: E402
 from . import memory  # noqa: E402
 from . import multi_agent  # noqa: E402
 from . import pipeline  # noqa: E402
+from . import retention  # noqa: E402
 from . import runlog  # noqa: E402
 from . import search as corpus_search  # noqa: E402
 from . import skill_registry  # noqa: E402
@@ -114,6 +116,10 @@ from .schemas import (  # noqa: E402
     KbSnapshotCreateResponse,
     KbSnapshotListResponse,
     KbSnapshotOut,
+    MaintenanceBackupRequest,
+    MaintenanceBackupResponse,
+    MaintenanceRunRequest,
+    MaintenanceRunResponse,
     SkillRunRequest,
     DraftsSaveRequest,
     ExportDocxRequest,
@@ -573,6 +579,58 @@ def admin_list_kb_operations(
             )
         )
     return KbOperationListResponse(total=len(items), items=items)
+
+
+# ---------- 数据保留与维护（仅 admin，T2.2）----------
+
+
+@app.get("/api/admin/maintenance/policy")
+def admin_maintenance_policy(_admin: AdminDep) -> dict[str, Any]:
+    """当前数据保留策略（traces/runs、jobs、audit、快照、日志与轮转配置）。"""
+    return retention.policy()
+
+
+@app.post("/api/admin/maintenance/run", response_model=MaintenanceRunResponse)
+def admin_run_maintenance(
+    _admin: AdminDep, req: MaintenanceRunRequest | None = None
+) -> MaintenanceRunResponse:
+    """按策略执行一次数据清理；`dryRun` 只统计不删除，可按 `targets` 指定子集。"""
+    dry_run = bool(req.dryRun) if req else False
+    targets = req.targets if req else None
+    try:
+        report = retention.run_cleanup(targets=targets, dry_run=dry_run, actor=_admin.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return MaintenanceRunResponse(**report)
+
+
+@app.post("/api/admin/maintenance/backup", response_model=MaintenanceBackupResponse)
+def admin_run_backup(
+    _admin: AdminDep, req: MaintenanceBackupRequest | None = None
+) -> MaintenanceBackupResponse:
+    """立即生成一份数据库备份（默认保留最近 10 份普通快照），与 cron 使用同一实现。"""
+    try:
+        info = backup_store.backup_database(
+            label=req.label if req else "",
+            keep=req.keep if req else backup_store.DEFAULT_KEEP,
+        )
+    except backup_store.BackupError as exc:
+        raise HTTPException(status_code=500, detail=f"备份失败：{exc}") from exc
+    raw_tables = info.get("tables")
+    tables: dict[str, int] = {}
+    if isinstance(raw_tables, dict):
+        for key, value in raw_tables.items():
+            tables[str(key)] = int(value)
+    raw_pruned = info.get("pruned")
+    pruned = [str(item) for item in raw_pruned] if isinstance(raw_pruned, list) else []
+    return MaintenanceBackupResponse(
+        path=str(info.get("path") or ""),
+        backend=str(info.get("backend") or ""),
+        bytes=int(info.get("bytes") or 0),
+        createdAt=str(info.get("created_at") or ""),
+        tables=tables,
+        pruned=pruned,
+    )
 
 
 def _alert_inputs() -> dict[str, float]:

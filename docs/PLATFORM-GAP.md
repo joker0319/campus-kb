@@ -27,11 +27,12 @@
 | 多租户隔离 | 草稿按登录邮箱隔离；traces / runs / jobs / finals / feedback 全局可读；会话 `session_id` 不绑用户 | 会话、报告、case、预警按 `user_id` 归属；管理员接口单独鉴权 | **明显落后** |
 | 会话记忆 | 文件存储；12 轮窗口 + 抽取式 brief 摘要；无 TTL、无会话列表/详情/删除接口 | MySQL 消息全量 + Redis 最近 40 条 TTL + 压缩摘要；有用户会话列表与详情 | 压缩思路追平；存储与会话管理落后 |
 | 知识库检索 | 本地 ONNX bge-small-zh + BM25 + RRF + 实体词硬约束 / 时效加权 / 按文件限额重排；234 篇推文 + 26 档案；四档基线 100%（`README.md` §4） | Chroma + OpenAI embedding + BM25 + 本地 reranker；支持降级 | **检索效果与离线能力更强** |
-| 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批（`docs/MCP-SERVER.md`） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **基本追平**（快照保留/裁剪待 T2.2） |
+| 知识库运维 | `api/kb.py`：管理接口 + 8 个 MCP 工具在线增删改文档、重建索引、快照/回滚（快照 zip 含 manifest + sha256，回滚前自动安全快照）；操作耗时/结果入 `jobs`（`kind=kb`）可查，删除与回滚走人工审批；快照保留策略由 T2.2 定期裁剪（默认留最近 20 份） | 启动同步默认知识、后台追加文章、rebuild-vector、快照备份与裁剪 | **已追平** |
 | Agent 编排 | 事件驱动 runtime、TaskBoard、预算/token 上限、超时重试、取消、产物契约、模型路由、8 Agent 注册表、黑板、评分/验收（`api/agent_runtime.py`、`api/multi_agent.py`） | Coordinator + SafetyAgent + ContextAgent/ResponseAgent、黑板、artifact、SAFETY_OVERRIDE | **基本追平，局部领先** |
 | 工具治理 | MCP 有 API Key + 限流；批量成稿队列有幂等、退避重试、死信、统计（`api/jobs.py`、`api/mcp_server.py`） | 工具按风险等级授权、`ToolAuditRecord` 审计、tool_jobs 队列、邮件限流、死信 | **工具副作用治理落后** |
-| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1022 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
+| 评测体系 | 7 套：rag 28 条 + CI 固定合成小语料 15 篇 / 12 条、compose 12 条、intent 158 条、judge 5 维、skill A/B 30 对 + 符号检验、risk 52 条、answer 12 条；统一 runner 一键汇总（含 `--markdown` 指标表）；后端 1034 测试 + 前端 181 测试；CI 跑小语料检索评测、pyright 与 90% 覆盖率门槛（`evals/`、`docs/SKILL-AB-EVAL.md`） | 4 个 runner：rag、answer_eval 30 条、agent A/B 30 条、risk_eval；另有 harness 6 套 | **评测闭环与 CI 均领先** |
 | 可观测性 | 结构化 JSON 日志 + 请求 ID 中间件 + `/api/metrics`（Prometheus/JSON）+ 5 条告警阈值与状态切换日志（`api/telemetry.py`，T2.1）；trace/runlog 落库、`/api/runs/stats`、工具调用审计与审批落 `audit` 表、前端轨迹面板与审计管理页 | `AgentRunTrace` 表、审计表 + 管理员查询 | **已追平**（查询化、审计落库、指标与告警均具备） |
+| 数据保留 | `api/retention.py` + `tools/retention.py`：traces/runs 90 天、终态 jobs 30 天、audit 365 天、知识库快照留最近 20 份、轮转日志 30 天（均可配）；结构化日志文件按大小轮转（10MB×5），容器日志 json-file 轮转；`deploy/campus-maintenance.cron` 每日备份（保留 14 份）+ 清理；管理接口可查策略 / 手动清理 / 触发备份 | 快照备份与裁剪、定时任务 | **已追平** |
 | 部署发布 | 多阶段镜像（`deploy/api.Dockerfile`）、非 root、nginx + TLS + certbot、健康检查、`uv.lock`、前后端 CI（`.github/workflows/ci.yml`） | Docker Compose 起 MySQL/Redis/app、单测 CI | **部署外壳与 CI 领先**；但仍是单进程单实例，任务跑在 FastAPI 进程内 |
 | 代码组织 | 后端约 1.44 万行 / 35 个模块，路由与逻辑混在 `api/main.py`；pyright 已接入 CI（standard 模式 0 错误，strict 待逐步收紧） | `api/routes.py` + `services/` + `models/` + `schemas/` + `core/` 分层 | 分层整洁度落后 |
 
@@ -130,7 +131,12 @@
   - `GET /api/metrics`：配置 `CAMPUS_METRICS_TOKEN` 后只认 `X-Metrics-Token` / Bearer 令牌，否则要求 admin 登录（401/403）；默认 Prometheus 文本（含直方图桶、`campus_uptime_seconds`、`campus_alert_active/value/threshold`），`?format=json` 或 `Accept: application/json` 返回 `{metrics, alerts, thresholds, windowStats}`
   - 告警阈值：HTTP 5xx 比例、HTTP P95 延迟、模型调用失败率、任务死信数、数据盘使用率 5 条规则，窗口与阈值可用环境变量覆盖（`CAMPUS_ALERT_*`、`CAMPUS_METRICS_WINDOW_SECONDS`）；`log_alert_transitions()` 仅在激活/恢复切换时写 `alert.fired / alert.resolved` 结构化日志
   - 验收：新增 `tests/test_telemetry.py` 15 条（请求 ID 生成/回显/非法替换与并发隔离、JSON 日志字段与脱敏、纯日志 requestId、日志配置幂等与格式切换、访问日志与 HTTP 指标、路由模板与异常 500、`/api/metrics` 排除、指标端点 401/403/管理员/令牌鉴权与两种输出、5xx 比例/P95/模型失败率/死信/磁盘告警及状态切换日志、Prometheus 标签转义与告警 gauge、deepseek mock 调用计数）；后端全量 1022 passed、覆盖率 92.05%、pyright 0 errors；README、`.env.example`、矩阵同步
-- [ ] **T2.2 数据保留与清理策略**（traces/runs 保留期、日志轮转、备份 cron）
+- [x] **T2.2 数据保留与清理策略** — 2027-01-01 完成
+  - 新增 `api/retention.py`：按保留期清理 `traces` / `runs`（默认 90 天，`at<=0` / `started_at<=0` 历史记录不删）、`jobs`（仅终态 done/failed/dead，默认 30 天，pending/running 永不清理）、`audit`（默认 365 天）、知识库快照（保留最近 N 份，默认 20、至少 1 份，按快照 UTC 名排序）；天数设 0 表示关闭该目标；所有清理函数支持 `dry_run`，返回删除数 / 截止时间 / 释放字节
+  - 日志轮转：`telemetry.configure_logging()` 在设置 `CAMPUS_LOG_FILE` 时挂 `RotatingFileHandler`（`CAMPUS_LOG_MAX_BYTES` 默认 10MB、`CAMPUS_LOG_BACKUPS` 默认 5，幂等、改路径或清空变量会重建 / 移除），`prune_logs` 按 `CAMPUS_RETENTION_LOG_DAYS`（默认 30 天）清理超期 `*.log.N` 且永不删活动日志文件；`docker-compose.yml` 为 api/web 加 json-file 日志轮转（10m × 5）
+  - 编排与入口：`run_cleanup()` 按目标执行（单目标异常写 `error` 不阻断其它目标），写 `retention.complete` 结构化日志；CLI `tools/retention.py policy|run [--dry-run] [--only ...]`；管理接口 `GET /api/admin/maintenance/policy`、`POST /api/admin/maintenance/run`（dryRun / targets）、`POST /api/admin/maintenance/backup`（`label` / `keep`，复用 `backup_database`，失败 500）
+  - 备份 cron：新增 `deploy/campus-maintenance.cron`（每日 03:00 `backup_db.py backup --label nightly --keep 14`，03:30 `retention.py run --actor cron`）；`.env.example` 补齐保留期 / 日志轮转环境变量；README 同步说明
+  - 验收：新增 `tests/test_retention.py` 12 条（保留策略默认 / 覆盖 / 非法回落 / 0 关闭、traces+runs 保留期与 dry-run、终态 jobs 过滤、audit 清理、快照裁剪与空目录、轮转日志清理与活动文件保护、文件日志按大小轮转 / 幂等 / 清空移除、全目标编排与日志事件、子集校验与单目标容错、管理接口 401/403/admin 全流程与备份失败 500、CLI policy/run/错误退出码）；后端全量 1034 passed、覆盖率 92.08%、pyright 0 errors；README、`docs/PLATFORM-GAP.md`、`.env.example`、`docker-compose.yml` 同步
 - [ ] **T2.3 会话管理前端**：会话列表 / 详情 / 删除 / 标题（配合 T0.5）
 - [ ] **T2.4 镜像构建发布流水线与前端 E2E / 压测基线**
 - [ ] **T2.5 后端分层整理**：`api/main.py` 拆路由模块，逻辑下沉 service（`api/routes/` 或 `routers.py` + `services/`）

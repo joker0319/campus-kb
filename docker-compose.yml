@@ -5,6 +5,11 @@ services:
       dockerfile: deploy/api.Dockerfile
     image: campus-kb:local
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     # 只暴露给同网络内的 nginx，公网无法直连后端的无鉴权接口
     expose:
       - "8000"
@@ -46,6 +51,11 @@ services:
       dockerfile: deploy/web.Dockerfile
     image: campus-portal-web:local
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     ports:
       - "${CAMPUS_HTTP_PORT:-8080}:80"
     environment:

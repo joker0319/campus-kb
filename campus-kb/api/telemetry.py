@@ -38,6 +38,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -207,12 +208,29 @@ class TextFormatter(logging.Formatter):
         return line
 
 
+DEFAULT_LOG_MAX_BYTES = 10_000_000
+DEFAULT_LOG_BACKUPS = 5
+
+
+def _env_pos_int(name: str, default: int, minimum: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
 def configure_logging(
     *, level: str | int | None = None, fmt: str | None = None
 ) -> logging.Logger:
     """配置根 logger 的结构化日志 handler；重复调用幂等（更新级别/格式不重复挂载）。
 
     环境变量：`CAMPUS_LOG_LEVEL`（默认 INFO）、`CAMPUS_LOG_FORMAT`（json 默认 / text）。
+    设置 `CAMPUS_LOG_FILE` 时另挂一个按大小轮转的文件 handler（`CAMPUS_LOG_MAX_BYTES`
+    默认 10 MB、`CAMPUS_LOG_BACKUPS` 默认 5 份）；清空该变量后再次调用会移除文件 handler。
     """
     resolved_level: int | str = level if level is not None else os.environ.get("CAMPUS_LOG_LEVEL", "INFO")
     if isinstance(resolved_level, str):
@@ -240,6 +258,49 @@ def configure_logging(
         root.addHandler(existing)
     existing.setFormatter(formatter)
     existing.setLevel(logging.NOTSET)
+
+    # 文件日志：仅在设置 CAMPUS_LOG_FILE 时启用；按大小轮转避免无限增长
+    log_file = os.environ.get("CAMPUS_LOG_FILE", "").strip()
+    file_handler: logging.Handler | None = None
+    for handler in list(root.handlers):
+        if getattr(handler, "_campus_structured_file", False):
+            file_handler = handler
+            break
+    if not log_file:
+        if file_handler is not None:
+            root.removeHandler(file_handler)
+            file_handler.close()
+        return root
+    max_bytes = _env_pos_int("CAMPUS_LOG_MAX_BYTES", DEFAULT_LOG_MAX_BYTES, 1024)
+    backups = _env_pos_int("CAMPUS_LOG_BACKUPS", DEFAULT_LOG_BACKUPS, 0)
+    target = os.path.abspath(os.path.expanduser(log_file))
+    needs_new = (
+        file_handler is None
+        or not isinstance(file_handler, RotatingFileHandler)
+        or getattr(file_handler, "_campus_log_path", "") != target
+        or file_handler.maxBytes != max_bytes
+        or file_handler.backupCount != backups
+    )
+    if needs_new:
+        if file_handler is not None:
+            root.removeHandler(file_handler)
+            file_handler.close()
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            new_handler = RotatingFileHandler(
+                target, maxBytes=max_bytes, backupCount=backups, encoding="utf-8"
+            )
+        except OSError:
+            logger.warning("无法打开日志文件 %s，仅输出到标准输出", target, exc_info=True)
+            return root
+        setattr(new_handler, "_campus_structured_file", True)
+        setattr(new_handler, "_campus_log_path", target)
+        new_handler.addFilter(RequestIdFilter())
+        root.addHandler(new_handler)
+        file_handler = new_handler
+    if file_handler is not None:
+        file_handler.setFormatter(formatter)
+        file_handler.setLevel(logging.NOTSET)
     return root
 
 
