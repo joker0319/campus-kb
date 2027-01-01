@@ -5,7 +5,7 @@
   `require_role` / `AdminDep` / `EditorDep`
 - 指标端点鉴权：`require_metrics`
 - 归属范围与会话归属校验：`owner_scope` / `session_guard`
-- 接口级限流：`enforce_rate_limit`
+- 接口级限流：`enforce_rate_limit`（按 IP）、`enforce_user_quota`（按登录用户配额）
 """
 
 from __future__ import annotations
@@ -126,5 +126,20 @@ def enforce_rate_limit(request: Request, bucket: str) -> None:
         raise HTTPException(
             status_code=429,
             detail=f"请求过于频繁，请 {seconds} 秒后再试",
+            headers={"Retry-After": str(seconds)},
+        )
+
+
+def enforce_user_quota(user: AuthUser, bucket: str) -> None:
+    """按登录用户的配额限流（T3.2）；配额用尽抛 429 并带 Retry-After。
+
+    bucket 取 `ratelimit._QUOTA_RULES` 的键：`compose` / `agent` / `jobs`。
+    """
+    retry_after = ratelimit.hit_user_quota(bucket, user.email)
+    if retry_after is not None:
+        seconds = int(retry_after)
+        raise HTTPException(
+            status_code=429,
+            detail=f"调用配额已用尽，请 {seconds} 秒后再试",
             headers={"Retry-After": str(seconds)},
         )

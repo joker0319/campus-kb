@@ -35,7 +35,7 @@
 | 会话管理 `#/sessions` | ✅ 可用 | 列出本人与无主历史会话（管理员可见全部）：按标题/内容搜索、分页、查看完整轮次与摘要、改标题、二次确认删除；「继续对话」带 `#/assistant?session=<id>` 恢复历史回合。`GET /api/agent/sessions`、`GET/PATCH/DELETE /api/agent/sessions/{id}` |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1059 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1067 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -122,7 +122,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1059 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1067 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -209,6 +209,12 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **会话 TTL**：`api/retention.py` 新增 `prune_sessions()`，按 `ChatSession.updated_at` 清理超过 `CAMPUS_RETENTION_SESSION_DAYS`（默认 180 天，0 关闭）的会话，并连带删除其 `session_drafts` 跨轮草稿（先删草稿再删会话，避免孤立草稿）；`policy()` 增加 `sessionDays`，`TARGETS` 增加 `sessions`，`run_cleanup()` 与 `POST /api/admin/maintenance/run` 自动纳入（`targets: ["sessions"]` 可单跑）。
 - **CLI**：`tools/retention.py` 新增 `--session-days` 与 `--only sessions`，`policy` 输出新增会话保留天数。
 - 验收：`tests/test_retention.py` 新增 `test_prune_sessions_removes_drafts`（dry-run 计数、草稿连带删除、新会话保留、0 关闭、天数/环境变量覆盖）并补策略/全目标清理/CLI/管理接口断言；后端全量 1059 passed、覆盖率 92.33%、pyright 0 errors
+
+按用户配额限流（T3.2）：
+
+- **配额桶**（`api/ratelimit.py`，沿用滑动窗口，key 为 `user:<email>`，大小写归一；配置格式 `次数/窗口秒`，写 `0` 或 `off` 关闭）：`CAMPUS_QUOTA_COMPOSE` 默认 60/3600（`/api/compose`、`/api/compose/stream`、`/api/compose/revise`、`/api/pipeline/outline`、`/api/pipeline/outline/revise`、`/api/pipeline/stream`、`/api/skills/plan|news|speech|run`）、`CAMPUS_QUOTA_AGENT` 默认 120/3600（`/api/agent`、`/api/agent/stream`、`/api/agent/multi`、`/api/agent/multi/stream`）、`CAMPUS_QUOTA_JOBS` 默认 20/3600（`POST /api/jobs`）
+- **依赖与返回**：`api/deps.py` 新增 `enforce_user_quota(user, bucket)`，配额用尽返回 429 + `Retry-After`，消息「调用配额已用尽，请 N 秒后再试」；角色校验（如 viewer 403）与请求体校验先于配额，不消耗计数；admin 同样受配额约束（可用环境变量调高或关闭）
+- 验收：新增 `tests/test_quota.py` 8 条（解析与关闭/非法回落、按用户隔离与窗口滑出、三组桶 HTTP 429 与 `Retry-After`、viewer 不消耗配额、admin 受约束、关闭后不拦）；后端全量 1067 passed、覆盖率 92.36%、pyright 0 errors；前端各接口已透传后端 `detail`，429 提示无需改动
 
 ### 4.1.1 RAG 检索基线
 

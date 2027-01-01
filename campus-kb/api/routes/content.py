@@ -26,7 +26,7 @@ from ..compose import (
     revise_section,
     revise_outline,
 )
-from ..deps import EditorDep, EngineDep, UserDep
+from ..deps import EditorDep, EngineDep, UserDep, enforce_user_quota
 from ..schemas import (
     ArchiveArticleResponse,
     ArchiveResponse,
@@ -55,6 +55,7 @@ async def compose(req: ComposeRequest, engine: EngineDep, user: EditorDep) -> Co
     成稿另经规则引擎做发前检查（校验是项目的一个功能）。
     未配置密钥 503；上游失败 502。
     """
+    enforce_user_quota(user, "compose")
     try:
         result = await compose_article(
             req.topic, engine[0], style=req.style, platform=req.platform, word_limit=req.wordLimit
@@ -76,6 +77,7 @@ async def compose_stream(
     字段同 `/api/compose`）。检索在首帧前完成，所以开头会静默一两秒。
     出错不换 HTTP 状态（响应已经开始了），而是发一条 `error` 事件。
     """
+    enforce_user_quota(user, "compose")
     if not deepseek.get_settings().configured:
         raise HTTPException(
             status_code=503,
@@ -100,6 +102,7 @@ async def compose_stream(
 @router.post("/api/pipeline/outline")
 async def pipeline_outline(req: OutlineRequest, engine: EngineDep, user: EditorDep) -> dict:
     """只生成大纲（不调成稿模型）：给前端「确认后再输出」用。"""
+    enforce_user_quota(user, "compose")
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
     try:
@@ -117,6 +120,7 @@ async def pipeline_outline_revise(
     req: OutlineReviseRequest, engine: EngineDep, user: EditorDep
 ) -> dict:
     """按用户要求改大纲（不写正文），返回修改后的完整大纲。"""
+    enforce_user_quota(user, "compose")
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
     try:
@@ -146,6 +150,7 @@ async def pipeline_stream(
     error 级规范命中时自动修订一轮，避免把稿子的问题留给用户兜底。
     出错不换 HTTP 状态（响应已开始），改发 `error` 事件。
     """
+    enforce_user_quota(user, "compose")
     if not deepseek.get_settings().configured:
         raise HTTPException(
             status_code=503,
@@ -210,6 +215,7 @@ async def revise(req: ReviseRequest, engine: EngineDep, user: EditorDep) -> Revi
     无状态设计——上一版 article 与 sources 由前端带回，服务端不缓存草稿。
     未配置密钥 503；上游失败 502。
     """
+    enforce_user_quota(user, "compose")
     sources = [s.model_dump() for s in req.sources]
     try:
         if req.sectionIndex is not None:
@@ -253,6 +259,7 @@ async def revise(req: ReviseRequest, engine: EngineDep, user: EditorDep) -> Revi
 @router.post("/api/skills/plan")
 async def skill_plan(req: SkillPlanRequest, engine: EngineDep, user: EditorDep) -> dict:
     """内容策划：按节点给选题清单，落草稿文件。"""
+    enforce_user_quota(user, "compose")
     try:
         return await skill_services.plan_content(
             req.node, period=req.period, platform=req.platform,
@@ -269,6 +276,7 @@ async def skill_plan(req: SkillPlanRequest, engine: EngineDep, user: EditorDep) 
 @router.post("/api/skills/news")
 async def skill_news(req: SkillNewsRequest, engine: EngineDep, user: EditorDep) -> dict:
     """新闻稿：要素卡走现有成稿流水线（news 文体），落草稿文件。"""
+    enforce_user_quota(user, "compose")
     try:
         return await skill_services.write_news(
             req.who, req.what, when=req.when, where=req.where, result=req.result,
@@ -286,6 +294,7 @@ async def skill_news(req: SkillNewsRequest, engine: EngineDep, user: EditorDep) 
 @router.post("/api/skills/speech")
 async def skill_speech(req: SkillSpeechRequest, engine: EngineDep, user: EditorDep) -> dict:
     """校长致辞：按活动要素写致辞稿，落草稿文件。"""
+    enforce_user_quota(user, "compose")
     try:
         return await skill_services.write_speech(
             req.occasion, event=req.event, speaker=req.speaker, speaker_name=req.speakerName,
@@ -310,6 +319,7 @@ def list_skills(user: UserDep) -> dict:
 @router.post("/api/skills/run")
 async def run_skill(req: SkillRunRequest, engine: EngineDep, user: EditorDep) -> dict:
     """按注册名执行 skill（动态分发）；停用、未注册或参数缺失返回 422。"""
+    enforce_user_quota(user, "compose")
     try:
         return await skill_registry.run_skill(req.skill, req.params, rules=engine[0])
     except deepseek.DeepSeekNotConfigured as exc:

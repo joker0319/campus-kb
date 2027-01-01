@@ -15,7 +15,7 @@ from .. import (
     style_profile,
     trace as trace_store,
 )
-from ..deps import AuthUserDep, EditorDep, EngineDep, owner_scope
+from ..deps import AuthUserDep, EditorDep, EngineDep, enforce_user_quota, owner_scope
 from ..schemas import (
     DeadLetterItem,
     DeadLetterListResponse,
@@ -244,6 +244,7 @@ async def create_job(
     带 Idempotency-Key 头时同一请求重复提交只建一条任务并返回原任务（replayed=true）；
     同键不同参数返回 400。
     """
+    enforce_user_quota(user, "jobs")
     if not deepseek.get_settings().configured:
         raise HTTPException(status_code=503, detail="未配置 DEEPSEEK_API_KEY，请在 campus-kb/.env 中填入密钥")
     try:

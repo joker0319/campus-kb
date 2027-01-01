@@ -6,7 +6,14 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import agent, deepseek, memory, multi_agent
-from ..deps import AuthUserDep, EditorDep, EngineDep, owner_scope, session_guard
+from ..deps import (
+    AuthUserDep,
+    EditorDep,
+    EngineDep,
+    enforce_user_quota,
+    owner_scope,
+    session_guard,
+)
 from ..schemas import (
     AgentRequest,
     AgentResponse,
@@ -30,6 +37,7 @@ async def agent_chat(req: AgentRequest, engine: EngineDep, user: EditorDep) -> A
     工具轨迹（steps）一并返回前端展示；校验类结论以规则引擎输出为准。
     未配置密钥 503；上游失败 502。
     """
+    enforce_user_quota(user, "agent")
     try:
         history, brief = assistant_service.agent_context(req, user)
         result = await agent.run_agent(
@@ -52,6 +60,7 @@ async def agent_stream(req: AgentRequest, engine: EngineDep, user: EditorDep) ->
     若干 `delta`（回答文本增量）→ `done`（完整结果，字段同 /api/agent）。
     响应开始后无法改状态码，上游失败改发 `error` 事件。
     """
+    enforce_user_quota(user, "agent")
     assistant_service.ensure_model_configured()
     history, brief = assistant_service.agent_context(req, user)
     source = assistant_service.agent_events(req, engine, user, history, brief)
@@ -136,6 +145,7 @@ async def agent_multi(req: AgentRequest, engine: EngineDep, user: EditorDep) -> 
     与 /api/agent 并存：这里固定走事件驱动多 Agent 运行时，返回任务板、事件流与最终验收。
     未配置密钥 503；上游失败 502；参数校验失败 400。
     """
+    enforce_user_quota(user, "agent")
     try:
         history, brief = assistant_service.agent_context(req, user)
         result = await multi_agent.run_multi_agent(
@@ -167,6 +177,7 @@ async def agent_multi_stream(
     task.failed / task.skipped / task.cancelled / budget.exhausted / run.vetoed /
     acceptance / run.finished / done / error。
     """
+    enforce_user_quota(user, "agent")
     assistant_service.ensure_model_configured()
     history, brief = assistant_service.agent_context(req, user)
     source = assistant_service.multi_agent_events(req, engine, user, history, brief)
