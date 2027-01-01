@@ -42,7 +42,7 @@ from ..schemas import (
     TraceListResponse,
     TraceRun,
 )
-from ..services.queue import ensure_job_visible
+from ..services.queue import ensure_job_visible, schedule_job_run
 
 router = APIRouter()
 
@@ -257,10 +257,8 @@ async def create_job(
 
     replayed = bool(job.get("replayed"))
     if not replayed:
-        async def _run() -> None:
-            await jobs_store.run_job(job["id"], engine[0], email=user.email)
-
-        background_tasks.add_task(_run)
+        # CAMPUS_INPROCESS_JOBS=0 时只入队，交给独立 worker 轮询执行
+        schedule_job_run(background_tasks, job["id"], engine[0], email=user.email)
     return JobCreateResponse(
         id=job["id"], status=job["status"], items=job["items"], replayed=replayed
     )
@@ -325,10 +323,7 @@ async def retry_job(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    async def _run() -> None:
-        await jobs_store.run_job(job_id, engine[0], email=user.email)
-
-    background_tasks.add_task(_run)
+    schedule_job_run(background_tasks, job_id, engine[0], email=user.email)
     return JobRetryResponse(id=out["id"], status=out["status"], requeued=out["requeued"])
 
 
@@ -349,8 +344,5 @@ async def resume_job(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    async def _run() -> None:
-        await jobs_store.run_job(job_id, engine[0], email=user.email)
-
-    background_tasks.add_task(_run)
+    schedule_job_run(background_tasks, job_id, engine[0], email=user.email)
     return JobResumeResponse(id=out["id"], status=out["status"], resumed=out["resumed"])

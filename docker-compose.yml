@@ -1,3 +1,36 @@
+# 后端（api 与 worker）共享的环境变量与数据卷：同镜像、不同启动命令
+x-api-env: &api-env
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?请在根目录 .env 中填入 DEEPSEEK_API_KEY}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+  CAMPUS_EMBEDDING: ${CAMPUS_EMBEDDING:-auto}
+  CAMPUS_EMBEDDING_MODEL: ${CAMPUS_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+  HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+  CAMPUS_ALLOW_ORIGINS: ${CAMPUS_ALLOW_ORIGINS:-}
+  CAMPUS_CORPUS_DIR: /app/corpus/text
+  CAMPUS_INDEX_DIR: /app/corpus/.index
+  CAMPUS_SESSION_DIR: /app/data/sessions
+  CAMPUS_DATA_DIR: /app/data
+  # 留空 = SQLite（默认 <data_dir>/campus.db）；配置 PostgreSQL 时 api 与 worker 共用同一连接串
+  CAMPUS_DATABASE_URL: ${CAMPUS_DATABASE_URL:-}
+
+x-api-volumes: &api-volumes
+  # 93 份文本语料（只读）
+  - ./campus-kb/corpus/text:/app/corpus/text:ro
+  # 向量索引需可写：语料更新后会在容器内重建
+  - ./campus-kb/corpus/.index:/app/corpus/.index
+  # 对话记忆需可写：容器重建后仍能接着上次会话
+  - ./campus-kb/data/sessions:/app/data/sessions
+  # 数据库（campus.db 等）跨容器重建持久化，api 与 worker 共享同一份数据
+  - campus-data:/app/data
+  # 只挂图注元数据，不挂 691MB 原图；前端按既定方案显示占位
+  - ./campus-kb/corpus/images/INDEX.json:/app/corpus/images/INDEX.json:ro
+  - ./campus-kb/corpus/images/captions.json:/app/corpus/images/captions.json:ro
+  - ./campus-kb/corpus/INDEX.md:/app/corpus/INDEX.md:ro
+  - ./campus-kb/corpus/wechat-sources.json:/app/corpus/wechat-sources.json:ro
+  # ONNX 模型缓存持久化，避免每次重建容器重新下载约 95MB
+  - campus-hf-cache:/home/appuser/.cache
+
 services:
   api:
     build:
@@ -20,30 +53,33 @@ services:
       retries: 10
       start_period: 30s
     environment:
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?请在根目录 .env 中填入 DEEPSEEK_API_KEY}
-      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
-      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-      CAMPUS_EMBEDDING: ${CAMPUS_EMBEDDING:-auto}
-      CAMPUS_EMBEDDING_MODEL: ${CAMPUS_EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
-      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
-      CAMPUS_ALLOW_ORIGINS: ${CAMPUS_ALLOW_ORIGINS:-}
-      CAMPUS_CORPUS_DIR: /app/corpus/text
-      CAMPUS_INDEX_DIR: /app/corpus/.index
-      CAMPUS_SESSION_DIR: /app/data/sessions
-    volumes:
-      # 93 份文本语料（只读）
-      - ./campus-kb/corpus/text:/app/corpus/text:ro
-      # 向量索引需可写：语料更新后会在容器内重建
-      - ./campus-kb/corpus/.index:/app/corpus/.index
-      # 对话记忆需可写：容器重建后仍能接着上次会话
-      - ./campus-kb/data/sessions:/app/data/sessions
-      # 只挂图注元数据，不挂 691MB 原图；前端按既定方案显示占位
-      - ./campus-kb/corpus/images/INDEX.json:/app/corpus/images/INDEX.json:ro
-      - ./campus-kb/corpus/images/captions.json:/app/corpus/images/captions.json:ro
-      - ./campus-kb/corpus/INDEX.md:/app/corpus/INDEX.md:ro
-      - ./campus-kb/corpus/wechat-sources.json:/app/corpus/wechat-sources.json:ro
-      # ONNX 模型缓存持久化，避免每次重建容器重新下载约 95MB
-      - campus-hf-cache:/home/appuser/.cache
+      <<: *api-env
+      # 容器部署由独立 worker 执行异步任务（api 只入队）；无 worker 的单机部署设 1 回退进程内执行
+      CAMPUS_INPROCESS_JOBS: ${CAMPUS_INPROCESS_JOBS:-0}
+    volumes: *api-volumes
+
+  worker:
+    build:
+      context: .
+      dockerfile: deploy/api.Dockerfile
+    image: ${CAMPUS_API_IMAGE:-campus-kb:local}
+    restart: unless-stopped
+    command: ["python", "-m", "api.worker"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # worker 不提供 HTTP 服务，禁用镜像里面向 uvicorn 的健康检查
+    healthcheck:
+      disable: true
+    environment:
+      <<: *api-env
+      CAMPUS_INPROCESS_JOBS: "0"
+    volumes: *api-volumes
+    depends_on:
+      api:
+        condition: service_healthy
 
   web:
     build:
@@ -67,3 +103,4 @@ services:
 
 volumes:
   campus-hf-cache:
+  campus-data:

@@ -37,9 +37,9 @@ COPY campus-kb/alembic.ini ./
 COPY campus-kb/alembic ./alembic
 
 RUN useradd --system --create-home --uid 10001 appuser \
-    && mkdir -p /app/corpus/text /app/corpus/.index /app/corpus/images \
+    && mkdir -p /app/corpus/text /app/corpus/.index /app/corpus/images /app/data \
     && mkdir -p /home/appuser/.cache/huggingface \
-    && chown -R appuser:appuser /app/corpus /home/appuser
+    && chown -R appuser:appuser /app/corpus /app/data /home/appuser
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \

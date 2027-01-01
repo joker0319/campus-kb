@@ -35,7 +35,7 @@
 | 会话管理 `#/sessions` | ✅ 可用 | 列出本人与无主历史会话（管理员可见全部）：按标题/内容搜索、分页、查看完整轮次与摘要、改标题、二次确认删除；「继续对话」带 `#/assistant?session=<id>` 恢复历史回合。`GET /api/agent/sessions`、`GET/PATCH/DELETE /api/agent/sessions/{id}` |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1067 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1081 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
@@ -59,7 +59,7 @@
 .
 ├── campus-kb/                     # 规则引擎 + FastAPI 薄后端
 │   ├── checker.py                 # 引擎：加规则只改 JSON，不改代码
-│   ├── api/                       # FastAPI：main.py 装配 / deps.py 依赖 / routes/ 路由 / services/ 服务 + 检索等域模块
+│   ├── api/                       # FastAPI：main.py 装配 / deps.py 依赖 / routes/ 路由 / services/ 服务 / worker.py 独立任务进程 + 检索等域模块
 │   ├── tests/                     # pytest：契约 + bad 17 / good 0 基线断言
 │   ├── rules/                     # 8 个规则文件
 │   ├── samples/                   # 正反样例
@@ -122,7 +122,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1067 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1081 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -215,6 +215,14 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **配额桶**（`api/ratelimit.py`，沿用滑动窗口，key 为 `user:<email>`，大小写归一；配置格式 `次数/窗口秒`，写 `0` 或 `off` 关闭）：`CAMPUS_QUOTA_COMPOSE` 默认 60/3600（`/api/compose`、`/api/compose/stream`、`/api/compose/revise`、`/api/pipeline/outline`、`/api/pipeline/outline/revise`、`/api/pipeline/stream`、`/api/skills/plan|news|speech|run`）、`CAMPUS_QUOTA_AGENT` 默认 120/3600（`/api/agent`、`/api/agent/stream`、`/api/agent/multi`、`/api/agent/multi/stream`）、`CAMPUS_QUOTA_JOBS` 默认 20/3600（`POST /api/jobs`）
 - **依赖与返回**：`api/deps.py` 新增 `enforce_user_quota(user, bucket)`，配额用尽返回 429 + `Retry-After`，消息「调用配额已用尽，请 N 秒后再试」；角色校验（如 viewer 403）与请求体校验先于配额，不消耗计数；admin 同样受配额约束（可用环境变量调高或关闭）
 - 验收：新增 `tests/test_quota.py` 8 条（解析与关闭/非法回落、按用户隔离与窗口滑出、三组桶 HTTP 429 与 `Retry-After`、viewer 不消耗配额、admin 受约束、关闭后不拦）；后端全量 1067 passed、覆盖率 92.36%、pyright 0 errors；前端各接口已透传后端 `detail`，429 提示无需改动
+
+独立 worker 进程（T3.3）：
+
+- **原子认领**（`api/jobs.py`）：`claim_job(job_id)` 用条件 `UPDATE jobs SET status='running' WHERE id=... AND status='pending' AND kind != 'kb'`，数据库保证只有一方认领成功；`pending_job_ids()` 按创建时间取待执行非 kb 任务；`process_next_job(rules)` 认领并执行一条；`claim_and_run()` 认领失败直接返回 `None`（不重复执行）。
+- **进程内开关**：`CAMPUS_INPROCESS_JOBS` 默认 `1`（兼容单机/本地开发）；设为 `0` / `false` / `off` / `no` 后，`POST /api/jobs`、`retry`、`resume` 与 MCP 提交只入队不挂后台任务，`api/main.py` lifespan 不再做启动自恢复（日志记 `app.jobs.external`）；路由统一经 `services/queue.schedule_job_run()` 调度。
+- **独立 worker**（`api/worker.py`）：`uv run python -m api.worker`（`--once` 恢复并跑完当前队列后退出，`--poll-interval` 默认 1 秒）；启动时只接管 `running` 中断任务（`recover_unfinished_jobs(..., include_pending=False)`，pending 留给条件认领，避免多 worker 重复执行），随后轮询认领执行，支持 SIGINT/SIGTERM 优雅退出并写 `worker.startup / worker.job.done / worker.stopped` 结构化日志。
+- **容器编排**：`docker-compose.yml` 抽 `x-api-env` / `x-api-volumes` 锚点，新增 `worker` 服务（同镜像、`command: ["python", "-m", "api.worker"]`、禁用 HTTP 健康检查、与 api 共享数据卷）；api 容器默认 `CAMPUS_INPROCESS_JOBS=0`（单机无 worker 可设回 `1`）；新增 `campus-data` 命名卷挂 `/app/data`，让 api 与 worker 共享 `campus.db` 等数据，镜像内创建并授权 `/app/data`。
+- 验收：新增 `tests/test_worker.py` 13 条（开关解析、原子认领互斥与重置后可认领、待执行过滤与排序、`process_next_job` / `claim_and_run`、启动恢复 + 队列排空、轮询接起后创建任务、空转退出、CLI `--once` 与参数校验、`CAMPUS_INPROCESS_JOBS=0` 时 jobs/resume/retry 只入队并由 worker 完成、MCP `_start_job` 遵守开关）+ `tests/test_job_recovery.py` 补 `CAMPUS_INPROCESS_JOBS=0` 跳过启动恢复 1 条；后端全量 1081 passed、覆盖率 92.39%、pyright 0 errors；`.env.example`、README、矩阵同步
 
 ### 4.1.1 RAG 检索基线
 
@@ -359,7 +367,7 @@ npm run check      # 类型 + ESLint + Prettier + 测试，提交前跑这个
 
 ### 4.3 Docker 部署（完整服务，含后端）
 
-Vercel 只能托管静态前端、线上没有 `/api`，**正式使用走 Docker Compose**：一个容器跑 nginx 托管前端并反代 `/api`，一个容器跑 FastAPI；后端端口不对外暴露，公网唯一入口是 nginx。
+Vercel 只能托管静态前端、线上没有 `/api`，**正式使用走 Docker Compose**：一个容器跑 nginx 托管前端并反代 `/api`，一个容器跑 FastAPI（只入队异步任务），一个容器跑独立 worker（`python -m api.worker` 执行批量成稿/skill 任务，与 api 同镜像、共享数据卷）；后端端口不对外暴露，公网唯一入口是 nginx。
 
 ```bash
 # 1. 配置环境变量（复制后填真实密钥与访问口令）
@@ -376,7 +384,7 @@ docker compose up -d --build
 curl -u "$CAMPUS_BASIC_USER:$CAMPUS_BASIC_PASSWORD" http://127.0.0.1:8080/api/health
 ```
 
-常用操作：`docker compose logs -f web`（访问日志/SSE 排障）、`docker compose restart api`、`docker compose down`。改语料或规则后重建镜像：`docker compose up -d --build`。
+常用操作：`docker compose logs -f web`（访问日志/SSE 排障）、`docker compose logs -f worker`（任务执行与恢复）、`docker compose restart api`、`docker compose down`。改语料或规则后重建镜像：`docker compose up -d --build`。容器里 api 默认 `CAMPUS_INPROCESS_JOBS=0`（只入队），异步任务由 `worker` 服务执行；如只启动 api 不启 worker，可把 `.env` 的 `CAMPUS_INPROCESS_JOBS` 设为 `1` 回退进程内执行。
 
 | 配置项 | 必填 | 说明 |
 | --- | --- | --- |
@@ -385,6 +393,7 @@ curl -u "$CAMPUS_BASIC_USER:$CAMPUS_BASIC_PASSWORD" http://127.0.0.1:8080/api/he
 | `CAMPUS_HTTP_PORT` | 否 | 对外端口，默认 8080 |
 | `CAMPUS_EMBEDDING` | 否 | `auto`（默认，首次下载约 95MB 模型）/ `off`（纯 BM25） |
 | `CAMPUS_ALLOW_ORIGINS` | 否 | 逗号分隔的 CORS 白名单；同源部署留空即可 |
+| `CAMPUS_INPROCESS_JOBS` | 否 | 容器内 api 默认 `0`（只入队，worker 执行）；单机无 worker 时设 `1` 回退 API 进程内执行 |
 
 数据卷与镜像的边界：
 
@@ -393,6 +402,7 @@ curl -u "$CAMPUS_BASIC_USER:$CAMPUS_BASIC_PASSWORD" http://127.0.0.1:8080/api/he
 | `campus-kb/corpus/text` | 只读 | 234 份公开推文 + 21 份小红书笔记（`_XHS`）+ 26 份内部档案（默认不进检索池），检索输入 |
 | `campus-kb/corpus/.index` | 可写 | 向量索引是语料派生物，更新语料后需在容器内重建 |
 | `campus-kb/corpus/images/INDEX.json`、`captions.json` | 只读 | 只挂图注/来源元数据；691MB 原图不进容器，界面按既定方案显示占位 |
+| `campus-data`（命名卷 → `/app/data`） | 可写 | 数据库 `campus.db`、草稿、运行追踪、任务等持久化数据；api 与 worker 共享同一份，容器重建不丢 |
 | `rules/`、`authority.json`、`checker.py` | 进镜像 | 规则与权威口径随代码版本走 |
 
 安全边界：`api` 容器只有 `expose: 8000`（无 `ports`），公网无法直连；nginx 层整站 Basic Auth + 按 IP 限流（普通接口 30r/m，成稿/Agent/流水线 6r/m）；CORS 可通过环境变量收紧。4.4 节给出公网 HTTPS 的正式方案。
@@ -416,8 +426,8 @@ docker login ghcr.io -u <GitHub 用户名>
 #    CAMPUS_API_IMAGE=ghcr.io/<owner>/campus-kb-api:latest
 #    CAMPUS_WEB_IMAGE=ghcr.io/<owner>/campus-portal-web:latest
 
-# 3. 拉取并启动（不再本地构建）
-docker compose pull api web
+# 3. 拉取并启动（不再本地构建；worker 与 api 同镜像）
+docker compose pull api worker web
 docker compose up -d --no-build
 
 # 4. 旧库升级（0002 → 0003 等）：容器内执行 Alembic

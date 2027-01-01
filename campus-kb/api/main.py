@@ -41,9 +41,13 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     telemetry.log_event(logger, logging.INFO, "app.startup", dataDir=str(db_store.data_dir()))
     # 空库启动自动建表；已有库不动。需要版本化迁移时在 campus-kb/ 下跑 `alembic upgrade head`
     db_store.init_db()
-    # 启动自恢复：上次进程中断的任务（running/pending）在后台续跑，不阻塞服务启动
+    # 启动自恢复：上次进程中断的任务（running/pending）在后台续跑，不阻塞服务启动。
+    # CAMPUS_INPROCESS_JOBS=0 时 API 进程不执行任务（含自恢复），由独立 worker 负责。
+    inprocess_jobs = jobs_store.inprocess_jobs_enabled()
+    if not inprocess_jobs:
+        telemetry.log_event(logger, logging.INFO, "app.jobs.external")
     recover_task = None
-    if jobs_store.unfinished_jobs():
+    if inprocess_jobs and jobs_store.unfinished_jobs():
         rules, _skipped = checker.load_rules()
         recover_task = asyncio.create_task(jobs_store.recover_unfinished_jobs(rules))
     try:

@@ -257,13 +257,18 @@ def _model_ready() -> str | None:
 
 async def _run_job_bg(job_id: str) -> None:
     try:
-        await jobs_store.run_job(job_id, _rules(), settings=_settings())
+        await jobs_store.claim_and_run(job_id, _rules(), settings=_settings())
     except Exception:  # noqa: BLE001 - 后台任务异常只记日志，状态已落盘
         logger.exception("MCP 后台任务执行失败：%s", job_id)
 
 
 def _start_job(job_id: str) -> bool:
-    """在当前事件循环拉起任务；同一任务已在运行时跳过（防重复执行）。"""
+    """在当前事件循环拉起任务；同一任务已在运行时跳过（防重复执行）。
+
+    `CAMPUS_INPROCESS_JOBS=0` 时不在本进程执行，只入队等独立 worker 认领。
+    """
+    if not jobs_store.inprocess_jobs_enabled():
+        return False
     if job_id in _RUNNING_JOBS:
         return False
     _RUNNING_JOBS.add(job_id)

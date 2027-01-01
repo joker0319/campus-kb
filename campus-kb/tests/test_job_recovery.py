@@ -184,6 +184,24 @@ def test_lifespan_recovers_unfinished_jobs_on_startup(monkeypatch: pytest.Monkey
     assert jobs_store.load_job(job["id"])["items"][0]["status"] == "pending"
 
 
+def test_lifespan_skips_recovery_when_inprocess_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    job = _make_interrupted()
+    calls: list[str] = []
+
+    async def fake_recover(rules, *, settings=None):  # noqa: ANN001
+        calls.append("called")
+        return []
+
+    monkeypatch.setattr(jobs_store, "recover_unfinished_jobs", fake_recover)
+    monkeypatch.setenv("CAMPUS_INPROCESS_JOBS", "0")
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 200
+        time.sleep(0.05)
+    assert calls == []
+    loaded = jobs_store.load_job(job["id"])
+    assert loaded is not None and loaded["status"] == "running"
+
+
 def _route_paths(routes) -> list[str]:  # type: ignore[no-untyped-def]
     """展开 FastAPI include_router 的懒加载包含路由，拿到所有最终路径。"""
     out: list[str] = []

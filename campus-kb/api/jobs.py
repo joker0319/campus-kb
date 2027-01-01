@@ -10,6 +10,9 @@
 - 死信：重试耗尽记为 dead，保留 attempts / error / runId / deadAt；
   GET /api/jobs/dead 查看，POST /api/jobs/{id}/retry 重新入队；
 - 恢复：run_job 跳过已完成条目，崩溃/重启后可从 pending 条目续跑；
+- 独立执行（T3.3）：`claim_job` 用条件 UPDATE（pending → running）原子认领，避免 API 进程
+  与 worker 或多 worker 重复执行；`process_next_job` 认领并跑一条；`CAMPUS_INPROCESS_JOBS=0`
+  时 API 只入队，由 `python -m api.worker` 轮询执行；
 - 指标：每次新建任务在 `jobs.enqueue_ms` 记入队耗时，
   GET /api/jobs/stats 返回任务/条目计数、重试次数、死信数与入队 P95。
 
@@ -42,9 +45,10 @@ import re
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 
 from . import db, drafts as drafts_store, models, pipeline, risk, styles
@@ -57,6 +61,16 @@ IDEM_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 MAX_TOPICS = 10
 TERMINAL_ITEM = frozenset({"done", "failed", "dead"})
 KIND_KB = "kb"  # 知识库在线运维操作记录（T1.4），同步执行、复用 jobs 表持久化耗时与结果
+
+
+def inprocess_jobs_enabled() -> bool:
+    """API 进程内是否后台执行任务。
+
+    `CAMPUS_INPROCESS_JOBS` 默认开启（兼容单机/本地开发）；设为 `0` / `false` / `off` / `no`
+    后接口只入队，由独立 worker（`python -m api.worker`）轮询执行。
+    """
+    raw = os.environ.get("CAMPUS_INPROCESS_JOBS", "1").strip().lower()
+    return raw not in {"0", "false", "off", "no"}
 
 
 def _now() -> str:
@@ -703,6 +717,63 @@ async def run_job(
     return job
 
 
+def claim_job(job_id: str) -> bool:
+    """原子认领待执行任务：仅当库中状态仍为 pending 时改为 running，返回是否认领成功。
+
+    条件 UPDATE 由数据库保证互斥：API 进程、worker 或多 worker 同时认领同一任务时只有一方成功。
+    """
+    _check_job_id(job_id)
+    with db.session_scope() as session:
+        result = session.execute(
+            update(models.Job)
+            .where(
+                models.Job.id == job_id,
+                models.Job.status == "pending",
+                models.Job.kind != KIND_KB,
+            )
+            .values(status="running")
+        )
+        return cast(CursorResult[Any], result).rowcount == 1
+
+
+def pending_job_ids(limit: int = 10) -> list[str]:
+    """待执行任务 id（pending 且非知识库运维记录），按创建时间正序。"""
+    if limit <= 0:
+        return []
+    stmt = (
+        select(models.Job.id)
+        .where(models.Job.status == "pending", models.Job.kind != KIND_KB)
+        .order_by(models.Job.created_at.asc())
+        .limit(limit)
+    )
+    with db.session_scope() as session:
+        return list(session.scalars(stmt).all())
+
+
+async def claim_and_run(
+    job_id: str, rules: list[dict[str, Any]], *, email: str = "", settings: Any = None
+) -> dict[str, Any] | None:
+    """先原子认领再执行；已被其它执行者认领或状态不是 pending 时返回 None（不重复跑）。"""
+    if not claim_job(job_id):
+        return None
+    return await run_job(job_id, rules, email=email, settings=settings)
+
+
+async def process_next_job(
+    rules: list[dict[str, Any]], *, settings: Any = None
+) -> str | None:
+    """认领并执行一条 pending 任务，返回其 jobId；当前没有待执行任务返回 None。"""
+    for job_id in pending_job_ids():
+        if not claim_job(job_id):
+            continue
+        try:
+            await run_job(job_id, rules, settings=settings)
+        except Exception:  # noqa: BLE001 - 单任务异常不阻断 worker 继续轮询
+            logger.exception("后台执行任务异常：%s", job_id)
+        return job_id
+    return None
+
+
 def list_dead_letters(limit: int = 50, owner: str | None = None) -> list[dict[str, Any]]:
     """跨任务汇总死信条目（重试耗尽的条目），按时间倒序；`owner` 非空时按归属过滤。"""
     out: list[dict[str, Any]] = []
@@ -814,11 +885,13 @@ def mark_interrupted_failed(job_id: str, reason: str) -> dict[str, Any]:
 
 
 async def recover_unfinished_jobs(
-    rules: list[dict[str, Any]], *, settings: Any = None
+    rules: list[dict[str, Any]], *, settings: Any = None, include_pending: bool = True
 ) -> list[dict[str, Any]]:
     """启动自恢复：中断任务重置后逐个续跑；模型未配置时标记失败原因。
 
     单个任务异常不影响其它任务；已完成条目不会重跑。
+    `include_pending=False` 只接管已中断（running）任务与知识库运维记录，pending 留给
+    worker 轮询用条件 UPDATE 原子认领，避免多 worker 同时启动时重复执行同一任务。
     """
     from . import deepseek
 
@@ -826,7 +899,10 @@ async def recover_unfinished_jobs(
     results: list[dict[str, Any]] = []
     for job in unfinished_jobs():
         job_id = str(job.get("id") or "")
-        if (job.get("kind") or "article") == KIND_KB:
+        kind = job.get("kind") or "article"
+        if not include_pending and kind != KIND_KB and (job.get("status") or "pending") == "pending":
+            continue
+        if kind == KIND_KB:
             # 同步运维操作无法续跑：重启后统一标为失败，避免卡在 running
             try:
                 rec = finish_kb_operation(
