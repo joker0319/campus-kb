@@ -29,7 +29,7 @@ export default tseslint.config(
       parserOptions: {
         projectService: {
           // 配置文件不在 tsconfig 的 include 范围内，单独放行
-          allowDefaultProject: ['*.config.js', 'vite.config.ts'],
+          allowDefaultProject: ['*.config.js', 'vite.config.ts', 'playwright.config.ts'],
         },
         tsconfigRootDir: import.meta.dirname,
       },

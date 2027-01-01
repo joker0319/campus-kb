@@ -35,12 +35,13 @@
 | 会话管理 `#/sessions` | ✅ 可用 | 列出本人与无主历史会话（管理员可见全部）：按标题/内容搜索、分页、查看完整轮次与摘要、改标题、二次确认删除；「继续对话」带 `#/assistant?session=<id>` 恢复历史回合。`GET /api/agent/sessions`、`GET/PATCH/DELETE /api/agent/sessions/{id}` |
 | 配图推荐 `api/figures.py` | ✅ 可用 | 把往期推文抓下的 2331 张原图筛成 **672 张真配图**（滤掉分隔线/图标/占位块/动图，按字节去重），逐张标注描述与性质，其中 **397 张可推荐**；id 用**内容哈希**（`f` + sha1 前 10 位），重建不清空标注；成稿按「图注 + 来源文章」给每节推可用真图，实景优先、肖像不推、分数不够宁可空着；界面**只显示占位块 + 图注 + 尺寸 + 来源**，不加载真实照片，需要那张图时点「取原图」；导出的 Markdown 写〔配图占位：图注〕，编辑按此替换实拍图 |
 | 公众号排版导出 `api/export_html.py` | ✅ 可用 | 结构化草稿 → 一段可直接粘进公众号编辑器的 HTML：**全部内联 `style`**（编辑器会把 `<style>` 与 class 剥掉）、标题居中、导语灰字、小标题带左侧竖线、正文 16px/1.9 两端对齐；不输出 `[A#]` 内部编号，跳过「素材不足」段，配图统一给虚线占位框（图注 + 尺寸 + 「请替换为对应现场照片」） |
-| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1042 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
+| 薄后端（FastAPI） | ✅ 可用 | `/api/review`、`/api/rules`、`/api/health`、`/api/search`、`/api/review-file`（docx）、`/api/chat`（DeepSeek）、`/api/agent`（Agent 工具调用）、`/api/compose`（文章生成）、`/api/compose/stream`（流式成稿 SSE）、`/api/compose/revise`（改稿）、`/api/figure/{id}`（往期配图下发）、`/api/figures/stats`（图库状态）、`/api/agent/stream`（助手 SSE）、`/api/agent/multi` + `/api/agent/multi/stream`（多 Agent 协作 SSE）、`/api/agents`（注册表与模型路由）、`/api/runs` + `/api/runs/{runId}` + `/api/runs/stats`（运行日志与指标聚合）、`/api/pipeline/stream`（一键成稿 SSE）、`/api/metrics`（指标与告警，Prometheus 文本 / JSON）、1053 个 pytest 锁基线，见 [ADR-002](campus-portal/docs/adr-002-python-backend.md) |
 | 公众号语料入库 | ✅ 可用 | `campus-kb/tools/fetch_wechat.py` 抓自有公众号推文转 `corpus/text/*_WX.txt`，`_WX` 标记来源；文字型直接提取，长图型用 macOS Vision OCR（`tools/ocr.swift`，切片拼接识别），OCR 前按模板比例剔除文末推荐卡片图、文字层截断容忍 OCR 错字。入库即可被 `/api/search` 与 Agent 检索，无需重启 |
 | 校稿台前端 | ✅ 可用 | 三栏核对、筛选、忽略、键盘导航；可粘贴任意稿件、上传 docx 送审，按后端精确命中动态标红；档案检索接 `/api/search`，报告可下载为 Markdown |
 | 首页 | ✅ 完成 | 导航 + 主体（左：标题与墨点入口；右：3D 稿件卡轮播）+ 底部；墨点指向 `#/assistant` |
 | Agent 助手 `#/assistant` | ✅ 可用 | 单输入框的 Agent 对话：DeepSeek Function Calling 自选 9 个工具（查规范 / 查档案 / 比版本 / 排时间线 / 校稿件 + 写稿 / 改稿 / 配图 / 导出），工具在后端确定性执行并回灌，前端展示回答 + 执行轨迹 + 依据 + 可复制成稿卡片。校验结论仍由规则引擎产出。已用真实密钥端到端验证。另可切到**多 Agent 协作**（`event_driven_multi_agent`，见 [docs/MULTI-AGENT.md](docs/MULTI-AGENT.md)）：理解 / 风险 / 上下文 / 成稿 / 质检 / 后处理 / 回复 7 个业务 Agent 在共享任务板上按能力声明接单，协调器（同时列入注册表）控制轮次、模型预算、安全一票否决与最终采纳；写稿先由上下文 Agent 检索素材上板、闲聊走低阈值 RAG 兜底、回复支持逐 token SSE；`GET /api/agents`、`POST /api/agent/multi`、`POST /api/agent/multi/stream` |
 | Docker 部署 | ✅ 全栈 | 根目录 `docker-compose.yml` + `deploy/`：nginx 托管前端并反代 `/api`（含 SSE），FastAPI 独立容器；带 Basic Auth、限流与数据卷说明，见 4.3 节。4.4 节给出域名 + Let's Encrypt 自动续期的 HTTPS 方案。Vercel 仅能托管静态前端、线上无 `/api`，不作为正式部署方式 |
+| 镜像发布 / E2E / 压测 | ✅ 可用 | `.github/workflows/images.yml` 构建并发布 GHCR 镜像（PR 只构建校验；main → `:main/:latest/:sha`，`v*` → 语义化版本）；前端 Playwright E2E 5 条（真实 Chromium + `/api` 路由模拟）；后端 `tools/loadtest.py` 压测基线（阈值不达标退出码 1）；见 4.0 与 4.3.1 节 |
 | 数据库 / 投稿流程 | 🟡 部分就绪 | 关系库底座已就绪（`api/db.py` + `api/models.py` 九张表 + Alembic 迁移 + JSON 导入脚本）：默认 SQLite `data/campus.db`，`CAMPUS_DATABASE_URL` 可切 PostgreSQL；用户与角色（`api/users.py`）、备份恢复（`tools/backup_db.py`）已就绪；业务读写切换与权限归属按 [docs/PLATFORM-GAP.md](docs/PLATFORM-GAP.md) 推进；投稿流程未开始 |
 | docx 解析 / 导出报告 | ✅ 可用 | 上传 `.docx` 提取段落与表格文本，按同一套规则校验并给出处；导出 Markdown 报告。不在原文件写真批注 |
 
@@ -78,12 +79,14 @@
 
 ### 4.0 CI 门禁
 
-`.github/workflows/ci.yml` 在每次 push / PR 到 `main` 时自动跑两条流水线，不依赖任何密钥：
+`.github/workflows/ci.yml` 在每次 push / PR 到 `main` 时自动跑四条流水线，不依赖任何密钥；镜像构建发布另见 `.github/workflows/images.yml`（4.3.1 节）：
 
 | Job | 内容 |
 |---|---|
 | backend | `uv sync --frozen` → `uv run pytest -q --cov --cov-fail-under=90`（覆盖率当前约 92%，先设 90% 软门槛；`CAMPUS_EMBEDDING=off`、`DEEPSEEK_API_KEY=""`，单测不调真实模型）→ `uv run pyright`（standard 模式，0 错误）→ 固定小语料检索评测（`evals/mini_corpus` 15 篇合成语料 + `evals/rag_mini_cases.json` 12 条，`--fail-under 0.95`）→ `evals.runner --fail-under 0.7`；真实语料目录不在时依赖它的测试自动 skip |
 | frontend | `npm ci` → `npm run typecheck` → `npm run lint` → `npm run build` → `npm run test` |
+| e2e | `npm ci` → `npx playwright install --with-deps chromium` → `npm run e2e`（先 build 再 `vite preview`，`e2e/app.spec.ts` 5 条：首页导航、未登录重定向登录回跳、会话管理全流程、助手深链、viewer 只读；`/api/*` 全部 route 模拟）；失败时上传 `playwright-report` |
+| loadtest | `uv sync --frozen` → 启动 uvicorn（`evals/mini_corpus` 合成语料，`CAMPUS_EMBEDDING=off`）→ `tools/loadtest.py --scenario mixed --duration 8 --concurrency 8 --warmup 1 --max-p95-ms 2000 --max-error-rate 0.01 --min-rps 20`；上传 `loadtest-report.json` |
 
 前端 job 也跑 `npm run lint`（ESLint + typescript-eslint 类型感知规则）。存量 15 个 lint error 已在 12-15 清掉，CI 不再豁免。
 
@@ -97,6 +100,21 @@ CAMPUS_EMBEDDING=off uv run python -m evals.rag_eval --mode keyword \
   --cases evals/rag_mini_cases.json --corpus-dir evals/mini_corpus --fail-under 0.95
 ```
 
+E2E 与压测基线本地命令（CI 同款）：
+
+```bash
+# 前端 E2E（先 build 再起 vite preview；本机已有 Chrome 可免下载浏览器）
+cd campus-portal/web
+npx playwright install chromium            # 首次需要（或直接 PLAYWRIGHT_CHANNEL=chrome）
+npm run e2e                                # 等价于 npm run build && playwright test
+
+# 后端接口压测（先在 campus-kb 启动 uvicorn --port 8000）
+cd campus-kb
+uv run python tools/loadtest.py --base-url http://127.0.0.1:8000 \
+  --scenario mixed --duration 10 --concurrency 8 --warmup 1 \
+  --max-p95-ms 1500 --max-error-rate 0.01 --min-rps 20 --output loadtest-report.json
+```
+
 ### 4.1 规则引擎 / 后端
 
 ```bash
@@ -104,7 +122,7 @@ cd campus-kb
 python3 checker.py samples/bad-draft.md                 # 终端输出（退出码：有 error 返回 1）
 python3 checker.py samples/bad-draft.md --json          # 供其他系统调用
 uv sync                                                 # 安装 API 依赖
-uv run pytest                                           # 1042 个用例，默认 -n 4 并行；-n 0 串行
+uv run pytest                                           # 1053 个用例，默认 -n 4 并行；-n 0 串行
 uv run uvicorn api.main:app --reload --port 8000        # 启动 API
 ```
 
@@ -170,6 +188,13 @@ uv run python tools/backup_db.py restore <FILE> --to /tmp/rehearsal.db  # 演练
 - **日志轮转**：设置 `CAMPUS_LOG_FILE` 后结构化日志同时写按大小轮转的文件（`CAMPUS_LOG_MAX_BYTES` 默认 10MB、`CAMPUS_LOG_BACKUPS` 默认 5 份）；`prune_logs` 再按 `CAMPUS_RETENTION_LOG_DAYS`（默认 30 天）删除超期的 `*.log.N`，正在写的日志文件不删。容器部署下由 docker-compose 的 `json-file` 驱动（10m × 5）轮转。
 - **执行入口**：`uv run python tools/retention.py policy|run [--dry-run] [--only traces,runs,jobs,audit,snapshots,logs]`；管理端 `GET /api/admin/maintenance/policy`、`POST /api/admin/maintenance/run`（支持 `dryRun` / `targets`）、`POST /api/admin/maintenance/backup`（等价于 `backup_db.py backup`，可带 `label` / `keep`）；每次清理写 `retention.complete` 结构化日志并返回每目标结果与耗时，单目标失败不阻断其它目标。
 - **备份 cron**：`deploy/campus-maintenance.cron`（每日备份 + 每日清理）。
+
+镜像发布、E2E 与压测基线（T2.4）：
+
+- **镜像流水线**（`.github/workflows/images.yml`）：PR 只构建不推送；`main` 推送 `ghcr.io/<owner>/campus-kb-api:main|latest|sha-<short>` 与 `ghcr.io/<owner>/campus-portal-web:...`；`v*` 标签另推语义化版本（`1.2.3` / `1.2`）；Buildx GHA 缓存，镜像带 OCI 标签（`VERSION` / `REVISION`）。`deploy/api.Dockerfile` 内置 `alembic.ini` + `alembic/`（容器内可跑迁移）与 `HEALTHCHECK`；`docker-compose.yml` 的镜像名支持 `CAMPUS_API_IMAGE` / `CAMPUS_WEB_IMAGE` 覆盖（默认仍用本地构建镜像）
+- **前端 E2E**：`campus-portal/web/e2e/app.spec.ts` 5 条（Playwright / 真实 Chromium，`/api/*` 用 `page.route` 模拟）：首页渲染与导航、未登录访问 `#/sessions` 跳登录并在登录后回跳、会话管理（列表/详情/改名/搜索/二次确认删除）、助手深链 `#/assistant?session=` 恢复历史、viewer 只读隐藏写入口；CI e2e job 失败时上传报告
+- **压测基线**：`campus-kb/tools/loadtest.py`（仅标准库）：并发 keep-alive GET `mixed`（`/api/health` + `/api/rules` + `/api/search?q=奖学金&mode=keyword` 两条），支持 `--duration` / `--concurrency` / `--warmup` / `--timeout`，输出 p50/p90/p95/p99、状态码分布、错误样本、`--json` / `--output`；`--max-error-rate` / `--max-p95-ms` / `--min-rps` 不达标退出码 1。本机实测（合成小语料 15 篇、embedding off、8 并发 5s）：约 1000 rps、P95 ≈ 24ms、错误率 0%；CI 门槛放宽为错误率 ≤1%、P95 ≤2000ms、≥20rps 以适应共享 runner
+- 验收：新增 `tests/test_loadtest.py` 11 条；后端全量 1053 passed、覆盖率 92.19%、pyright 0 errors；前端 190 单测 + 5 E2E 通过（typecheck / lint / build 通过）
 
 ### 4.1.1 RAG 检索基线
 
@@ -351,6 +376,35 @@ curl -u "$CAMPUS_BASIC_USER:$CAMPUS_BASIC_PASSWORD" http://127.0.0.1:8080/api/he
 | `rules/`、`authority.json`、`checker.py` | 进镜像 | 规则与权威口径随代码版本走 |
 
 安全边界：`api` 容器只有 `expose: 8000`（无 `ports`），公网无法直连；nginx 层整站 Basic Auth + 按 IP 限流（普通接口 30r/m，成稿/Agent/流水线 6r/m）；CORS 可通过环境变量收紧。4.4 节给出公网 HTTPS 的正式方案。
+
+### 4.3.1 发布镜像（GHCR）
+
+`.github/workflows/images.yml` 在 push `main` / tag `v*` 时把两个镜像推到 GitHub Container Registry（PR 只构建不推送）：
+
+| 镜像 | main 分支标签 | `v*` 标签 | 说明 |
+| --- | --- | --- | --- |
+| `ghcr.io/<owner>/campus-kb-api` | `:main`、`:latest`、`:sha-<short>` | 语义化版本 `:1.2.3`、`:1.2`、`:sha-<short>` | 后端 FastAPI；镜像内含 Alembic 与 HEALTHCHECK（非 root 用户 `appuser`） |
+| `ghcr.io/<owner>/campus-portal-web` | 同上 | 同上 | nginx 静态前端 + `/api` 反代（含 SSE 与 Basic Auth 入口脚本） |
+
+用发布镜像部署（`<owner>` 为 GitHub 账号/组织，GHCR 包默认私有；首次发布后可在仓库 Packages 里设为 Public，或登录后拉取）：
+
+```bash
+# 1. 服务器登录 GHCR（PAT 需 read:packages；写包由 Actions 的 GITHUB_TOKEN 完成）
+docker login ghcr.io -u <GitHub 用户名>
+
+# 2. 在 .env 指定发布镜像（也可填具体 tag / 版本号）
+#    CAMPUS_API_IMAGE=ghcr.io/<owner>/campus-kb-api:latest
+#    CAMPUS_WEB_IMAGE=ghcr.io/<owner>/campus-portal-web:latest
+
+# 3. 拉取并启动（不再本地构建）
+docker compose pull api web
+docker compose up -d --no-build
+
+# 4. 旧库升级（0002 → 0003 等）：容器内执行 Alembic
+docker compose run --rm api alembic upgrade head
+```
+
+说明：`CAMPUS_API_IMAGE` / `CAMPUS_WEB_IMAGE` 留空时 `docker compose up -d --build` 与原来完全一致（本地构建 `campus-kb:local` / `campus-portal-web:local`）。语料、`.env` 仍不进镜像，运行时按 4.3 节的卷与变量挂载。
 
 ### 4.4 生产 HTTPS（域名 + Let's Encrypt）
 

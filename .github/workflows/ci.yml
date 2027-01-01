@@ -94,3 +94,92 @@ jobs:
 
       - name: 单元测试
         run: npm run test
+
+  e2e:
+    name: 前端 E2E（Playwright）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: campus-portal/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: campus-portal/web/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 安装 Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: 构建并执行 E2E
+        run: npm run e2e
+
+      - name: 上传 E2E 报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            campus-portal/web/playwright-report
+            campus-portal/web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+  loadtest:
+    name: 压测基线（uvicorn + loadtest）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: campus-kb
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: campus-kb/uv.lock
+
+      - name: 安装依赖
+        run: uv sync --frozen
+
+      - name: 启动后端并执行压测基线
+        env:
+          CAMPUS_EMBEDDING: "off"
+          DEEPSEEK_API_KEY: ""
+          CAMPUS_CORPUS_DIR: evals/mini_corpus
+          CAMPUS_DATA_DIR: /tmp/campus-loadtest-data
+          CAMPUS_DATABASE_URL: sqlite:////tmp/campus-loadtest-data/campus.db
+          CAMPUS_AUTH_SECRET: ci-loadtest-secret
+        run: |
+          mkdir -p /tmp/campus-loadtest-data
+          uv run uvicorn api.main:app --host 127.0.0.1 --port 8000 > /tmp/campus-loadtest-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8000/api/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/api/health
+          uv run python tools/loadtest.py --base-url http://127.0.0.1:8000 \
+            --scenario mixed --duration 8 --concurrency 8 --warmup 1 \
+            --max-p95-ms 2000 --max-error-rate 0.01 --min-rps 20 \
+            --output loadtest-report.json
+
+      - name: 上传压测报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loadtest-report
+          path: campus-kb/loadtest-report.json
+          if-no-files-found: ignore
+          retention-days: 14

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: deploy/api.Dockerfile
-    image: campus-kb:local
+    image: ${CAMPUS_API_IMAGE:-campus-kb:local}
     restart: unless-stopped
     logging:
       driver: json-file
@@ -49,7 +49,7 @@ services:
     build:
       context: .
       dockerfile: deploy/web.Dockerfile
-    image: campus-portal-web:local
+    image: ${CAMPUS_WEB_IMAGE:-campus-portal-web:local}
     restart: unless-stopped
     logging:
       driver: json-file

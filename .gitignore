@@ -63,3 +63,9 @@ campus-kb/data/*.db-shm
 
 # 本地数据库备份快照（仅存本地）
 campus-kb/data/backups/
+
+# E2E 报告与压测产物（T2.4，本地生成，不入库）
+playwright-report/
+test-results/
+blob-report/
+loadtest-report.json
